@@ -3581,7 +3581,33 @@ impl Session {
             .unwrap_or_default()
     }
 
-    pub fn sync_note_device(&mut self, id: &str, name: &str, kind: &str, ip: &str, port: u16) {
+    /// Replace the whole book — the prune's write path (the pump drops dead
+    /// rows; this is how the shorter list gets persisted).
+    pub fn sync_peers_save(
+        &mut self,
+        peers: Vec<quire_core::services::sync::engine::PeerRecord>,
+    ) {
+        self.set_setting(
+            "sync.peers",
+            serde_json::to_string(&peers).unwrap_or_default(),
+        );
+    }
+
+    /// A sighting (or pairing, or rename) of a device on the LAN. `paired`
+    /// follows the engine's discovery rule: `Some(true)` for a repeated LAN
+    /// announcement (ADR-0029), `None` to keep whatever the row has earned,
+    /// `Some(false)` for a stranger that arrived by hello — it becomes a
+    /// peer on its first successful round (`sync_mark_done`) and otherwise
+    /// ages out on the engine's unpaired TTL.
+    pub fn sync_note_device(
+        &mut self,
+        id: &str,
+        name: &str,
+        kind: &str,
+        ip: &str,
+        port: u16,
+        paired: Option<bool>,
+    ) {
         let now = quire_core::services::sync::engine::now_unix();
         let mut peers = self.sync_peers();
         if let Some(peer) = peers.iter_mut().find(|peer| peer.id == id) {
@@ -3591,7 +3617,9 @@ impl Session {
             if port != 0 {
                 peer.port = port;
             }
-            peer.paired = true;
+            if let Some(paired) = paired {
+                peer.paired = paired;
+            }
             peer.last_seen = now;
         } else {
             peers.push(quire_core::services::sync::engine::PeerRecord {
@@ -3604,7 +3632,7 @@ impl Session {
                 } else {
                     port
                 },
-                paired: true,
+                paired: paired.unwrap_or(true),
                 last_seen: now,
                 last_sync: String::new(),
             });
@@ -3620,6 +3648,10 @@ impl Session {
         let name = if let Some(peer) = peers.iter_mut().find(|peer| peer.id == peer_id) {
             if ok {
                 peer.last_sync = quire_core::services::sync::engine::now_rfc3339();
+                // The promotion path for a hello-only stranger: one successful
+                // round against the card it carried is the whole handshake
+                // this protocol has, so that is when the row becomes a peer.
+                peer.paired = true;
             }
             peer.name.clone()
         } else {

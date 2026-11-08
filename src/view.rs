@@ -4827,6 +4827,8 @@ pub struct Workspace {
     sync_listener_warning: Option<String>,
     sync_last_auto: std::time::Instant,
     sync_pending: HashSet<String>,
+    /// Whether the engine's first tick has run the startup reconciliation.
+    sync_startup_done: bool,
     restart_on_quit: Arc<std::sync::atomic::AtomicBool>,
     set_hotkey: Arc<dyn Fn(u8, bool) -> Result<(), String> + Send + Sync>,
     hotkey_notice: String,
@@ -5370,6 +5372,7 @@ impl Workspace {
             sync_listener_warning,
             sync_last_auto: std::time::Instant::now(),
             sync_pending: HashSet::new(),
+            sync_startup_done: false,
             restart_on_quit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             set_hotkey,
             hotkey_notice: hotkey_startup_notice,
@@ -16266,7 +16269,7 @@ impl Workspace {
                 match &result {
                     Ok(_) => {
                         self.session.sync_note_device(
-                            &peer.id, &peer.name, &peer.kind, &peer.ip, peer.port,
+                            &peer.id, &peer.name, &peer.kind, &peer.ip, peer.port, None,
                         );
                         self.sync_status = format!("已与 {} 同步", peer.name);
                         self.title_input.update(cx, |input, cx| {
@@ -16288,19 +16291,43 @@ impl Workspace {
                     &device.kind,
                     &ip,
                     device.port,
+                    Some(true),
                 );
                 self.session
                     .sync_log_push(&device.name, true, "设备已加入局域网同步");
                 self.sync_status = format!("{} 已加入同步", device.name);
                 let _ = reply.send(true);
             }
-            Job::Discovered { device, ip } => {
+            Job::Discovered {
+                device,
+                ip,
+                via_hello,
+            } => {
+                // A repeated LAN announcement admits the device outright
+                // (ADR-0029). A stranger heard only through the unicast hello
+                // — the route a one-off probe speaks too — starts unpaired:
+                // one successful round promotes it (sync_mark_done), and if
+                // no round ever succeeds it ages out on the engine's unpaired
+                // TTL instead of squatting in the book forever.
+                let known = self
+                    .session
+                    .sync_peers()
+                    .iter()
+                    .any(|peer| peer.id == device.id);
+                let paired = if via_hello && !known {
+                    Some(false)
+                } else if via_hello {
+                    None
+                } else {
+                    Some(true)
+                };
                 self.session.sync_note_device(
                     &device.id,
                     &device.name,
                     &device.kind,
                     &ip,
                     device.port,
+                    paired,
                 );
                 self.sync_status = format!("发现设备：{}", device.name);
             }
@@ -16329,6 +16356,7 @@ impl Workspace {
                     &device.kind,
                     &ip,
                     device.port,
+                    Some(true),
                 );
                 self.sync_status = format!("已连接 {}", device.name);
             }
@@ -16461,6 +16489,45 @@ impl Workspace {
         // [`RECONCILE_SECS`] catches what a push missed. The interval setting
         // this used to read is retired; the 同步 page names modes now.
         let now = quire_core::services::sync::engine::now_unix();
+
+        // The book's dead rows leave on the next tick: two weeks of silence
+        // takes anything, a day takes a hello-only stranger that never earned
+        // a round. Saving only on change keeps a quiet book from rewriting
+        // itself every second.
+        {
+            let peers = self.session.sync_peers();
+            let pruned = quire_core::services::sync::engine::prune_peers(peers, now);
+            if pruned.len() != self.session.sync_peers().len() {
+                self.session.sync_peers_save(pruned);
+            }
+        }
+
+        // The startup reconciliation: the engine's first tick does one full
+        // pull-merge-push with every dialable peer, right now. A restart used
+        // to wait out the reconciliation minute before it pulled what the
+        // world wrote while this machine was down — measured at ~54 seconds
+        // on the desktop-phone matrix — when finding that out is the whole
+        // point of a restart.
+        if !self.sync_startup_done {
+            self.sync_startup_done = true;
+            let targets: Vec<_> =
+                sync_targets_any_address(self.session.sync_peers(), &self.sync_pending)
+                    .into_iter()
+                    .filter(|p| quire_core::services::sync::engine::auto_round_eligible(p, now))
+                    .collect();
+            for peer in targets {
+                self.sync_pending.insert(peer.id.clone());
+                if self
+                    .sync_cmd_tx
+                    .send(crate::sync_client::Cmd::SyncWith(peer.clone()))
+                    .is_err()
+                {
+                    self.sync_pending.remove(&peer.id);
+                }
+            }
+            cx.notify();
+        }
+
         // The write-kick's independent stamp: armed by every content write
         // (whatever code path it came from), refreshed on each — the typing
         // debounce — and cleared by the push it owed. A flush does not clear
@@ -16485,11 +16552,18 @@ impl Workspace {
         // side owes the peer does not depend on the peer having spoken recently,
         // and a filtered broadcast (or a firewalled listener on this side)
         // leaves the address fresh in the book while the device sits right
-        // there. The reconciliation keeps the announcing window: a peer that
-        // has not spoken for a minute is one the worker should not dial every
-        // minute for nothing.
+        // there. What it *does* skip now is the book's dead rows —
+        // `auto_round_eligible` — because a week-gone address is a guess about
+        // an address DHCP may have reassigned, and every dead dial used to
+        // hold the one-worker line (the rounds now run peers in parallel, so
+        // one bad row costs its own thread, not the queue). The reconciliation
+        // keeps the announcing window: a peer that has not spoken for a minute
+        // is one the worker should not dial every minute for nothing.
         let peers = if was_write {
             sync_targets_any_address(self.session.sync_peers(), &self.sync_pending)
+                .into_iter()
+                .filter(|p| quire_core::services::sync::engine::auto_round_eligible(p, now))
+                .collect()
         } else {
             sync_targets(self.session.sync_peers(), now, &self.sync_pending)
         };

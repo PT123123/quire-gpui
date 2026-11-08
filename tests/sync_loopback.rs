@@ -42,10 +42,7 @@ fn start_node(session: &mut Session) -> (u16, Receiver<Job>) {
     let mut info = session.sync_self_info();
     info.port = port;
     let (job_tx, job_rx) = mpsc::channel();
-    let server = SyncServer {
-        self_info: info,
-        tx: job_tx,
-    };
+    let server = SyncServer::new(info, job_tx);
     std::thread::spawn(move || server.serve(listener));
     (port, job_rx)
 }
@@ -81,7 +78,14 @@ fn answer_job(session: &mut Session, job: Job) {
             reply.send(bytes).unwrap();
         }
         Job::InboundPair { device, ip, reply } => {
-            session.sync_note_device(&device.id, &device.name, &device.kind, &ip, device.port);
+            session.sync_note_device(
+                &device.id,
+                &device.name,
+                &device.kind,
+                &ip,
+                device.port,
+                Some(true),
+            );
             reply.send(true).unwrap();
         }
         _ => panic!("unexpected sync job in loopback test"),
