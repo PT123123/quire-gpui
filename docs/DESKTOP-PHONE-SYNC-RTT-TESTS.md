@@ -42,6 +42,20 @@
 3. **簿按设备 id 记行、地址随 hello 刷新**：pm clear 换代后旧代 id 行仍在簿里（.148/.158 各一代幽灵），freshest-first 能兜住排序，但每代幽灵都是写触发轮的一笔串行开销。淘汰离线设备按钮可清。
 4. **T7 的闸门在门口**：409 的拒绝发生在 `sync_apply_remote` 的 merge 之前（「本机有 176 项」是本机行数），不依赖 shadow；merge 层的 no-shadow 防线是第二道。两层叠加，事故场景双保险。
 
+## 上述发现的修复（2026-11-08，与实测同日）
+
+发现 1–3 连同 T5/T6 暴露的「重启后靠 60s 兜底才拉回」一起修了，全部落在 quire-core + 两壳：
+
+| 修复 | 机制 | 落点 |
+|---|---|---|
+| 泵停摆自愈（发现 1） | server 的每次 job 投递失败即置「死亡标志」，serve 循环（非阻塞轮询，100ms 一查）退出**释放 5878 端口**；新 session 的 server 线程 bind 重试最长 120s，幽灵一退它就接管。半死从「只能重启 app」变成「下一个探针秒级自愈」 | quire-core `server.rs`（`dead` 标志 + 非阻塞 serve）+ `engine.rs`（bind 重试） |
+| 幽灵行治理（发现 2/3） | 三层 TTL：未配对行（仅 hello 见过、从未赢过一轮）24h 淘汰；**配对行** 7 天沉默后自动轮不再拨（设备自己回来对账会补齐）；14 天沉默整行清出簿。手动「刷新」不受任何 TTL 约束 | quire-core `engine.rs`（`PEER_*_SECS` + `auto_round_eligible` + `prune_peers`），两壳 pump 每秒/每次清理 |
+| per-peer 并行轮（发现 2） | worker 每个轮次独立线程——死地址的超时只占它自己的线程，活设备不再排队。工作区写入仍经唯一 job 通道由 pump 串行化，协议语义不变 | quire-core `engine.rs` worker |
+| 启动即对账（T6 慢） | 引擎启动后的第一次 pump/tick 对每个可拨 peer 跑一轮**完整 pull-merge-push**，重启后秒级拉回停机期的写入（原来 ~54s 等兜底） | 两壳 pump（gpui `sync_auto_tick` / compose `sync_pump` 的 `startup_synced`） |
+| hello 入簿收紧（T7 探针残留） | `/sync/hello` 和出站 hello 对**从未见过的设备**记 `paired=false`：一轮成功（`SyncDone ok`）即晋升配对；否则 24h 淘汰。UDP 广播听说不变（ADR-0029 照旧） | quire-core `Job::Discovered{via_hello}` + 两壳 Discovered/SyncDone 处理 |
+
+预期效果（对照本表 T1/T6）：T1 的队尾时延随并行轮消失（≈2-3s 量级，与 T2 靠齐）；T6 从 ~54s 压到重启后一个启动轮内（≈10s）；探针/幽灵行不再永久占簿。手机侧要吃到全部修复需 bump quire-core rev 重新出 APK。
+
 ## 复跑清单
 
 1. 两台手机 `svc power stayon true` + app 前台；先跑步骤零 4 对 TCP 矩阵（`curl :5878/sync/info` ×2 + `toybox nc` ×2）。
