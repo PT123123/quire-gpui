@@ -1,6 +1,6 @@
 [package]
 name = "quire-gpui"
-version = "0.1.24"
+version = "0.1.25"
 edition = "2024"
 description = "Quire GPUI desktop — first working editor slice"
 default-run = "quire-gpui"
@@ -12,7 +12,7 @@ unicode-segmentation = "1.12"
 # (unicast hello on every beat, multicast road, bounded request reader) and
 # one_address_one_row — the manual round dials one row per address, freshest
 # first, and the info handshake gives up on silence in two seconds.
-quire-core = { git = "https://github.com/PT123123/quire-core.git", rev = "73e20c58ef9be8d2b93004ced7d01694162df88b" }
+quire-core = { git = "https://github.com/PT123123/quire-core.git", rev = "3e8878e13ddbbee64cb56499b8acb90aafa8174a" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
