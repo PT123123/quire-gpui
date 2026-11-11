@@ -26,6 +26,8 @@ UI 替换不应改变 snapshot version、设备 ID、wire format 或合并策略
 
 协议不兼容明确显示原因；不能半理解后写库。不触碰 Android 项目 pin，除非另有明确变更需求。不能把两个 UI 同时打开的截图当成同步测试证据。
 
+模板页的跨端约定不一致：GPUI 的 `sync_export` 不导出模板、由 `replace_all` 重建本机种子（`src/session.rs:3796`），Android 的导出包含自身 5 条种子（`quire-compose/rust/src/sync.rs:1258`）。GPUI 在入站时丢弃远端模板页及其块与父引用（`src/session.rs:3958`），否则同 id 会撞 `UNIQUE constraint failed: pages.id`；决定与备选见 `docs/ADR-002-SYNC-TEMPLATE-SEEDS.md`。合并后还要按存活页集合过滤块（`src/session.rs:4178`），否则 shadow 判页删除时块会残留。
+
 ## 平台模块
 
 审阅 reference/src/platform：hotkeys、tray、monitors、quit、dib；reference/src/app/tray 与 main 也包含协调逻辑。纯 Windows 调用可按需复用，Slint event loop/window handle 部分改为 GPUI 适配。
@@ -41,3 +43,5 @@ UI 替换不应改变 snapshot version、设备 ID、wire format 或合并策略
 ## MCP
 
 reference/src/mcp.rs、app/mcp_tools.rs、McpPage.slint 和 Types 包含当前行为。保留工具业务、权限开关、状态和启停语义；工具修改之后走统一状态刷新路径，不让 UI 显示旧投影。manifest 标记了这些文件的未提交状态，不能仅从旧 commit 重建而丢掉最新改动。
+
+GPUI 侧共 20 个工具（`src/mcp_tools.rs:582` 起）：页面 `list_pages`、`read_page`、`search_pages`、`create_page`、`update_page`、`delete_page`、`update_block_text`；笔记 `list_notes`、`create_note`、`update_note`、`trash_note`、`restore_note`、`purge_note`；任务 `list_tasks`、`create_task`、`update_task`、`trash_task`、`restore_task`、`purge_task`、`delete_list`。删除语义：`delete_page` 彻底删除页及子页（不进回收站，拒绝模板页、锁定页和最后一个页面），`purge_note`/`purge_task` 只接受已在回收站的行，`delete_list` 把清单里的任务移到收集箱。每次工具调用都强制刷新持久化，写库失败会作为工具错误返回，不会留在内存里假装成功。

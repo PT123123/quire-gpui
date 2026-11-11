@@ -2110,3 +2110,24 @@
 - 并发写门在真实库上的实拍：旧版实例（pid 113032）持着 `<db>-shm` 时启动装机版 GPUI，GPUI 不开主窗口，弹模态框，标题「Quire GPUI — 无法启动」，正文原句「旧版 Quire 桌面端正打开着这个库：%APPDATA%\Quire\quire.db（另一个程序正在使用此文件，进程无法访问。 (os error 32)）两个版本不能同时写一套数据，先退出另一个再打开。」；旧版接 `--quit` 优雅退出后 GPUI 正常打开。这条文案是跨进程 `GetWindowTextW` 读回来的，第一次读成乱码是我的 P/Invoke 没写 `CharSet=Unicode`（StringBuilder 默认按 ANSI 封送），修了才拿到原文。
 - 终态与性能：GPUI 0.1.20 常驻共用库（窗口标题 `quire-gpui-0.1.20`），用户真实 3.3MB 库上 30 秒空闲 WS 122MB / Private 99MB / 387 句柄 / 41 线程——这是第一次在真实库上取这个数，与 `%TEMP%` 隔离种子库的基线不是同一口径，不能直接对比历史数字。旧版的滚动备份 `bak1/bak2/bak3` 已由合并后的库重新生成；`%LOCALAPPDATA%\QuireGPUI\` 整目录原地保留未删未动，它就是 GPUI 侧的合并前快照。
 - 仍未做：GitHub release/tag；真实整目录回退（从静默副本还原）没实跑；旧版侧对称并发写门等点头；`--import-library` 的断点续跑与冲突清单；真人 IME、托盘、多屏/DPI、鼠标滚动后搜索行可及性；`PATH_MULTISAMPLE_COUNT` 消融、modprobe 接量法脚本、quire-core 分页。
+
+## 2026-11-08：手机同步接入、两条合并修复与真实库测试数据清理
+
+- 用户要求：启动 GPUI，两台安卓设备都连着局域网同步，等同步收到后通过 MCP 删掉测试数据。处理前先对真实库做一致性快照 `%TEMP%\quire-fk-20261108\real-before-cleanup.db`（另有主库/WAL 原样副本 `main-before-cleanup.bin`、`wal-before-cleanup.bin`）：16 页（11 正文 + 5 模板）、295 块、148 笔记（35 在回收站）、27 任务（10 在回收站）、3 清单，`integrity_check` ok。装机版 0.1.20 当时已被一条外键错误粘住（每次工具调用都失败），按 PID 结束后换成带本轮修复的 debug 构建，备份保留在案。
+- 第一次接入第二台安卓设备就红了：每一轮同步都以 `storage sql error: UNIQUE constraint failed: pages.id` 失败。根因不是数据库坏了，是两侧快照语义不对称——GPUI 的 `sync_export` 把自己的模板页排除在快照外、由 `replace_all` 把本机种子重新挂上（`src/session.rs:3796` 起），而 Android 的导出（`quire-compose/rust/src/sync.rs:1258`）把设备自己的 5 条种子模板也发出来。合并接受远端模板、`replace_all` 再挂本机种子，两套同 id 模板撞主键，每轮都撞。修法是在 `sync_apply_remote` 入口丢弃远端快照里的模板页、其块、以及指向模板的父引用（`src/session.rs:3958-3980`）——模板是每台设备自己的种子，不参与跨端合并。
+- 第二条合并缺陷：shadow 判定某页在被对端删除后，页面行没了，页面下的块却留在合并结果里（core 只按页/块各自三方合并，不级联）。修法是在 `normalize_*_tree` 之后按存活页集合再筛一次块（`src/session.rs:4178-4182`）。
+- 两条都配了回归测试（库目标）：`a_page_the_shadow_reads_as_deleted_takes_its_blocks_with_it`、`a_peer_that_sends_its_seed_templates_does_not_collide_with_ours`。模板那条做了控制：把守卫改成 `if false && ...` 后，测试复现出与线上逐字相同的 `UNIQUE constraint failed: pages.id`；守卫恢复即绿。本轮实跑：这两个库测试 + 三个 MCP 工具测试共 5 项全绿。
+- 同步结果（`after-sync.db` 快照）：16 → 77 页（72 正文 + 5 模板）、295 → 1857 块、197 笔记、43 任务、11 清单；第二台设备在两端各自的对端 shadow 均写入 `sync.shadow.android-<设备哈希,已脱敏>`。两轮同步后未再出现合并错误。
+- MCP 新增四个工具（总数由 16 到 20，工具定义在 `src/mcp_tools.rs:582` 起）：`delete_page`（彻底删除页及子页，拒绝模板/锁定页和最后一个页面，`src/mcp_tools.rs:200`）、`purge_note`（`src/mcp_tools.rs:327`）、`purge_task`（`:492`）、`delete_list`（任务移到收集箱，`:508`）。`purge_*` 只接受已在回收站的行，防止一步误删；测试覆盖级联删除、最后一个页面拒绝、回收站前置条件、清单删除后的任务去向（`src/mcp_tools.rs:1165-1273`）。
+- 清理结果（真实库只读复核）：页面先删 13 个探针页，再删 64 个，两轮 `curl (56)` 中断的 105/126 重试成功；笔记按测试标记（测试/smoke/probe/fixture/zt*/LAN_SYNC/LWW test/视觉验收/`/`）加 16 条空的“新建笔记”共清 46 条，排除了一条标题带“测试”的正常笔记；任务清 27 条；清单删 id 2-11、保留 id 1「Work」。终态：6 页（1 正文 + 5 模板）、2 块、151 笔记（125 在用 / 26 回收站）、16 任务（12 在用 / 4 回收站）、1 清单；`pragma foreign_key_check` 空、`integrity_check` ok。
+- 两台设备复核：各自的库都是 1 页 / 2 块 / 151 笔记 / 16 任务 / 1 清单，`integrity_check` ok——删除已随同步下发，两轮后没有复活。
+- 一个必须写明的副作用：手机端自己的 5 条空种子模板被它们自己的 `replace_all` 换代时丢掉了（手机没有模板 UI，用户看不到损失）；GPUI 侧的 5 条模板完整。
+- 本轮没有 bump 版本、没有出包、没有装机。当前常驻的是 `target\debug\quire-gpui.exe`；安装目录里的 0.1.20 仍带着上面两条合并缺陷，要等用户点头再走版本→出包→装机→提交这一串。
+
+## 2026-11-11：去掉控制台窗口、程序内开机自启与 0.1.26 workshop 部署
+
+- 用户要求：debug 与 release 都不要附带控制台窗口；升版本部署到 workshop；确认开机自启由程序自己实现，而不是外部脚本。
+- 控制台：`src/main.rs` 顶部改为无条件 `#![windows_subsystem = "windows"]`（旧版只在 release 上这么做）。此前 `quire-gpui-0.1.25.exe` 的 PE `Subsystem=3`，双击会弹出显示 `Quire GPUI database: …` 的黑色控制台；现在 0.1.26 的 debug 与 release 产物读回均为 `Subsystem=2`。CLI 模式（`--help`、`--dump-state`、`--smoke-test`）的 stdout 仍可被重定向读取，实测 `--help` 重定向得到 1001 B 输出。
+- 开机自启：此前 GPUI 没有任何自启实现（全 `src/` 只有两处读主题注册表，无 Run 写入、无启动文件夹、无计划任务）。新增 `platform::register_start_at_login()`（`src/platform/mod.rs`），每次正常启动用当前 exe 路径改写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Quire GPUI` 值，数据为 `"<exe>" --autostart`；smoke/隔离运行不触碰注册表。新增 `--autostart` 参数：主窗以 `show=false` 创建并隐藏到托盘，托盘不可用时回退为显示窗口。按用户要求与 Slint 的自启条目分开；部署后按用户指示删除了旧的 `Quire`（曾指向 `quire-slint-0.1.48`）自启值，现在只剩 `Quire GPUI` 一条。
+- 构建与部署：版本 `Cargo.toml` 与 `Cargo.lock` 的 `name = "quire-gpui"` 条目升到 0.1.26；`cargo build --release --locked` 通过（1m04s），`cargo build --locked`（debug）通过；产物复制为 `C:\workshop\quire-gpui-0.1.26\quire-gpui-0.1.26.exe`（26,692,096 B，FileVersion 0.1.26.0）。
+- 实测：以 `--autostart` 启动部署版后，注册表读回 `Quire GPUI = "C:\workshop\quire-gpui-0.1.26\quire-gpui-0.1.26.exe" --autostart`；进程存活，EnumWindows 只看到不可见的 `quire-gpui-0.1.26` 主窗、`Quire tray` 与 `Quire hotkeys` 窗口，说明开机路径是隐藏到托盘而不是弹窗。未做真人托盘点击与注销/重启登录实测。

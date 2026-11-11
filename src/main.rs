@@ -1,3 +1,6 @@
+// 桌面端始终走 Windows GUI 子系统：debug 和 release 都不附带控制台窗口。
+#![windows_subsystem = "windows"]
+
 mod input;
 mod mcp;
 mod mcp_tools;
@@ -44,6 +47,7 @@ fn run() -> Result<()> {
     let mut smoke_recovery = false;
     let mut smoke_blocks = 0usize;
     let mut stdio = false;
+    let mut start_hidden = false;
     let mut share_port = None;
     let mut pull_url = None;
     let mut import_library = None;
@@ -84,9 +88,10 @@ fn run() -> Result<()> {
             }
             "--pull" => pull_url = Some(args.next().context("--pull 需要 URL")?),
             "--stdio" | "mcp" => stdio = true,
+            "--autostart" => start_hidden = true,
             "--help" | "-h" => {
                 println!(
-                    "quire-gpui [--db PATH] [--theme ID] [--dump-state] [--share] [--share-port PORT] [--pull URL]\nquire-gpui --import-library PATH: merge that SQLite library into the one this run opens, print what changed, and exit without a window.\nquire-gpui --stdio [--db PATH]: bridge MCP stdio to the running Quire HTTP service. The database path locates its adjacent mcp.json pointer.\n--share: serve this workspace read-only on the LAN at port 5877.\n--share-port PORT: serve read-only on the LAN at the specified port.\n--pull URL: import pages from a Quire LAN share endpoint.\n--smoke-test: requires a NEW --db path and refuses an existing adjacent mcp.json; exercises isolated UI/MCP paths, NOT real OS IME.\n--smoke-recovery: with --smoke-test only, requires an existing isolated database that recovers from a backup.\n--smoke-blocks N: with --smoke-test, add N synthetic paragraph blocks (max 10000) to the isolated test page."
+                    "quire-gpui [--db PATH] [--theme ID] [--dump-state] [--share] [--share-port PORT] [--pull URL] [--autostart]\nquire-gpui --import-library PATH: merge that SQLite library into the one this run opens, print what changed, and exit without a window.\nquire-gpui --stdio [--db PATH]: bridge MCP stdio to the running Quire HTTP service. The database path locates its adjacent mcp.json pointer.\n--autostart: launch hidden in the tray, as the login-startup entry does.\n--share: serve this workspace read-only on the LAN at port 5877.\n--share-port PORT: serve read-only on the LAN at the specified port.\n--pull URL: import pages from a Quire LAN share endpoint.\n--smoke-test: requires a NEW --db path and refuses an existing adjacent mcp.json; exercises isolated UI/MCP paths, NOT real OS IME.\n--smoke-recovery: with --smoke-test only, requires an existing isolated database that recovers from a backup.\n--smoke-blocks N: with --smoke-test, add N synthetic paragraph blocks (max 10000) to the isolated test page."
                 );
                 return Ok(());
             }
@@ -163,6 +168,14 @@ fn run() -> Result<()> {
             }))?
         );
         return Ok(());
+    }
+    // Keep the login-startup entry pointing at the executable that is actually
+    // running: workshop deploys change the versioned file name every release.
+    // Smoke runs are isolated and must not touch the real registry.
+    if !smoke
+        && let Err(error) = platform::register_start_at_login()
+    {
+        eprintln!("Quire GPUI: 开机自启注册失败：{error}");
     }
     // Single instance per database: an already-running workspace is asked to
     // show its main window and this process exits quietly. A --import-library
@@ -404,6 +417,11 @@ fn run() -> Result<()> {
                     ..Default::default()
                 }),
                 window_min_size: Some(size(px(924.), px(591.))),
+                // A login launch (`--autostart`) stays in the tray. If the tray
+                // could not be installed, hiding would strand the process, so
+                // the window is shown instead.
+                show: !start_hidden || !tray_available,
+                focus: !start_hidden,
                 ..Default::default()
             },
             |window, cx| {
@@ -429,8 +447,12 @@ fn run() -> Result<()> {
             Ok(window) => {
                 let weak = window
                     .update(cx, |view, window, cx| {
-                        view.focus_first(window, cx);
-                        cx.activate(true);
+                        if start_hidden && tray_available {
+                            crate::platform::set_main_window_visible(window, false);
+                        } else {
+                            view.focus_first(window, cx);
+                            cx.activate(true);
+                        }
                         cx.entity().downgrade()
                     })
                     .expect("initial window update");

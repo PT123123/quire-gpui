@@ -45,7 +45,9 @@
 
 同步使用独立测试库/设备，验证双向增删改、冲突、断连和协议拒绝。保留状态日志，但脱敏路径与设备信息。
 
-共用后端（2026-11-06）一侧的门槛：默认库路径门钉死 `%APPDATA%\Quire\quire.db`、断言路径里不含 `QuireGPUI`、`APPDATA` 缺失时回落临时目录（`src/main.rs:555`）；并发写门 `src/session.rs:119` 在真实库上实拍过——旧版实例持着 `<db>-shm` 时 GPUI 拒绝打开并把原因写在模态框里，`-shm` 无人持有（上次非正常退出的残留）时照常打开；一次性合并 `--import-library` 的门覆盖"只增不删"、organizer 两侧都在、自导入与缺失源拒绝、分配器按两侧水位播种（源码变异 M1-M6 逐条先跑逐字节相同的控制副本，再红在预期用例名上）。真实库的一轮已完成：GPUI 试验库并入共用库后 pages 8→11、blocks 289→295、notes 111→113、tasks 15→17、模板行 114-118 未重复，`pragma integrity_check` ok，本轮新构建的旧版 exe `--dump-state` 对同一颗库由 `pages=13` 改报 `pages=16`；逐条取证、备份位置与瑕疵交代见 `DIFFERENCES.md`「两版共用一套数据后端与一次性导入」与 `DELIVERY-STATUS.md` 0.1.20 条。真人层面的往返（两版交替写同一颗库若干天）尚未开始。
+共用后端（2026-11-06）一侧的门槛：默认库路径门钉死 `%APPDATA%\Quire\quire.db`、断言路径里不含 `QuireGPUI`、`APPDATA` 缺失时回落临时目录（`src/main.rs:555`）；并发写门 `src/session.rs:119` 在真实库上实拍过——旧版实例持着 `<db>-shm` 时 GPUI 拒绝打开并把原因写在模态框里，`-shm` 无人持有（上次非正常退出的残留）时照常打开；一次性合并 `--import-library` 的门覆盖"只增不删"、organizer 两侧都在、自导入与缺失源拒绝、分配器按两侧水位播种（源码变异 M1-M6 逐条先跑逐字节相同的控制副本，再红在预期用例名上）。真实库的一轮已完成：GPUI 试验库并入共用库后 pages 8→11、blocks 289→295、notes 111→113、tasks 15→17、模板行 114-118 未重复，`pragma integrity_check` ok，本轮新构建的旧版 exe `--dump-state` 对同一颗库由 `pages=13` 改报 `pages=16`；逐条取证、备份位置与瑕疵交代见 `DIFFERENCES.md`「两版共用一套数据后端与一次性导入」与 `DELIVERY-STATUS.md` 0.1.20 条。真人层面的往返（两版交替写同一颗库若干天）尚未开始。
+
+手机同步（2026-11-08）一侧的两条合并门：`a_page_the_shadow_reads_as_deleted_takes_its_blocks_with_it` 覆盖 shadow 判页删除后块随页消失且重开仍如此；`a_peer_that_sends_its_seed_templates_does_not_collide_with_ours` 覆盖入站模板过滤，控制副本把守卫改成 `if false && ...` 时复现线上逐字相同的 `UNIQUE constraint failed: pages.id`，恢复守卫即绿。真实环境验收：第二台设备首次接入从 16 页同步到 77 页 / 1857 块，shadow 写到 `sync.shadow.android-<设备哈希,已脱敏>`；测试数据清理后真实库 6 页（1 正文 + 5 模板）/ 2 块 / 151 笔记 / 16 任务 / 1 清单，`foreign_key_check` 空、`integrity_check` ok；两台设备各自读回 1 页 / 2 块 / 151 笔记 / 16 任务 / 1 清单，两轮后无复活。四个新 MCP 删除工具的 bin 测试覆盖级联、最后一个页面拒绝、回收站前置条件和清单删除后的任务去向。详见 `DELIVERY-STATUS.md` 2026-11-08 条。
 
 ## 性能
 
