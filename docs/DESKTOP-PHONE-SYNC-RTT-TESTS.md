@@ -1,6 +1,6 @@
 # 桌面 ↔ 手机同步时延实测（7 场景，对齐 aw 的矩阵）
 
-一句话：**沿用 aw-flutterui 那份 7 场景同步时延矩阵的口径，对 Quire 的 LAN sync 做了一遍桌面 ↔ 手机真机实测，7/7 通过，全程 HTTP API + 真机 DB 交叉取证。** 被测桌面 = quire-gpui（debug 构建，同步引擎来自 quire-core，与 quire-slint 同一套）；手机 = 小米 ***REMOVED***（***REMOVED***，`***REMOVED***`）+ 联想 ***REMOVED***（***REMOVED***）。2026-11-08 执行。
+一句话：**沿用 aw-flutterui 那份 7 场景同步时延矩阵的口径，对 Quire 的 LAN sync 做了一遍桌面 ↔ 手机真机实测，7/7 通过，全程 HTTP API + 真机 DB 交叉取证。** 被测桌面 = quire-gpui（debug 构建，同步引擎来自 quire-core，与 quire-slint 同一套）；手机 = 两台安卓真机（型号、IP 与设备哈希均已脱敏）。2026-11-08 执行。
 
 与 aw 矩阵的机制差异（先读这个，别拿 aw 的词硬套 Quire）：
 
@@ -38,8 +38,8 @@
 ## 顺带发现（值得记进缺陷清单）
 
 1. **小米引擎「半死」复现**：前台 + 亮屏（`topResumedActivity`、`mWakefulness=Awake`）时 `GET /sync/info` 200，但 `GET /sync/snapshot` 503 `the app is shutting down`——泵死了、HTTP 壳和广播活着，与两手机矩阵文档 T6 的发现同源；`force-stop + 重启 app` 即恢复。桌面簿里该设备 `last_seen` 一直在刷新（发现通道正常）、`last_sync` 却始终为空，这个组合就是「对端引擎停摆」的指纹。
-2. **幽灵行串行拨号拖慢写触发**：写触发 push 拨簿里**每一个地址**（`sync_targets_any_address`），死掉的旧代 id（如 .158）每个吃满 2-5s 探测超时，单 worker 串行排队，队尾设备（本次是小米新代 id）被拖到 14.9s。`one_address_one_row` 只管手动轮，不管写触发。这是 T1 时延的主导项。
-3. **簿按设备 id 记行、地址随 hello 刷新**：pm clear 换代后旧代 id 行仍在簿里（.148/.158 各一代幽灵），freshest-first 能兜住排序，但每代幽灵都是写触发轮的一笔串行开销。淘汰离线设备按钮可清。
+2. **幽灵行串行拨号拖慢写触发**：写触发 push 拨簿里**每一个地址**（`sync_targets_any_address`），死掉的旧代 id（如某条过期地址）每个吃满 2-5s 探测超时，单 worker 串行排队，队尾设备（本次是小米新代 id）被拖到 14.9s。`one_address_one_row` 只管手动轮，不管写触发。这是 T1 时延的主导项。
+3. **簿按设备 id 记行、地址随 hello 刷新**：pm clear 换代后旧代 id 行仍在簿里（每代各留一条幽灵），freshest-first 能兜住排序，但每代幽灵都是写触发轮的一笔串行开销。淘汰离线设备按钮可清。
 4. **T7 的闸门在门口**：409 的拒绝发生在 `sync_apply_remote` 的 merge 之前（「本机有 176 项」是本机行数），不依赖 shadow；merge 层的 no-shadow 防线是第二道。两层叠加，事故场景双保险。
 
 ## 上述发现的修复（2026-11-08，与实测同日）

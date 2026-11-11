@@ -97,6 +97,98 @@ pub fn set_application_id() {
 #[cfg(not(windows))]
 pub fn set_application_id() {}
 
+/// Point this user's login-startup entry at the executable that is running now.
+///
+/// The workshop lays each release down under a versioned file name, so a value
+/// written once at install time goes stale on the next deploy. Rewriting it on
+/// every normal launch keeps the entry honest without an external script. The
+/// value name is separate from the Slint build's own `Quire` entry: the two
+/// desktops are independent and each maintains only its own line.
+#[cfg(windows)]
+pub fn register_start_at_login() -> Result<(), String> {
+    const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as isize;
+    const KEY_SET_VALUE: u32 = 0x0002;
+    const REG_SZ: u32 = 1;
+    const ERROR_SUCCESS: i32 = 0;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegCreateKeyExW(
+            key: isize,
+            sub_key: *const u16,
+            reserved: u32,
+            class: *const u16,
+            options: u32,
+            access: u32,
+            security: *const core::ffi::c_void,
+            result: *mut isize,
+            disposition: *mut u32,
+        ) -> i32;
+        fn RegSetValueExW(
+            key: isize,
+            name: *const u16,
+            reserved: u32,
+            kind: u32,
+            data: *const u8,
+            bytes: u32,
+        ) -> i32;
+        fn RegCloseKey(key: isize) -> i32;
+    }
+
+    let exe = std::env::current_exe().map_err(|error| format!("无法定位程序路径：{error}"))?;
+    let command = format!("\"{}\" --autostart", exe.display());
+    let sub_key = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let value_name = "Quire GPUI"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let value_data = command
+        .encode_utf16()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+
+    let mut key: isize = 0;
+    let status = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            sub_key.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            KEY_SET_VALUE,
+            std::ptr::null(),
+            &mut key,
+            std::ptr::null_mut(),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(format!("无法打开 Run 注册表键（错误 {status}）"));
+    }
+    let status = unsafe {
+        RegSetValueExW(
+            key,
+            value_name.as_ptr(),
+            0,
+            REG_SZ,
+            value_data.as_ptr() as *const u8,
+            (value_data.len() * std::mem::size_of::<u16>()) as u32,
+        )
+    };
+    unsafe { RegCloseKey(key) };
+    if status != ERROR_SUCCESS {
+        return Err(format!("无法写入 Quire GPUI 自启值（错误 {status}）"));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn register_start_at_login() -> Result<(), String> {
+    Ok(())
+}
+
 #[cfg(windows)]
 mod hotkeys;
 #[cfg(windows)]

@@ -3980,12 +3980,41 @@ impl Session {
     ) -> anyhow::Result<quire_core::services::sync::model::SyncSnapshot> {
         use quire_core::{
             core::{persistence::Change, types::AttachmentId},
-            services::sync::model::{SBlock, SyncSnapshot},
+            services::sync::model::SyncSnapshot,
         };
         let local = self.sync_export()?;
         let shadow = self
             .setting(&format!("sync.shadow.{}", peer.id))
             .and_then(|value| SyncSnapshot::from_json(value).ok());
+
+        // This shell's export drops the template pages and `replace_all` chains
+        // the local seeds back on; the phone's export sends its own five seeds
+        // with every snapshot. Merging them would take rows this library keeps
+        // out of the merge entirely — under ids the local seeds already hold —
+        // and the bulk write would fail on `UNIQUE constraint failed: pages.id`
+        // every round, for good. Templates are each device's own seed; drop
+        // them, the blocks that ride on them and any parent pointing at one.
+        let mut remote = remote.clone();
+        let template_ids: std::collections::HashSet<u64> = remote
+            .pages
+            .iter()
+            .filter(|page| page.template)
+            .map(|page| page.id)
+            .collect();
+        if !template_ids.is_empty() {
+            remote.pages.retain(|page| !page.template);
+            remote
+                .blocks
+                .retain(|block| !template_ids.contains(&block.page));
+            for page in &mut remote.pages {
+                if page
+                    .parent
+                    .is_some_and(|parent| template_ids.contains(&parent))
+                {
+                    page.parent = None;
+                }
+            }
+        }
 
         // ── the empty-snapshot gate ──────────────────────────────────────────
         //
@@ -4164,7 +4193,7 @@ impl Session {
         let outcome = quire_core::services::sync::merge::merge(
             &local,
             shadow.as_ref(),
-            remote,
+            &remote,
             &peer.name,
             &mut ctx,
         );
@@ -4177,6 +4206,17 @@ impl Session {
         // the storage tree or in-memory document can be touched.
         normalize_page_tree(&mut merged.pages);
         normalize_block_tree(&mut merged.blocks);
+        // A block whose page the merge dropped goes with it, exactly as
+        // `ON DELETE CASCADE` would have. The two collections merge on their own,
+        // so a page the shadow reads as "deleted here" can drop while a block
+        // minted on the peer after the last agreement is still taken; the orphan
+        // then fails the bulk write at commit (FOREIGN KEY), leaving the session
+        // unable to persist anything at all.
+        let surviving_pages: std::collections::BTreeSet<u64> =
+            merged.pages.iter().map(|page| page.id).collect();
+        merged
+            .blocks
+            .retain(|block| surviving_pages.contains(&block.page));
 
         let bytes: std::collections::HashMap<u64, &[u8]> = bytes
             .iter()
@@ -7273,6 +7313,139 @@ mod tests {
                 .iter()
                 .any(|page| page.id == *id && page.template)
         }));
+        Ok(())
+    }
+
+    #[test]
+    fn a_page_the_shadow_reads_as_deleted_takes_its_blocks_with_it() -> Result<()> {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-sync-page-drop-cascade");
+        let path = scratch.path().join("cascade.db");
+        let mut session = Session::open(&path)?;
+        let local = session.sync_export()?;
+        // The last agreement held a page this library no longer has, plus one
+        // block on it. The peer kept both unchanged, and minted a second block
+        // on the page after the agreement — that new block is the one a
+        // two-collection merge takes back while dropping its page.
+        let mut shadow = local.clone();
+        let mut dropped = local.pages[0].clone();
+        dropped.id = 500;
+        dropped.parent = None;
+        dropped.title = "dropped by this side".into();
+        shadow.pages.push(dropped);
+        let mut old_block = local.blocks[0].clone();
+        old_block.id = 501;
+        old_block.page = 500;
+        old_block.parent = None;
+        shadow.blocks.push(old_block.clone());
+        let mut remote = shadow.clone();
+        remote.device_id = "remote-device".into();
+        remote.device = "Remote".into();
+        let mut new_block = old_block;
+        new_block.id = 502;
+        new_block.text = "minted after the agreement".into();
+        remote.blocks.push(new_block);
+        session.set_setting("sync.shadow.remote-device", shadow.to_json());
+        let peer = quire_core::services::sync::engine::PeerRecord {
+            id: "remote-device".into(),
+            name: "Remote".into(),
+            kind: "windows".into(),
+            ip: "127.0.0.1".into(),
+            port: quire_core::services::sync::SYNC_PORT,
+            paired: true,
+            last_seen: 0,
+            last_sync: String::new(),
+        };
+        // `replace_all` would reject the orphan at commit (FOREIGN KEY) and the
+        // session would stay unsavable; the cascade must drop it first.
+        session.sync_apply_remote(&remote, &[], &peer)?;
+        assert!(!session.pages.iter().any(|page| page.id.0 == 500));
+        assert!(
+            !session
+                .document
+                .all_blocks()
+                .any(|block| block.page.0 == 500)
+        );
+        session.persistence.force_flush()?;
+        drop(session);
+        let reopened = Session::open(&path)?;
+        assert!(!reopened.pages.iter().any(|page| page.id.0 == 500));
+        assert!(
+            !reopened
+                .document
+                .all_blocks()
+                .any(|block| block.page.0 == 500)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_peer_that_sends_its_seed_templates_does_not_collide_with_ours() -> Result<()> {
+        use quire_core::services::sync::model::SPage;
+        let scratch = quire_core::testing::ScratchDir::new("gpui-sync-remote-templates");
+        let path = scratch.path().join("templates.db");
+        let mut session = Session::open(&path)?;
+        let seeds = session.pages.iter().filter(|page| page.template).count();
+        assert!(seeds > 0);
+        let template = session
+            .pages
+            .iter()
+            .find(|page| page.template)
+            .cloned()
+            .unwrap();
+        let mut remote = session.sync_export()?;
+        remote.device_id = "remote-device".into();
+        remote.device = "Remote".into();
+        // The phone exports its seeds with every snapshot, under the same ids
+        // this library keeps as its own seed rows; the local export never shows
+        // them, so without the door filter `replace_all` inserts them twice.
+        remote.pages.push(SPage::from(&template));
+        remote.pages.push(SPage {
+            id: 600,
+            title: "arrived from the phone".into(),
+            parent: None,
+            ord: 0,
+            favorite: false,
+            expanded: false,
+            font: String::new(),
+            full_width: false,
+            small_text: false,
+            icon: String::new(),
+            cover: None,
+            locked: false,
+            template: false,
+        });
+        let peer = quire_core::services::sync::engine::PeerRecord {
+            id: "remote-device".into(),
+            name: "Remote".into(),
+            kind: "android".into(),
+            ip: "127.0.0.1".into(),
+            port: quire_core::services::sync::SYNC_PORT,
+            paired: true,
+            last_seen: 0,
+            last_sync: String::new(),
+        };
+        session.sync_apply_remote(&remote, &[], &peer)?;
+        assert!(
+            session
+                .pages
+                .iter()
+                .any(|page| page.id.0 == 600 && !page.template)
+        );
+        assert_eq!(
+            session.pages.iter().filter(|page| page.template).count(),
+            seeds
+        );
+        let ids: Vec<u64> = session.pages.iter().map(|page| page.id.0).collect();
+        let unique: std::collections::HashSet<u64> = ids.iter().copied().collect();
+        assert_eq!(ids.len(), unique.len(), "one id reached memory twice");
+        session.persistence.force_flush()?;
+        drop(session);
+        let reopened = Session::open(&path)?;
+        assert_eq!(
+            reopened.pages.iter().filter(|page| page.template).count(),
+            seeds
+        );
+        assert!(reopened.pages.iter().any(|page| page.id.0 == 600));
         Ok(())
     }
 

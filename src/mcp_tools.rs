@@ -197,6 +197,23 @@ pub fn execute(session: &mut Session, name: &str, args: &Value) -> Result<Value,
                 json!({"ok": true, "page_id": id.0, "title": new_title, "body_updated": body.is_some()}),
             )
         }
+        "delete_page" => {
+            let id = PageId(integer(args, "page_id")?);
+            let Some(page) = session
+                .pages
+                .iter()
+                .find(|page| page.id == id && !page.template)
+            else {
+                return Err(format!("找不到页面 {}", id.0));
+            };
+            if page.locked {
+                return Err(format!("页面 {} 已锁定", id.0));
+            }
+            if !session.delete_page(id) {
+                return Err(format!("无法删除页面 {}（至少要保留一个页面）", id.0));
+            }
+            Ok(json!({"ok": true, "page_id": id.0, "children_deleted": true}))
+        }
         "update_block_text" => {
             let page_id = PageId(integer(args, "page_id")?);
             let block_id = BlockId(integer(args, "block_id")?);
@@ -306,6 +323,22 @@ pub fn execute(session: &mut Session, name: &str, args: &Value) -> Result<Value,
                 return Err(format!("更新笔记 {} 的回收站状态失败", id.0));
             }
             Ok(json!({"ok": true, "note_id": id.0, "trashed": trashed}))
+        }
+        "purge_note" => {
+            let id = NoteId(integer(args, "note_id")?);
+            let Some(note) = session.organizer.note(id) else {
+                return Err(format!("找不到笔记 {}", id.0));
+            };
+            if !note.is_trashed() {
+                return Err(format!(
+                    "笔记 {} 还在笔记列表里，先用 trash_note 移到回收站",
+                    id.0
+                ));
+            }
+            if !session.purge_organizer_note(id) {
+                return Err(format!("无法彻底删除笔记 {}", id.0));
+            }
+            Ok(json!({"ok": true, "note_id": id.0, "purged": true}))
         }
         "list_tasks" => {
             let include_trashed = args
@@ -456,6 +489,32 @@ pub fn execute(session: &mut Session, name: &str, args: &Value) -> Result<Value,
             }
             Ok(json!({"ok": true, "task_id": id.0, "trashed": trashed}))
         }
+        "purge_task" => {
+            let id = TaskId(integer(args, "task_id")?);
+            let Some(task) = session.organizer.task(id) else {
+                return Err(format!("找不到任务 {}", id.0));
+            };
+            if !task.is_trashed() {
+                return Err(format!(
+                    "任务 {} 还在任务列表里，先用 trash_task 移到回收站",
+                    id.0
+                ));
+            }
+            if !session.purge_organizer_task(id) {
+                return Err(format!("无法彻底删除任务 {}", id.0));
+            }
+            Ok(json!({"ok": true, "task_id": id.0, "purged": true}))
+        }
+        "delete_list" => {
+            let id = ListId(integer(args, "list_id")?);
+            if session.organizer.list(id).is_none() {
+                return Err(format!("找不到清单 {}", id.0));
+            }
+            let moved = session
+                .delete_task_list(id)
+                .ok_or_else(|| format!("无法删除清单 {}", id.0))?;
+            Ok(json!({"ok": true, "list_id": id.0, "moved_to_inbox": moved}))
+        }
         _ => Err(format!("未知工具：{name}")),
     }
 }
@@ -554,6 +613,11 @@ pub fn tool_defs() -> Vec<ToolDef> {
             ),
         },
         ToolDef {
+            name: "delete_page",
+            description: "彻底删除一个普通页面及其全部子页面（不进回收站，无法恢复）；锁定页面和最后一个页面拒绝删除。",
+            input_schema: schema(json!({ "page_id": { "type": "integer" } }), &["page_id"]),
+        },
+        ToolDef {
             name: "update_block_text",
             description: "替换页面中的单个纯文本块，保留其块类型和位置；有行内格式、子块、引用、附件或特殊块类型时拒绝修改。",
             input_schema: schema(
@@ -595,6 +659,11 @@ pub fn tool_defs() -> Vec<ToolDef> {
         ToolDef {
             name: "restore_note",
             description: "把一条笔记从回收站恢复。",
+            input_schema: schema(json!({ "note_id": { "type": "integer" } }), &["note_id"]),
+        },
+        ToolDef {
+            name: "purge_note",
+            description: "把回收站里的一条笔记彻底删除（不可恢复）；不在回收站的笔记先用 trash_note。",
             input_schema: schema(json!({ "note_id": { "type": "integer" } }), &["note_id"]),
         },
         ToolDef {
@@ -642,6 +711,16 @@ pub fn tool_defs() -> Vec<ToolDef> {
             name: "restore_task",
             description: "把一个任务从回收站恢复。",
             input_schema: schema(json!({ "task_id": { "type": "integer" } }), &["task_id"]),
+        },
+        ToolDef {
+            name: "purge_task",
+            description: "把回收站里的一个任务彻底删除（不可恢复）；不在回收站的任务先用 trash_task。",
+            input_schema: schema(json!({ "task_id": { "type": "integer" } }), &["task_id"]),
+        },
+        ToolDef {
+            name: "delete_list",
+            description: "删除一个任务清单，其中的任务移到收集箱。",
+            input_schema: schema(json!({ "list_id": { "type": "integer" } }), &["list_id"]),
         },
     ]
 }
@@ -1080,6 +1159,116 @@ mod tests {
                 .iter()
                 .any(|block| block.text == "Edited one block")
         );
+    }
+
+    #[test]
+    fn delete_page_takes_its_children_and_refuses_the_last_page() {
+        let (scratch, mut session) = session();
+        let parent = execute(
+            &mut session,
+            "create_page",
+            &json!({"title": "Doomed parent", "body": "parent body"}),
+        )
+        .unwrap()["page_id"]
+            .as_u64()
+            .unwrap();
+        let child = execute(
+            &mut session,
+            "create_page",
+            &json!({"title": "Doomed child", "body": "child body", "parent_id": parent}),
+        )
+        .unwrap()["page_id"]
+            .as_u64()
+            .unwrap();
+        execute(&mut session, "delete_page", &json!({"page_id": parent})).unwrap();
+        let listed = execute(&mut session, "list_pages", &json!({})).unwrap();
+        assert!(
+            listed["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|page| page["page_id"] != parent && page["page_id"] != child)
+        );
+        session.persistence.force_flush().unwrap();
+        drop(session);
+        let mut reopened = Session::open(&scratch.path().join("test.db")).unwrap();
+        assert!(
+            reopened
+                .pages
+                .iter()
+                .all(|page| page.id.0 != parent && page.id.0 != child)
+        );
+        assert!(
+            reopened
+                .document
+                .all_blocks()
+                .all(|block| block.page.0 != parent && block.page.0 != child)
+        );
+        while reopened.pages.iter().filter(|page| !page.template).count() > 1 {
+            let leaf = reopened
+                .pages
+                .iter()
+                .filter(|page| !page.template)
+                .map(|page| page.id)
+                .find(|id| !reopened.pages.iter().any(|page| page.parent == Some(*id)))
+                .unwrap();
+            execute(&mut reopened, "delete_page", &json!({"page_id": leaf.0})).unwrap();
+        }
+        let last = reopened
+            .pages
+            .iter()
+            .find(|page| !page.template)
+            .unwrap()
+            .id;
+        assert!(
+            execute(&mut reopened, "delete_page", &json!({"page_id": last.0}))
+                .unwrap_err()
+                .contains("至少要保留一个页面")
+        );
+    }
+
+    #[test]
+    fn purge_tools_require_the_bin_and_remove_the_row() {
+        let (_scratch, mut session) = session();
+        let created = execute(&mut session, "create_note", &json!({"title":"purge me"})).unwrap();
+        let note = NoteId(created["note_id"].as_u64().unwrap());
+        assert!(
+            execute(&mut session, "purge_note", &json!({"note_id": note.0}))
+                .unwrap_err()
+                .contains("移到回收站")
+        );
+        execute(&mut session, "trash_note", &json!({"note_id": note.0})).unwrap();
+        execute(&mut session, "purge_note", &json!({"note_id": note.0})).unwrap();
+        assert!(session.organizer.note(note).is_none());
+
+        let created = execute(&mut session, "create_task", &json!({"title":"purge task"})).unwrap();
+        let task = TaskId(created["task_id"].as_u64().unwrap());
+        assert!(
+            execute(&mut session, "purge_task", &json!({"task_id": task.0}))
+                .unwrap_err()
+                .contains("移到回收站")
+        );
+        execute(&mut session, "trash_task", &json!({"task_id": task.0})).unwrap();
+        execute(&mut session, "purge_task", &json!({"task_id": task.0})).unwrap();
+        assert!(session.organizer.task(task).is_none());
+    }
+
+    #[test]
+    fn delete_list_tool_moves_leftover_tasks_to_the_inbox() {
+        let (_scratch, mut session) = session();
+        let list = session.create_task_list("smoke list".into());
+        let created = execute(
+            &mut session,
+            "create_task",
+            &json!({"title":"leftover", "list_id": list.0}),
+        )
+        .unwrap();
+        let task = TaskId(created["task_id"].as_u64().unwrap());
+        let removed = execute(&mut session, "delete_list", &json!({"list_id": list.0})).unwrap();
+        assert_eq!(removed["moved_to_inbox"], 1);
+        assert!(session.organizer.list(list).is_none());
+        assert_eq!(session.organizer.task(task).unwrap().list, ListId::INBOX);
+        assert!(execute(&mut session, "delete_list", &json!({"list_id": list.0})).is_err());
     }
 
     #[test]
