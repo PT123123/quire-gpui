@@ -24354,10 +24354,15 @@ impl Render for Workspace {
                 } else {
                     note.title.clone()
                 };
-                let preview = if note.title.trim().is_empty() {
-                    note.body.lines().skip(1).collect::<Vec<_>>().join("\n")
-                } else {
-                    note.body.clone()
+                // 笔记卡不区分标题/正文：标题字段与正文合并成一段统一文本，超长省略。
+                let content = match (
+                    note.title.trim().is_empty(),
+                    note.body.trim().is_empty(),
+                ) {
+                    (true, true) => String::new(),
+                    (true, false) => note.body.trim().to_owned(),
+                    (false, true) => note.title.trim().to_owned(),
+                    (false, false) => format!("{}\n{}", note.title.trim(), note.body.trim()),
                 };
                 let tags = note.tags.clone();
                 div()
@@ -24448,46 +24453,32 @@ impl Render for Workspace {
                             .child(
                                 div()
                                     .flex()
-                                    .items_center()
+                                    .items_start()
                                     .gap(px(8.))
-                                    .child(
+                                    .child(if content.is_empty() {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .truncate()
+                                            .text_size(px(12.))
+                                            .text_color(muted)
+                                            .child("空白笔记")
+                                    } else {
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
                                             .text_size(px(14.))
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .line_height(px(20.))
                                             .text_color(text)
-                                            .child(title),
-                                    )
+                                            .text_ellipsis()
+                                            .line_clamp(3)
+                                            .child(content)
+                                    })
                                     .when(pinned && !self.organizer_trash, |row| {
                                         row.child(
                                             div().text_size(px(11.)).text_color(accent).child("★"),
                                         )
                                     }),
-                            )
-                            .when(!preview.trim().is_empty(), |body| {
-                                body.child(
-                                    div()
-                                        .w_full()
-                                        .text_size(px(13.))
-                                        .line_height(px(20.))
-                                        .line_clamp(3)
-                                        .overflow_hidden()
-                                        .text_color(muted)
-                                        .child(preview),
-                                )
-                            })
-                            .when(
-                                note.title.trim().is_empty() && note.body.trim().is_empty(),
-                                |body| {
-                                    body.child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(muted)
-                                            .child("空白笔记"),
-                                    )
-                                },
                             )
                             .when(!tags.is_empty(), |body| {
                                 body.child(div().flex().flex_wrap().gap(px(8.)).children(
