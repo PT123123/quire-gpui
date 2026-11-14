@@ -1448,21 +1448,22 @@ fn columns_layout_item_ids(blocks: &[Block], layout_id: BlockId) -> Vec<BlockId>
 #[cfg(test)]
 mod view_tests {
     use super::{
-        MOTION_HOVER_SETTLE, NavigationHistory, NavigationStop, OrganizerTaskDrag, Session,
-        SlashAction, apply_replacements, block_menu_actions, capture_tag_replacement, capture_tags,
-        centered_document_column, columns_layout_item_ids, database_filter_value_from_text,
-        database_group_identity, database_group_label, database_property_kind_choices,
-        enter_splits_block, evaluate_database_formula, evaluate_database_rollup, find_matches_in,
-        gallery_columns_for_width, interpolated_sidebar_width, keep_unsent_draft, key_bindings,
-        link_ranges_for_removal, link_target_range, mention_date_matches, next_menu_selection,
-        next_palette_selection, next_search_selection, notes_auto_input_enabled,
-        order_database_groups, organizer_notes_copy_payload, organizer_tag_matches_path,
-        organizer_tag_tree_rows, organizer_tags_exclude, organizer_task_drop_accepted,
-        overlay_origin, page_breadcrumb, palette_matches, parse_mcp_port, parse_organizer_tags,
-        periodic_snapshot_failure_notice, push_history, rail_easing, settings_matches,
-        settings_section_visible, slash_items, slash_query, sort_organizer_notes,
-        sort_organizer_tasks, sync_peer_is_recent, sync_targets, sync_targets_any_address,
-        system_palette_id_for_appearance, toc_headings,
+        MOTION_HOVER_SETTLE, NavigationHistory, NavigationStop, OrganizerTaskDrag, Palette,
+        Session, SlashAction, apply_replacements, block_menu_actions, capture_tag_replacement,
+        capture_tags, centered_document_column, columns_layout_item_ids,
+        database_filter_value_from_text, database_group_identity, database_group_label,
+        database_property_kind_choices, enter_splits_block, evaluate_database_formula,
+        evaluate_database_rollup, find_matches_in, gallery_columns_for_width,
+        interpolated_sidebar_width, keep_unsent_draft, key_bindings, link_ranges_for_removal,
+        link_target_range, mention_date_matches, next_menu_selection, next_palette_selection,
+        next_search_selection, notes_auto_input_enabled, order_database_groups,
+        organizer_notes_copy_payload, organizer_tag_matches_path, organizer_tag_tree_rows,
+        organizer_tags_exclude, organizer_task_drop_accepted, overlay_origin, page_breadcrumb,
+        palette_contrast, palette_matches, parse_mcp_port, parse_organizer_tags,
+        periodic_snapshot_failure_notice, push_history, readable_hint, rail_easing,
+        settings_matches, settings_section_visible, slash_items, slash_query,
+        sort_organizer_notes, sort_organizer_tasks, sync_peer_is_recent, sync_targets,
+        sync_targets_any_address, system_palette_id_for_appearance, toc_headings,
     };
     use gpui::{
         AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
@@ -1497,6 +1498,42 @@ mod view_tests {
         assert!(
             (interpolated_sidebar_width(260., 0., started_at, reverse_ends_at) - 0.).abs() < 0.01
         );
+    }
+
+    /// The capture dialog's hint ink is read on the dialog's own bg → grad2
+    /// ramp, and a reader must actually read it: the floor is WCAG's 4.5:1 on
+    /// both stops. 翡翠绿's raw muted sat at 4.1:1 on its own green and 明亮
+    /// missed the floor by a hair; the rows that already clear it keep their
+    /// catalog ink untouched.
+    #[test]
+    fn capture_hint_clears_the_reading_floor_on_every_palette() {
+        let palettes: Vec<Palette> =
+            serde_json::from_str(include_str!("palettes.json")).expect("checked-in palettes");
+        let hint_hex = |hsla: gpui::Hsla| {
+            let rgba = hsla.to_rgb();
+            let channel = |v: f32| format!("{:02x}", (v * 255.).round() as u32);
+            format!("{}{}{}", channel(rgba.r), channel(rgba.g), channel(rgba.b))
+        };
+        for p in &palettes {
+            let hint = hint_hex(readable_hint(p));
+            let over_bg = palette_contrast(&hint, &p.bg);
+            let over_ramp = palette_contrast(&hint, &p.grad2);
+            assert!(
+                over_bg >= 4.5 && over_ramp >= 4.5,
+                "{} — hint ink = {over_bg:.2}:1 / {over_ramp:.2}:1, needs 4.5:1 on both stops",
+                p.id
+            );
+            if palette_contrast(&p.muted, &p.bg) >= 4.5
+                && palette_contrast(&p.muted, &p.grad2) >= 4.5
+            {
+                assert_eq!(
+                    hint,
+                    hint_hex(Palette::color(&p.muted)),
+                    "{} — muted already clears the floor; the solver must not touch it",
+                    p.id
+                );
+            }
+        }
     }
 
     #[test]
@@ -4497,6 +4534,82 @@ impl Palette {
         };
         Self::color(values[slot.clamp(0, 9) as usize])
     }
+}
+
+/// The [0, 255] RGB channels of a palette hex colour.
+fn palette_channels(value: &str) -> [f64; 3] {
+    let v = u32::from_str_radix(value.trim_start_matches('#'), 16).expect("palette hex");
+    [
+        ((v >> 16) & 0xff) as f64 / 255.,
+        ((v >> 8) & 0xff) as f64 / 255.,
+        (v & 0xff) as f64 / 255.,
+    ]
+}
+
+/// WCAG relative luminance of palette RGB channels.
+fn palette_channels_luminance(channels: [f64; 3]) -> f64 {
+    fn channel(v: f64) -> f64 {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * channel(channels[0]) + 0.7152 * channel(channels[1]) + 0.0722 * channel(channels[2])
+}
+
+/// WCAG contrast ratio between two palette hex colours.
+fn palette_contrast(a: &str, b: &str) -> f64 {
+    let (la, lb) = (
+        palette_channels_luminance(palette_channels(a)),
+        palette_channels_luminance(palette_channels(b)),
+    );
+    let (hi, lo) = (la.max(lb), la.min(lb));
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Linear blend of two palette hexes back into hex; `t` = 0 is `a`, `t` = 1 is `b`.
+fn palette_mix(a: &str, b: &str, t: f64) -> String {
+    let (a, b) = (palette_channels(a), palette_channels(b));
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| {
+            format!("{:02x}", ((x + (y - x) * t) * 255.).round().clamp(0., 255.) as u32)
+        })
+        .collect()
+}
+
+/// The hint ink a dialog paints on its own ramp: raw `fg-muted` where it clears
+/// 4.5:1 against **both** stops of the dialog's bg → grad2 ramp, else the
+/// smallest step toward `fg` that does — the same measured floor the compose
+/// shell solves for its `textMuted`. 翡翠绿's muted sat at 4.1:1 on its own
+/// green, so the capture dialog's hints washed out on exactly the themes whose
+/// page is a colour, while 明亮 missed the floor by a hair. The rows that
+/// already pass keep their raw ink and draw what they drew before.
+fn readable_hint(p: &Palette) -> Hsla {
+    let (fg, muted) = (p.fg.as_str(), p.muted.as_str());
+    let clears = |t: f64| {
+        let mixed = &palette_mix(muted, fg, t);
+        palette_contrast(mixed, &p.bg) >= 4.5 && palette_contrast(mixed, &p.grad2) >= 4.5
+    };
+    if clears(0.) {
+        return Palette::color(muted);
+    }
+    let (mut lo, mut hi) = (0., 1.);
+    let solved = if !clears(hi) {
+        fg
+    } else {
+        while hi - lo > 1e-3 {
+            let mid = (lo + hi) / 2.;
+            if clears(mid) {
+                hi = mid
+            } else {
+                lo = mid
+            }
+        }
+        &palette_mix(muted, fg, hi)
+    };
+    rgb(u32::from_str_radix(solved.trim_start_matches('#'), 16).expect("solved hex")).into()
 }
 
 fn system_palette_id() -> &'static str {
@@ -28309,6 +28422,11 @@ impl Render for Workspace {
                 let suggestions_visible = !self.organizer_capture_suggestions_hidden
                     && !suggestions.is_empty();
                 let draft_empty = self.organizer_capture_draft.trim().is_empty();
+                // The dialog paints its helper text on its own bg → grad2 ramp;
+                // raw `muted` sinks under the reading floor on the saturated
+                // themes (翡翠绿 4.1:1), so the dialog's hints ride the solved
+                // ink instead.
+                let hint = readable_hint(&p);
                 root.child(
                     div()
                         .id("organizer-capture-overlay")
@@ -28380,7 +28498,7 @@ impl Render for Workspace {
                                                 .flex_col()
                                                 .gap(px(2.))
                                                 .child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).text_color(text).child("新建笔记"))
-                                                .child(div().text_size(px(11.)).text_color(muted).child("把刚想到的事记下来")),
+                                                .child(div().text_size(px(11.)).text_color(hint).child("把刚想到的事记下来")),
                                         )
                                         .child(
                                             div()
@@ -28406,7 +28524,7 @@ impl Render for Workspace {
                                         .items_center()
                                         .gap(px(7.))
                                         .text_size(px(11.))
-                                        .text_color(muted)
+                                        .text_color(hint)
                                         .child("输入 # 可添加标签")
                                         .child(div().w(px(1.)).h(px(12.)).bg(Palette::color(&p.border)))
                                         .child("Ctrl + Enter 发送")
@@ -28481,7 +28599,7 @@ impl Render for Workspace {
                                         .child(
                                             div()
                                                 .text_size(px(11.))
-                                                .text_color(muted)
+                                                .text_color(hint)
                                                 .child(if draft_empty {
                                                     "写下内容后即可发送".to_owned()
                                                 } else {
@@ -28500,7 +28618,7 @@ impl Render for Workspace {
                                                         .rounded(px(8.))
                                                         .border_1()
                                                         .border_color(Palette::color(&p.border))
-                                                        .text_color(muted)
+                                                        .text_color(hint)
                                                         .cursor_pointer()
                                                         .hover(|button| button.bg(Palette::color(&p.elevated)))
                                                         .on_click(cx.listener(|this, _, window, cx| {
