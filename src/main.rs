@@ -15,7 +15,74 @@ use quire_core::core::types::BlockId;
 use quire_gpui::session::Session;
 use std::path::PathBuf;
 
+/// A panic raised inside a Windows message callback cannot unwind out of the
+/// `extern "system"` window procedure: Rust prints the message and the OS ends
+/// the process with 0xC0000409. In a GUI-subsystem release build even the
+/// printed message is lost, which is exactly what the two 0.1.27/0.1.28 WER
+/// reports showed — only `ucrtbase.dll` + `c0000409`, no cause. Keep the
+/// default hook, and mirror every panic to a small rotating text file so the
+/// next crash names the line instead of leaving another anonymous bucket.
+fn panic_log_path() -> PathBuf {
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("QuireGPUI");
+    dir.join("panic-report.txt")
+}
+
+fn install_panic_logger() {
+    install_panic_logger_at(panic_log_path());
+}
+
+fn install_panic_logger_at(path: PathBuf) {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        let path = path.clone();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let stamp = chrono_like_utc_now();
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let mut report = format!(
+            "\n--- {stamp} ---\npanic: {}\nat: {}\n{backtrace}\n",
+            info.payload()
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("<non-string payload>"),
+            info.location().map_or("<no location>".to_owned(), |loc| {
+                format!("{}:{}:{}", loc.file(), loc.line(), loc.column())
+            }),
+        );
+        // Keep the file bounded: a process can panic more than once before it
+        // dies, and a crash report is useful only if the newest one survives.
+        if let Ok(old) = std::fs::read_to_string(&path) {
+            let tail = old.lines().rev().take(120).collect::<Vec<_>>();
+            let dropped = old.lines().count().saturating_sub(tail.len());
+            if dropped > 0 {
+                report.push_str(&format!("<trimmed {dropped} earlier lines>\n"));
+            }
+            report.push_str(&tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
+            report.push('\n');
+        }
+        let _ = std::fs::write(&path, report);
+    }));
+}
+
+/// `chrono` is not a dependency here; a Unix second is enough to order crashes
+/// and needs no new crate (nor a locale-dependent format).
+fn chrono_like_utc_now() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    format!("unix {secs}")
+}
+
 fn main() {
+    install_panic_logger();
     if let Err(error) = run() {
         eprintln!("Quire GPUI: {error:#}");
         std::process::exit(1);
@@ -728,6 +795,37 @@ mod window_geometry_tests {
         assert!(
             response.starts_with("HTTP/1.0 405"),
             "share endpoint must reject writes: {response}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod panic_logger_tests {
+    use super::{chrono_like_utc_now, install_panic_logger_at};
+
+    #[test]
+    fn a_panic_is_written_before_the_process_dies() {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-panic-report");
+        let report = scratch.path().join("panic-report.txt");
+        let previous = std::panic::take_hook();
+        install_panic_logger_at(report.clone());
+        let result = std::panic::catch_unwind(|| panic!("崩溃日志标记 gpui-0x1"));
+        std::panic::set_hook(previous);
+        assert!(result.is_err());
+
+        let text = std::fs::read_to_string(&report).expect("the hook must write a report");
+        assert!(
+            text.contains("崩溃日志标记 gpui-0x1"),
+            "the panic payload is the whole point of the file: {text}"
+        );
+        assert!(
+            text.contains("at: src/main.rs") || text.contains("at: src\\main.rs"),
+            "location must survive: {text}"
+        );
+        assert!(text.contains("unix "), "timestamp must survive: {text}");
+        assert!(
+            chrono_like_utc_now().starts_with("unix "),
+            "the stamp helper has no calendar dependency"
         );
     }
 }

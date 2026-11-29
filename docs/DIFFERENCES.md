@@ -361,3 +361,10 @@
 - 理由：模板是每台设备自己的出厂种子，不是用户内容；两端对“模板是否进快照”的约定本来就不一致，合并层不该为这个差异造第二套模板。手机端没有模板选择器（`workspace.rs` 跳过模板页），丢弃不会造成用户可见的数据损失。
 - 附带修复：shadow 判定页面已删除时，合并结果里该页的块此前会留下（core 的页/块合并互不级联），现在按存活页集合过滤块（`src/session.rs:4178-4182`）。
 - 已知副作用：手机自己的 5 条空种子模板会在它自己的 `replace_all` 换代时消失（手机看不到模板，无用户可见影响）；GPUI 侧 5 条模板不受影响。
+
+## 匿名 0xC0000409 崩溃：panic 落盘（2026-11-30，0.1.29）
+
+- 旧行为：release 是 `#![windows_subsystem = "windows"]`，没有控制台。两次真实崩溃（11-19 0.1.27 debug、11-29 0.1.28 workshop release，均在运行约 20 小时后）在事件日志里只剩 `ucrtbase.dll` + `0xC0000409` + `P9=7`，即 Rust panic 从 Win32 消息回调的 `extern "system"` 边界逃出后直接 fast-fail；WER 归档里只有 `Report.wer`，没有可读的 panic 消息，无法归因到具体代码行。用户回忆的触发面是「点笔记 / 整理区」，但记不清具体动作，场景重建不出来。
+- 新行为：启动时安装链式 panic hook，保留默认输出的同时把 payload、源码位置与强制 backtrace 追加到 `%LOCALAPPDATA%\QuireGPUI\panic-report.txt`（无 `LOCALAPPDATA` 时退到 temp）；单文件写、保留最近 120 行，下一次崩溃的条目在最前。整理区右键菜单的键盘处理里两处 `expect`（`next_menu_selection(...)` 与 `organizer_context_menu`）改成 `if let`，避免陈旧事件把一次可恢复的失配变成进程级 abort。
+- 理由：这不是把崩溃「修好了」——触发路径还没定位。但旧状态下每次闪退都只产出一个匿名 WER bucket，无法区分是视图代码、GPUI vendor 还是注入模块；先把可观测性补上，下一次再崩就能直接读文件名和行号。把菜单里的两处 `expect` 去掉则是零成本的防御：它们所在的回调同样在 Win32 消息路径上，panic 的代价是整个进程。
+- 验收：新增 `panic_logger_tests::a_panic_is_written_before_the_process_dies`（临时目录里真触发一次 `catch_unwind` panic，断言落盘文件含 payload、位置和时间戳）与 `view_tests::clicking_a_long_multiline_note_card_does_not_panic`（长中文多行笔记卡渲染并单击进详情，排除 0.1.27 的文字改动是这轮触发点）；`cargo fmt` 后 `cargo check --locked --bin quire-gpui --tests` 通过。未部署、未替换用户正在运行的实例、未读写真实用户库。

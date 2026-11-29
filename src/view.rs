@@ -2403,6 +2403,58 @@ mod view_tests {
         );
     }
 
+    #[gpui::test]
+    fn clicking_a_long_multiline_note_card_does_not_panic(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-note-card-crash");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        let (id, title, body) = window.update(|_, app| {
+            workspace.update(app, |this, cx| {
+                let id = this.session.create_note();
+                let title = "一段足够长的中文标题用来把卡片撑到换行".to_owned();
+                let body = (0..12)
+                    .map(|n| {
+                        format!(
+                            "第 {n} 行：{}",
+                            "这是一段会被折行并且超过三行裁切的中文正文内容".repeat(3)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                this.session
+                    .update_note_editor(id, title.clone(), body.clone(), vec![]);
+                this.organizer_open = true;
+                this.organizer_tasks = false;
+                this.note_detail_open = false;
+                this.note_multi_select = false;
+                cx.notify();
+                (id, title, body)
+            })
+        });
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.update(|_, cx| cx.refresh_windows());
+        window.run_until_parked();
+        let selector = Box::leak(format!("organizer-note-{id:?}").into_boxed_str());
+        let bounds = window
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("note card {selector} must be laid out"));
+        window.simulate_click(
+            point(bounds.origin.x + px(20.), bounds.origin.y + px(20.)),
+            gpui::Modifiers::none(),
+        );
+        window.run_until_parked();
+        let (selected, draft_title, draft_body) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.selected_note,
+                this.note_title_draft.clone(),
+                this.note_body_draft.clone(),
+            )
+        });
+        assert_eq!(selected, Some(id));
+        assert_eq!(draft_title, title);
+        assert_eq!(draft_body, body);
+    }
+
     #[test]
     fn periodic_snapshot_failure_is_distinguished_from_a_failed_save() {
         let notice = periodic_snapshot_failure_notice(&"disk is full");
@@ -15418,16 +15470,22 @@ impl Workspace {
         match event.keystroke.key.as_str() {
             "escape" => self.escape_organizer_context_menu(window),
             "up" | "down" => {
-                self.organizer_context_selection = next_menu_selection(
+                // A key event can arrive after the menu was dismissed by a
+                // pointer release on the same frame. Never turn that race into
+                // a panic inside the window procedure: the whole process dies
+                // with 0xC0000409 and the user only sees an anonymous crash.
+                if let Some(next) = next_menu_selection(
                     self.organizer_context_selection,
                     actions.len(),
                     event.keystroke.key.as_str(),
-                )
-                .expect("organizer context menu has at least one action");
+                ) {
+                    self.organizer_context_selection = next;
+                }
             }
             "enter" | "space" => {
-                if let Some(action) = actions.get(self.organizer_context_selection) {
-                    let (_, id, _, _) = self.organizer_context_menu.expect("menu is open");
+                if let Some(action) = actions.get(self.organizer_context_selection)
+                    && let Some((_, id, _, _)) = self.organizer_context_menu
+                {
                     self.run_organizer_context_action(kind, id, *action, window, cx);
                 }
             }
@@ -24480,6 +24538,7 @@ impl Render for Workspace {
                 let tags = note.tags.clone();
                 div()
                     .id(SharedString::from(format!("organizer-note-{id:?}")))
+                    .debug_selector(move || format!("organizer-note-{id:?}"))
                     .w_full()
                     .min_w_0()
                     .when(self.organizer_note_board_mode, |card| {
