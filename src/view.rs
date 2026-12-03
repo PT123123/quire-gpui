@@ -2404,6 +2404,60 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn quick_note_popup_colours_its_field_and_holds_a_receipt(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-quick-note-receipt");
+        window.update(|_, app| {
+            workspace.update(app, |this, cx| this.open_quick_note(cx));
+        });
+        window.run_until_parked();
+        let popup = window
+            .read(|app| workspace.read(app).quick_note_window)
+            .expect("the 速记 popup should open");
+        // The field must carry the theme's ink explicitly. An uncoloured field
+        // shapes in GPUI's default black, which is invisible on the dark ramp
+        // every dark theme paints behind it.
+        let ink = window.update(|_, app| {
+            popup
+                .update(app, |note, _, cx| note.input.read(cx).text_color)
+                .ok()
+                .flatten()
+        });
+        assert!(
+            ink.is_some(),
+            "速记's field must set its own text colour, not inherit the window default"
+        );
+
+        let body = "速记窗口小票验收 #gpui-quick-note-receipt";
+        let (submitted, cached_draft) = window
+            .update(|_, app| {
+                popup.update(app, |note, popup_window, cx| {
+                    note.draft = body.into();
+                    note.submit(popup_window, cx);
+                    (note.submitted, note.owner.read(cx).quick_note_draft.is_some())
+                })
+            })
+            .expect("the popup should still be live");
+        window.run_until_parked();
+        assert!(
+            submitted,
+            "a settled save keeps the popup up for its receipt instead of vanishing silently"
+        );
+        assert!(
+            !cached_draft,
+            "a settled save must not be cached as an unsent draft; that would duplicate on reopen"
+        );
+        let saved = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .organizer
+                .live_notes()
+                .any(|note| note.body == body)
+        });
+        assert!(saved, "the popup's save must land in the organizer");
+    }
+
+    #[gpui::test]
     fn clicking_a_long_multiline_note_card_does_not_panic(cx: &mut TestAppContext) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-note-card-crash");
         let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
@@ -10305,6 +10359,10 @@ impl Workspace {
             self.link_target_input.clone(),
             self.note_title_input.clone(),
             self.note_body_input.clone(),
+            self.note_reply_input.clone(),
+            // 速记浮层: without it the field keeps the previous theme's ink
+            // after a live theme switch — dark text on the now-dark card.
+            self.organizer_capture_input.clone(),
             self.task_title_input.clone(),
             self.task_due_input.clone(),
             self.organizer_tags_input.clone(),
@@ -29029,11 +29087,19 @@ impl Render for Workspace {
     }
 }
 
+/// How long 速记 holds its own receipt before closing. Long enough to read the
+/// two words, short enough that the popup still feels like a popup.
+const QUICK_NOTE_RECEIPT_MS: u64 = 900;
+
 struct QuickNoteWindow {
     owner: Entity<Workspace>,
     input: Entity<TextInput>,
     draft: String,
     pending_note: Option<NoteId>,
+    /// The save landed: the window holds its receipt for a beat and closes
+    /// itself. Esc/× during that beat close without caching a draft that is
+    /// already written, and a second submit is ignored.
+    submitted: bool,
     suggestions: Vec<String>,
     selected_suggestion: usize,
     suggestions_hidden: bool,
@@ -29059,8 +29125,16 @@ impl QuickNoteWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| TextInput::new(draft.clone(), Vec::new(), 15., window, cx));
+        // The ink is given to the field, not inherited from the window's text
+        // style: the field shapes its text in the layout pass, and an
+        // uncoloured field falls back to GPUI's default **black** — which is
+        // what made 速记 look black-on-black on every dark theme. The main
+        // window's inputs are all coloured explicitly for the same reason;
+        // this popup was the one left out.
+        let foreground = Palette::color(&palette.fg);
         input.update(cx, |input, _| {
-            input.placeholder = Some("写下速记…（#标签会加入笔记标签）".into())
+            input.placeholder = Some("写下速记…（#标签会加入笔记标签）".into());
+            input.text_color = Some(foreground);
         });
         input.update(cx, |input, _| input.buffer.move_to(draft.len()));
         let mut this = Self {
@@ -29068,6 +29142,7 @@ impl QuickNoteWindow {
             input: input.clone(),
             draft,
             pending_note,
+            submitted: false,
             suggestions,
             selected_suggestion: 0,
             suggestions_hidden: false,
@@ -29169,7 +29244,7 @@ impl QuickNoteWindow {
         }
     }
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.draft.trim().is_empty() {
+        if self.submitted || self.draft.trim().is_empty() {
             return;
         }
         let text = self.draft.clone();
@@ -29179,7 +29254,19 @@ impl QuickNoteWindow {
         });
         self.pending_note = pending_note;
         if saved {
-            window.remove_window();
+            // Hold the popup just long enough to read its own receipt. The
+            // workspace toast lands on the main window, and 速记 is most often
+            // opened by Alt+N while that window sits in the tray — closing on
+            // the same frame left no visible sign the note had gone in.
+            self.submitted = true;
+            cx.notify();
+            cx.spawn_in(window, async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(QUICK_NOTE_RECEIPT_MS))
+                    .await;
+                let _ = weak.update_in(cx, |_, window, _| window.remove_window());
+            })
+            .detach();
         }
     }
     fn save_action(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
@@ -29188,6 +29275,12 @@ impl QuickNoteWindow {
     /// Keep the unsent text (and any pending note id from a failed save) in
     /// the workspace so reopening restores it instead of starting over.
     fn cache_draft_for_reopen(&mut self, cx: &mut Context<Self>) {
+        // A settled save is not an unsent draft: caching it here would make the
+        // next 速记 reopen with text that is already in the list and no pending
+        // note id, so a second submit would write a duplicate.
+        if self.submitted {
+            return;
+        }
         let pending_note = self.pending_note;
         self.owner.update(cx, |workspace, _| {
             workspace.quick_note_draft =
@@ -29360,6 +29453,63 @@ impl Render for QuickNoteWindow {
                             ),
                     ),
             )
+            // The receipt 速记 owns itself, because its toast would otherwise
+            // land on a main window that may be hidden in the tray. Same plate
+            // as the main window's sent toast (green, ✓, two lines) so the two
+            // paths speak one language.
+            .when(self.submitted, |root| {
+                root.child(
+                    div()
+                        .id("quick-note-sent-toast")
+                        .debug_selector(|| "quick-note-toast".to_owned())
+                        .absolute()
+                        .bottom(px(58.))
+                        .right(px(18.))
+                        .flex()
+                        .items_center()
+                        .gap(px(9.))
+                        .px(px(13.))
+                        .py(px(9.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(rgb(0x287a57))
+                        .bg(rgb(0x153d2d))
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .w(px(22.))
+                                .h(px(22.))
+                                .rounded(px(11.))
+                                .bg(accent)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(0xffffff))
+                                .child("✓"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(0xffffff))
+                                        .child("已发送"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(rgb(0xc8e8d7))
+                                        .child("笔记已保存到列表"),
+                                ),
+                        ),
+                )
+            })
             .on_action(cx.listener(Self::save_action))
     }
 }

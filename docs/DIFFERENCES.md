@@ -368,3 +368,10 @@
 - 新行为：启动时安装链式 panic hook，保留默认输出的同时把 payload、源码位置与强制 backtrace 追加到 `%LOCALAPPDATA%\QuireGPUI\panic-report.txt`（无 `LOCALAPPDATA` 时退到 temp）；单文件写、保留最近 120 行，下一次崩溃的条目在最前。整理区右键菜单的键盘处理里两处 `expect`（`next_menu_selection(...)` 与 `organizer_context_menu`）改成 `if let`，避免陈旧事件把一次可恢复的失配变成进程级 abort。
 - 理由：这不是把崩溃「修好了」——触发路径还没定位。但旧状态下每次闪退都只产出一个匿名 WER bucket，无法区分是视图代码、GPUI vendor 还是注入模块；先把可观测性补上，下一次再崩就能直接读文件名和行号。把菜单里的两处 `expect` 去掉则是零成本的防御：它们所在的回调同样在 Win32 消息路径上，panic 的代价是整个进程。
 - 验收：新增 `panic_logger_tests::a_panic_is_written_before_the_process_dies`（临时目录里真触发一次 `catch_unwind` panic，断言落盘文件含 payload、位置和时间戳）与 `view_tests::clicking_a_long_multiline_note_card_does_not_panic`（长中文多行笔记卡渲染并单击进详情，排除 0.1.27 的文字改动是这轮触发点）；`cargo fmt` 后 `cargo check --locked --bin quire-gpui --tests` 通过。未部署、未替换用户正在运行的实例、未读写真实用户库。
+
+## 速记小窗的黑底黑字与无声发送（2026-12-03，0.1.30）
+
+- 旧行为：速记小窗（Alt+N / 托盘「新建速记」）的输入框从未设置 `TextInput.text_color`。GPUI 在布局阶段按 `TextStyle` 的默认黑色塑形，而窗口背景是当前主题（midnight）的近黑渐变，于是输入文字、占位提示和字数行几乎与底色同色。保存按钮同帧 `remove_window()`，唯一的「已发送」反馈落在主窗口右下角；用 Alt+N 唤出速记时主窗口通常缩在托盘里，用户点完保存看不到任何回执。
+- 新行为：小窗创建时即把主题的 `fg` 写给输入框（`QuickNoteWindow::new`），主题切换仍由 `apply_palette` 同步；保存成功后小窗停留 900ms，右下角显示与主窗同款绿色「已发送 / 笔记已保存到列表」小票再自动关闭。停留期间 Esc/× 只关窗、不再把已写入的草稿缓存成待发（否则下次重开再提交会重复建笔记），重复提交也被 `submitted` 忽略。顺带把速记浮层（笔记区 ＋ 打开的捕获卡）补进 `apply_palette` 的输入色列表，运行时切主题不再留下旧主题的墨色。
+- 理由：速记是全局热键入口，反馈必须出现在用户正看着的那个窗口里；把回执交给一个可能被托盘藏起来的主窗，等于没有反馈。输入墨色显式赋值则是从根上避开 GPUI 的黑色默认值，而不是让每个新输入控件再踩一次。
+- 验收：新增 `view_tests::quick_note_popup_colours_its_field_and_holds_a_receipt`（打开小窗后断言输入框 `text_color` 非空；提交后断言 `submitted`、无待发缓存、笔记已落库）；`cargo check` 与该测试通过。未启动用户实例、未替换正在运行的 0.1.29。
