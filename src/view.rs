@@ -32,6 +32,13 @@ const MOTION_HOVER_SETTLE: Duration = Duration::from_millis(140);
 const SIDEBAR_MIN_WIDTH: f32 = 200.;
 const SIDEBAR_MAX_WIDTH: f32 = 480.;
 
+/// How long a receipt stays up.
+///
+/// It is also how long a waiting page delete waits: the toast says "Ctrl+Z
+/// 可撤销" for exactly this long, so the promise and the undo it offers have
+/// to end together.
+const TOAST_WINDOW_MS: u64 = 4000;
+
 fn interpolated_sidebar_width(from: f32, to: f32, started_at: Instant, now: Instant) -> f32 {
     let progress =
         now.saturating_duration_since(started_at).as_secs_f32() / MOTION_DURATION.as_secs_f32();
@@ -259,6 +266,29 @@ impl Render for PageTreeDragPreview {
             .text_size(px(11.))
             .child(self.title.clone())
     }
+}
+
+/// A page delete that has not happened yet.
+///
+/// **The tree row goes at once; the real delete waits out the undo window.**
+/// `quire-core` cannot bring a deleted page back — the page's blocks are
+/// dropped with it — so the only undo that exists here is a delete that never
+/// happened. The window is the receipt's own lifetime: the toast says
+/// "Ctrl+Z 可撤销" for exactly as long as that is still true, and not a
+/// moment longer.
+struct PendingPageDelete {
+    /// The page the reader asked to delete.
+    id: quire_core::core::types::PageId,
+    /// The page and everything under it — the rows the tree stops drawing.
+    subtree: Vec<quire_core::core::types::PageId>,
+    /// The page the view stepped onto while the delete waits, so an undo can
+    /// put the reader back where they were.
+    fallback: Option<quire_core::core::types::PageId>,
+    /// Which delete this is. A timer armed for an older delete must not
+    /// commit this one.
+    token: u64,
+    /// The toast that promised the undo, and the generation it belongs to.
+    toast_generation: u64,
 }
 
 #[derive(Clone)]
@@ -1460,10 +1490,10 @@ mod view_tests {
         organizer_notes_copy_payload, organizer_tag_matches_path, organizer_tag_tree_rows,
         organizer_tags_exclude, organizer_task_drop_accepted, overlay_origin, page_breadcrumb,
         palette_contrast, palette_matches, parse_mcp_port, parse_organizer_tags,
-        periodic_snapshot_failure_notice, push_history, readable_hint, rail_easing,
-        settings_matches, settings_section_visible, slash_items, slash_query,
-        sort_organizer_notes, sort_organizer_tasks, sync_peer_is_recent, sync_targets,
-        sync_targets_any_address, system_palette_id_for_appearance, toc_headings,
+        periodic_snapshot_failure_notice, push_history, rail_easing, readable_hint,
+        settings_matches, settings_section_visible, slash_items, slash_query, sort_organizer_notes,
+        sort_organizer_tasks, sync_peer_is_recent, sync_targets, sync_targets_any_address,
+        system_palette_id_for_appearance, toc_headings,
     };
     use gpui::{
         AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
@@ -2433,7 +2463,10 @@ mod view_tests {
                 popup.update(app, |note, popup_window, cx| {
                     note.draft = body.into();
                     note.submit(popup_window, cx);
-                    (note.submitted, note.owner.read(cx).quick_note_draft.is_some())
+                    (
+                        note.submitted,
+                        note.owner.read(cx).quick_note_draft.is_some(),
+                    )
                 })
             })
             .expect("the popup should still be live");
@@ -2455,6 +2488,115 @@ mod view_tests {
                 .any(|note| note.body == body)
         });
         assert!(saved, "the popup's save must land in the organizer");
+    }
+
+    /// A page delete is asked for, and the tree stops drawing the page at
+    /// once — before anything has been written.
+    #[gpui::test]
+    fn deleting_a_page_takes_its_row_away_and_waits_out_the_undo_window(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-page-delete-waiting");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        window.run_until_parked();
+        // A second page, so the last-document guard is out of the way.
+        let victim = window.update(|_, app| {
+            workspace.update(app, |this, cx| {
+                let id = this.session.create_page(None);
+                cx.notify();
+                id
+            })
+        });
+        window.run_until_parked();
+
+        let (receipt, detail, hidden, still_in_the_session) = window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.request_delete_page(victim, window, cx);
+                (
+                    this.toast_message.clone(),
+                    this.toast_detail.clone(),
+                    this.hidden_pages().contains(&victim),
+                    this.session.pages.iter().any(|page| page.id == victim),
+                )
+            })
+        });
+        assert!(
+            receipt.is_some(),
+            "a delete says what it did — no question is asked first"
+        );
+        assert_eq!(detail, "Ctrl+Z 可撤销", "the receipt names the way back");
+        assert!(hidden, "the page's tree row goes at once");
+        assert!(
+            still_in_the_session,
+            "nothing is written while the undo window is open"
+        );
+
+        // The window closes without an undo: the delete is real.
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                let token = this
+                    .pending_page_delete
+                    .as_ref()
+                    .expect("a delete is waiting")
+                    .token;
+                this.finish_page_delete(token, window, cx);
+            })
+        });
+        window.run_until_parked();
+        let (gone, receipt) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                !this.session.pages.iter().any(|page| page.id == victim),
+                this.toast_message.clone(),
+            )
+        });
+        assert!(gone, "the window closed, so the delete happened");
+        assert!(
+            receipt.is_none(),
+            "the receipt goes with the undo it promised"
+        );
+    }
+
+    /// Ctrl+Z on a waiting delete: the page was never deleted, so it is still
+    /// there, and the reader is back where they were.
+    #[gpui::test]
+    fn ctrl_z_brings_back_a_page_that_is_waiting_to_be_deleted(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-page-delete-undo");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        window.run_until_parked();
+        let victim = window.update(|_, app| {
+            workspace.update(app, |this, cx| {
+                let id = this.session.create_page(None);
+                cx.notify();
+                id
+            })
+        });
+        window.run_until_parked();
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.request_delete_page(victim, window, cx))
+        });
+        window.run_until_parked();
+
+        let undone = window.update(|window, app| {
+            workspace.update(app, |this, cx| this.undo_pending_page_delete(window, cx))
+        });
+        assert!(undone, "a waiting delete is something Ctrl+Z can take back");
+        window.run_until_parked();
+        let (visible, back_on_the_page, receipt) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                !this.hidden_pages().contains(&victim),
+                this.session.page.id == victim,
+                this.toast_message.clone(),
+            )
+        });
+        assert!(visible, "the page's tree row comes back");
+        assert!(
+            back_on_the_page,
+            "the reader is put back on the page they deleted"
+        );
+        assert!(
+            receipt.is_none(),
+            "the receipt goes when the undo it promised happens"
+        );
     }
 
     #[gpui::test]
@@ -4368,21 +4510,29 @@ mod view_tests {
     }
 }
 
+/// The tree, in reading order.
+///
+/// `hidden` holds the pages a waiting delete has already taken off the
+/// screen. The set carries whole subtrees, and the walk only ever reaches a
+/// child through its parent — so skipping a hidden parent hides its children
+/// with it, without this function having to know what a subtree is.
 fn ordered_page_tree(
     pages: &[quire_core::core::types::Page],
     expand_all: bool,
+    hidden: &HashSet<quire_core::core::types::PageId>,
 ) -> Vec<(quire_core::core::types::Page, usize)> {
     fn append(
         pages: &[quire_core::core::types::Page],
         parent: Option<quire_core::core::types::PageId>,
         depth: usize,
         expand_all: bool,
+        hidden: &HashSet<quire_core::core::types::PageId>,
         visited: &mut HashSet<quire_core::core::types::PageId>,
         out: &mut Vec<(quire_core::core::types::Page, usize)>,
     ) {
         let mut children = pages
             .iter()
-            .filter(|page| page.parent == parent && !page.template)
+            .filter(|page| page.parent == parent && !page.template && !hidden.contains(&page.id))
             .cloned()
             .collect::<Vec<_>>();
         children.sort_by_key(|page| page.order);
@@ -4394,12 +4544,20 @@ fn ordered_page_tree(
             let expanded = page.expanded;
             out.push((page, depth));
             if expanded || expand_all {
-                append(pages, Some(id), depth + 1, expand_all, visited, out);
+                append(pages, Some(id), depth + 1, expand_all, hidden, visited, out);
             }
         }
     }
     let mut out = Vec::new();
-    append(pages, None, 0, expand_all, &mut HashSet::new(), &mut out);
+    append(
+        pages,
+        None,
+        0,
+        expand_all,
+        hidden,
+        &mut HashSet::new(),
+        &mut out,
+    );
     out
 }
 
@@ -4680,7 +4838,10 @@ fn palette_mix(a: &str, b: &str, t: f64) -> String {
     a.iter()
         .zip(b)
         .map(|(x, y)| {
-            format!("{:02x}", ((x + (y - x) * t) * 255.).round().clamp(0., 255.) as u32)
+            format!(
+                "{:02x}",
+                ((x + (y - x) * t) * 255.).round().clamp(0., 255.) as u32
+            )
         })
         .collect()
 }
@@ -4707,11 +4868,7 @@ fn readable_hint(p: &Palette) -> Hsla {
     } else {
         while hi - lo > 1e-3 {
             let mid = (lo + hi) / 2.;
-            if clears(mid) {
-                hi = mid
-            } else {
-                lo = mid
-            }
+            if clears(mid) { hi = mid } else { lo = mid }
         }
         &palette_mix(muted, fg, hi)
     };
@@ -4935,7 +5092,12 @@ pub struct Workspace {
     block_color_focus: FocusHandle,
     block_color_focus_return: Option<FocusHandle>,
     block_color_selection: usize,
-    confirm_delete_page: Option<quire_core::core::types::PageId>,
+    /// A page delete waiting out its undo window. `None` means every delete
+    /// asked for so far really happened.
+    pending_page_delete: Option<PendingPageDelete>,
+    /// Numbers the waiting deletes, so a timer armed for an older one cannot
+    /// commit a newer one.
+    next_page_delete_token: u64,
     slash_menu: Option<BlockId>,
     slash_selection: usize,
     slash_insert_mode: Option<BlockId>,
@@ -5476,7 +5638,8 @@ impl Workspace {
             block_color_focus,
             block_color_focus_return: None,
             block_color_selection: 0,
-            confirm_delete_page: None,
+            pending_page_delete: None,
+            next_page_delete_token: 0,
             slash_menu: None,
             slash_selection: 0,
             slash_insert_mode: None,
@@ -12925,15 +13088,23 @@ impl Workspace {
         self.select_note(id, window, cx);
         self.schedule_save(true, window, cx);
     }
-    fn show_toast(&mut self, message: impl Into<String>, detail: &str, cx: &mut Context<Self>) {
+    /// Raise the receipt, and hand back the generation it belongs to.
+    ///
+    /// The generation is how a caller that owns the receipt's *lifetime* — the
+    /// waiting page delete — tells its own toast apart from one that has
+    /// since replaced it.
+    fn set_toast(&mut self, message: impl Into<String>, detail: &str) -> u64 {
         self.toast_generation = self.toast_generation.wrapping_add(1);
-        let generation = self.toast_generation;
         self.toast_message = Some(message.into());
         self.toast_detail = detail.to_owned();
+        self.toast_generation
+    }
+    fn show_toast(&mut self, message: impl Into<String>, detail: &str, cx: &mut Context<Self>) {
+        let generation = self.set_toast(message, detail);
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(4000))
+                .timer(Duration::from_millis(TOAST_WINDOW_MS))
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 if this.toast_generation == generation {
@@ -14577,6 +14748,12 @@ impl Workspace {
         if self.closing || self.composing(cx) {
             return;
         }
+        // A page on its way out is not somewhere to go: the tree has stopped
+        // drawing it, and opening it would put the reader in a page the
+        // receipt says is gone.
+        if self.page_delete_is_pending(id) {
+            return;
+        }
         if id == self.session.page.id {
             if self.organizer_open {
                 self.record_navigation_to(NavigationStop::Page(id));
@@ -15015,7 +15192,7 @@ impl Workspace {
             }
             PaletteCommand::DuplicatePage => self.duplicate_page(self.session.page.id, window, cx),
             PaletteCommand::DeletePage => {
-                self.request_delete_page(self.session.page.id, cx);
+                self.request_delete_page(self.session.page.id, window, cx);
             }
             PaletteCommand::ExportMarkdown => self.export_markdown(cx),
             PaletteCommand::ImportMarkdown => self.import_markdown(window, cx),
@@ -15699,7 +15876,7 @@ impl Workspace {
             6 => self.indent_page(id, window, cx),
             7 => self.outdent_page(id, window, cx),
             8 => self.toggle_favorite(id, window, cx),
-            9 => self.request_delete_page(id, cx),
+            9 => self.request_delete_page(id, window, cx),
             _ => {}
         }
         cx.notify();
@@ -15800,15 +15977,20 @@ impl Workspace {
             self.schedule_save(false, window, cx);
         }
     }
-    fn request_delete_page(&mut self, id: quire_core::core::types::PageId, cx: &mut Context<Self>) {
-        self.confirm_delete_page = Some(id);
-        cx.notify();
-    }
-    fn cancel_delete_page(&mut self, cx: &mut Context<Self>) {
-        self.confirm_delete_page = None;
-        cx.notify();
-    }
-    fn delete_page(
+    /// Delete a page — **first delete, then the receipt** (ADR-003).
+    ///
+    /// No question is asked. The receipt *is* the question: it says what
+    /// happened and how to take it back, and it is the only place that says
+    /// it. A dialog in front of it would ask the same thing twice, in the
+    /// worse place — the dialog stops the delete from happening at all, and
+    /// the receipt is the thing that lets the reader take it back.
+    ///
+    /// The delete itself waits out the undo window. `quire-core` cannot bring
+    /// a deleted page back — the page's blocks are dropped with it — so the
+    /// undo here is a delete that *did not happen*: the tree stops drawing
+    /// the page at once, and the command only goes out when the receipt's
+    /// window closes without a Ctrl+Z.
+    fn request_delete_page(
         &mut self,
         id: quire_core::core::types::PageId,
         window: &mut Window,
@@ -15817,8 +15999,131 @@ impl Workspace {
         if self.composing(cx) {
             return;
         }
-        if self.session.delete_page(id) {
-            self.confirm_delete_page = None;
+        // The last document stays, and a page that is already on its way out
+        // cannot go twice. Both checks come before the receipt, so the toast
+        // never promises a delete the session would refuse.
+        if self.page_delete_is_pending(id) {
+            return;
+        }
+        if !self.session.can_delete_page(id) {
+            self.status = "至少要保留一个页面".into();
+            self.error = true;
+            cx.notify();
+            return;
+        }
+        // A second delete while one is still waiting: the older one is real
+        // now. Two pages cannot both be "about to be deleted".
+        if let Some(waiting) = self.pending_page_delete.take() {
+            self.commit_page_delete(waiting, window, cx);
+        }
+        let subtree = self.session.page_subtree(id);
+        let title = self
+            .session
+            .pages
+            .iter()
+            .find(|page| page.id == id)
+            .map(|page| page.title.clone())
+            .unwrap_or_default();
+        // Step off the page that is going away, the same way the real delete
+        // would: the parent if it survives, else the first page left.
+        let fallback = if subtree.contains(&self.session.page.id) {
+            self.fallback_after_delete(id, &subtree)
+        } else {
+            None
+        };
+        if let Some(fallback) = fallback {
+            self.activate_page_without_history(fallback, window, cx);
+        }
+        self.next_page_delete_token = self.next_page_delete_token.wrapping_add(1);
+        let token = self.next_page_delete_token;
+        let generation = self.set_toast(format!("已删除「{title}」"), "Ctrl+Z 可撤销");
+        self.pending_page_delete = Some(PendingPageDelete {
+            id,
+            subtree,
+            fallback,
+            token,
+            toast_generation: generation,
+        });
+        // The window's end is the delete's end and the receipt's end
+        // together — one timer, so the two can never disagree.
+        cx.spawn_in(window, async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(TOAST_WINDOW_MS))
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.finish_page_delete(token, window, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    /// Where the view lands when a page goes away: the parent if it survives,
+    /// else the first page left. The rule the real delete follows, asked
+    /// before the delete rather than after.
+    fn fallback_after_delete(
+        &self,
+        id: quire_core::core::types::PageId,
+        subtree: &[quire_core::core::types::PageId],
+    ) -> Option<quire_core::core::types::PageId> {
+        let target = self.session.pages.iter().find(|page| page.id == id)?;
+        target
+            .parent
+            .filter(|parent| !subtree.contains(parent))
+            .and_then(|parent| {
+                self.session
+                    .pages
+                    .iter()
+                    .find(|page| page.id == parent && !page.template)
+            })
+            .or_else(|| {
+                self.session
+                    .pages
+                    .iter()
+                    .filter(|page| !page.template && !subtree.contains(&page.id))
+                    .min_by_key(|page| page.order)
+            })
+            .map(|page| page.id)
+    }
+    /// The pages a waiting delete has taken off the tree.
+    fn hidden_pages(&self) -> HashSet<quire_core::core::types::PageId> {
+        self.pending_page_delete
+            .as_ref()
+            .map(|pending| pending.subtree.iter().copied().collect())
+            .unwrap_or_default()
+    }
+    /// Whether a page is on its way out — it is still in the session, but the
+    /// tree has stopped drawing it and it is nowhere to navigate to.
+    fn page_delete_is_pending(&self, id: quire_core::core::types::PageId) -> bool {
+        self.pending_page_delete
+            .as_ref()
+            .is_some_and(|pending| pending.subtree.contains(&id))
+    }
+    /// The undo window closed: the delete is real now, and the receipt that
+    /// promised it goes with it. A toast that says "Ctrl+Z 可撤销" must not
+    /// outlive the moment it could still be pressed.
+    fn finish_page_delete(&mut self, token: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_page_delete.as_ref() else {
+            return;
+        };
+        if pending.token != token {
+            // A newer delete owns the window; this timer is stale.
+            return;
+        }
+        let pending = self.pending_page_delete.take().expect("checked above");
+        if self.toast_generation == pending.toast_generation {
+            self.toast_message = None;
+        }
+        self.commit_page_delete(pending, window, cx);
+        cx.notify();
+    }
+    /// The waiting delete becomes real.
+    fn commit_page_delete(
+        &mut self,
+        pending: PendingPageDelete,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.delete_page(pending.id) {
             self.active = None;
             self.find_index = None;
             self.refresh_find_matches();
@@ -15831,7 +16136,30 @@ impl Workspace {
             self.sync_inputs(window, cx);
             self.focus_first(window, cx);
             self.schedule_save(true, window, cx);
+        } else {
+            cx.notify();
         }
+    }
+    /// Ctrl+Z on a waiting delete: the page was never deleted, so the tree
+    /// still has it — and the reader goes back to it if they never left.
+    fn undo_pending_page_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(pending) = self.pending_page_delete.take() else {
+            return false;
+        };
+        // The receipt said "Ctrl+Z 可撤销"; the undo has happened, so it goes.
+        if self.toast_generation == pending.toast_generation {
+            self.toast_message = None;
+        }
+        // The reader was moved off the page when the delete was asked for. If
+        // they never went anywhere else, they go back to it now.
+        if pending
+            .fallback
+            .is_some_and(|fallback| self.session.page.id == fallback)
+        {
+            self.activate_page_without_history(pending.id, window, cx);
+        }
+        cx.notify();
+        true
     }
     fn add_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing || self.session.page.locked {
@@ -17031,6 +17359,11 @@ impl Workspace {
                 self.reload_selected_note(window, cx);
             }
             self.schedule_save(false, window, cx);
+            return;
+        }
+        // A page delete that is still waiting is the newest thing there is to
+        // undo, and the receipt on screen is still promising it.
+        if self.undo_pending_page_delete(window, cx) {
             return;
         }
         self.session.undo();
@@ -23023,7 +23356,8 @@ impl Render for Workspace {
             .filter(|page| self.session.can_move_page_under(page.id, None))
             .map(|page| page.id)
             .collect::<HashSet<_>>();
-        let page_rows = ordered_page_tree(&self.session.pages, false)
+        let hidden_pages = self.hidden_pages();
+        let page_rows = ordered_page_tree(&self.session.pages, false, &hidden_pages)
             .into_iter()
             .map(|(page, depth)| {
                 let selected = page.id == self.session.page.id;
@@ -23574,51 +23908,6 @@ impl Render for Workspace {
                             .child("↑↓ 选择 · Enter 打开 · Esc 关闭"),
                     ),
             );
-        let delete_confirmation =
-            self.confirm_delete_page.and_then(|id| {
-                self.session
-                    .pages
-                    .iter()
-                    .find(|page| page.id == id)
-                    .map(|page| {
-                        let title = page.title.clone();
-                        div()
-                            .w_full()
-                            .px(px(8.))
-                            .py(px(8.))
-                            .rounded(px(6.))
-                            .bg(Palette::color(&p.bg).opacity(0.55))
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.))
-                            .child(format!("删除「{title}」及其所有子页面？"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .id("confirm-delete-page")
-                                            .cursor_pointer()
-                                            .text_color(rgb(0xe06c75))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.delete_page(id, window, cx)
-                                            }))
-                                            .child("删除页面树"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("cancel-delete-page")
-                                            .cursor_pointer()
-                                            .text_color(muted)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.cancel_delete_page(cx)
-                                            }))
-                                            .child("取消"),
-                                    ),
-                            )
-                    })
-            });
         let block_menu_overlay = self.block_menu_open.map(|(menu_id, mode)| {
             let current_kind = self.session.document.block(menu_id).map(|block| block.kind);
             let rows = if mode == BlockMenuMode::Convert {
@@ -24584,10 +24873,7 @@ impl Render for Workspace {
                     note.title.clone()
                 };
                 // 笔记卡不区分标题/正文：标题字段与正文合并成一段统一文本，超长省略。
-                let content = match (
-                    note.title.trim().is_empty(),
-                    note.body.trim().is_empty(),
-                ) {
+                let content = match (note.title.trim().is_empty(), note.body.trim().is_empty()) {
                     (true, true) => String::new(),
                     (true, false) => note.body.trim().to_owned(),
                     (false, true) => note.title.trim().to_owned(),
@@ -28203,9 +28489,6 @@ impl Render for Workspace {
                                     )
                                     .child(div().text_size(px(13.)).child("任务")),
                             )
-                            .when_some(delete_confirmation, |sidebar, confirmation| {
-                                sidebar.child(confirmation)
-                            })
                             .child(
                                 div()
                                     .id("page-list-scroll")

@@ -145,10 +145,7 @@ pub fn register_start_at_login() -> Result<(), String> {
         .encode_utf16()
         .chain(Some(0))
         .collect::<Vec<_>>();
-    let value_data = command
-        .encode_utf16()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
+    let value_data = command.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
 
     let mut key: isize = 0;
     let status = unsafe {
@@ -260,6 +257,81 @@ pub fn install(_tx: Sender<ShellEvent>) -> Services {
         event_tx: _tx,
         set_hotkey: std::sync::Arc::new(|_, _| Err("global hotkeys are Windows-only".into())),
     }
+}
+
+/// Give the window the app's own icon.
+///
+/// GPUI creates the window with no icon of its own (`class.icon = 0`), so
+/// Windows draws the generic "an application window" picture on the taskbar
+/// button and in the Alt+Tab list. The app *does* have an icon — the exe
+/// carries it as `IDI_MAIN`, the same resource the tray icon reads — and the
+/// taskbar button is where a person looks for it. `WM_SETICON` is what both
+/// the taskbar and the Alt+Tab list read, and the sizes are the system's own:
+/// the big one for the taskbar, the small one for the title bar.
+///
+/// The images are loaded shared, so they live as long as the process and
+/// nothing has to destroy them on the way out.
+pub fn set_window_icon(window: &gpui::Window) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = HasWindowHandle::window_handle(window)
+            && let RawWindowHandle::Win32(handle) = handle.as_raw()
+        {
+            const WM_SETICON: u32 = 0x0080;
+            const ICON_BIG: usize = 1;
+            const ICON_SMALL: usize = 0;
+            const IMAGE_ICON: u32 = 1;
+            const LR_SHARED: u32 = 0x8000;
+            const SM_CXICON: i32 = 11;
+            const SM_CYICON: i32 = 12;
+            const SM_CXSMICON: i32 = 49;
+            const SM_CYSMICON: i32 = 50;
+            unsafe extern "system" {
+                fn GetModuleHandleW(module: *const u16) -> isize;
+                fn LoadImageW(
+                    module: isize,
+                    name: *const u16,
+                    kind: u32,
+                    width: i32,
+                    height: i32,
+                    flags: u32,
+                ) -> isize;
+                fn SendMessageW(window: isize, message: u32, wparam: usize, lparam: isize)
+                -> isize;
+                fn GetSystemMetrics(index: i32) -> i32;
+            }
+            unsafe {
+                let module = GetModuleHandleW(std::ptr::null());
+                // `MAKEINTRESOURCE(101)`: the id the resource script gives the
+                // brand icon, the same one the tray reads.
+                let big = LoadImageW(
+                    module,
+                    101 as *const u16,
+                    IMAGE_ICON,
+                    GetSystemMetrics(SM_CXICON),
+                    GetSystemMetrics(SM_CYICON),
+                    LR_SHARED,
+                );
+                let small = LoadImageW(
+                    module,
+                    101 as *const u16,
+                    IMAGE_ICON,
+                    GetSystemMetrics(SM_CXSMICON),
+                    GetSystemMetrics(SM_CYSMICON),
+                    LR_SHARED,
+                );
+                if big != 0 {
+                    SendMessageW(handle.hwnd.get(), WM_SETICON, ICON_BIG, big);
+                }
+                if small != 0 {
+                    SendMessageW(handle.hwnd.get(), WM_SETICON, ICON_SMALL, small);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
 }
 
 pub fn set_main_window_visible(window: &gpui::Window, visible: bool) {

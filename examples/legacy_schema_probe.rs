@@ -109,6 +109,7 @@ fn sync_serve_push(
         &source_info.kind,
         "127.0.0.1",
         port,
+        Some(true),
     );
     legacy.sync_set_auto(true);
     legacy.sync_set_interval(10);
@@ -129,15 +130,13 @@ fn sync_serve_push(
         &legacy_info.kind,
         "127.0.0.1",
         quire_core::services::sync::SYNC_PORT,
+        Some(true),
     );
     source.persistence.force_flush()?;
 
     let listener = std::net::TcpListener::bind(("127.0.0.1", port))?;
     let (jobs_tx, jobs_rx) = std::sync::mpsc::channel();
-    let server = SyncServer {
-        self_info: source_info.clone(),
-        tx: jobs_tx,
-    };
+    let server = SyncServer::new(source_info.clone(), jobs_tx);
     std::thread::spawn(move || server.serve(listener));
     println!("SYNC_PUSH_SERVER=READY port={port} id={}", source_info.id);
 
@@ -181,11 +180,50 @@ fn sync_serve_push(
                 let _ = reply.send(result);
             }
             Job::InboundPair { device, ip, reply } => {
-                source.sync_note_device(&device.id, &device.name, &device.kind, &ip, device.port);
+                source.sync_note_device(
+                    &device.id,
+                    &device.name,
+                    &device.kind,
+                    &ip,
+                    device.port,
+                    Some(true),
+                );
                 let _ = reply.send(true);
             }
-            Job::Discovered { device, ip } | Job::Paired { device, ip } => {
-                source.sync_note_device(&device.id, &device.name, &device.kind, &ip, device.port);
+            Job::Discovered {
+                device,
+                ip,
+                via_hello,
+            } => {
+                // The same rule the shell uses (ADR-0029): a repeated LAN
+                // announcement admits the device outright, a stranger heard
+                // only through the unicast hello starts unpaired.
+                let known = source.sync_peers().iter().any(|peer| peer.id == device.id);
+                let paired = if via_hello && !known {
+                    Some(false)
+                } else if via_hello {
+                    None
+                } else {
+                    Some(true)
+                };
+                source.sync_note_device(
+                    &device.id,
+                    &device.name,
+                    &device.kind,
+                    &ip,
+                    device.port,
+                    paired,
+                );
+            }
+            Job::Paired { device, ip } => {
+                source.sync_note_device(
+                    &device.id,
+                    &device.name,
+                    &device.kind,
+                    &ip,
+                    device.port,
+                    Some(true),
+                );
             }
             Job::SyncDone {
                 peer_id,

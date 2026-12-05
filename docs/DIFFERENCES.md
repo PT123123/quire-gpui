@@ -375,3 +375,18 @@
 - 新行为：小窗创建时即把主题的 `fg` 写给输入框（`QuickNoteWindow::new`），主题切换仍由 `apply_palette` 同步；保存成功后小窗停留 900ms，右下角显示与主窗同款绿色「已发送 / 笔记已保存到列表」小票再自动关闭。停留期间 Esc/× 只关窗、不再把已写入的草稿缓存成待发（否则下次重开再提交会重复建笔记），重复提交也被 `submitted` 忽略。顺带把速记浮层（笔记区 ＋ 打开的捕获卡）补进 `apply_palette` 的输入色列表，运行时切主题不再留下旧主题的墨色。
 - 理由：速记是全局热键入口，反馈必须出现在用户正看着的那个窗口里；把回执交给一个可能被托盘藏起来的主窗，等于没有反馈。输入墨色显式赋值则是从根上避开 GPUI 的黑色默认值，而不是让每个新输入控件再踩一次。
 - 验收：新增 `view_tests::quick_note_popup_colours_its_field_and_holds_a_receipt`（打开小窗后断言输入框 `text_color` 非空；提交后断言 `submitted`、无待发缓存、笔记已落库）；`cargo check` 与该测试通过。未启动用户实例、未替换正在运行的 0.1.29。
+
+## 任务栏窗口按钮没有 Quire 图标（2026-12-04，0.1.31）
+
+- 旧行为：GPUI 建窗时只设了标题与透明标题栏，从不告诉 Windows 这个窗口长什么样（vendored gpui 0.2.2 的 `platform/windows/window.rs` 里没有任何 `WM_SETICON` / `class.icon` 的赋值，`class.icon` 一直是 0）。于是任务栏上的窗口按钮画的是系统通用占位图（灰白窗口图标），Alt+Tab 里也是同一个占位图。应用**有**图标：`assets/quire.ico`（30,733 B，7 张 PNG-in-ico：16/24/32/48/64/128/256，32bpp）由 `build.rs` 以 `IDI_MAIN`（101）嵌进 exe，托盘图标读的就是它——实测用 `LoadLibraryExW(LOAD_LIBRARY_AS_DATAFILE)` 探测，exe 内的 IDI_MAIN 在 default/32/16/48 四种尺寸都能加载成功。缺的只是把它交给任务栏按钮。
+- 新行为：新增 `platform::set_window_icon(window)`（`src/platform/mod.rs`），用 `GetModuleHandleW` + `LoadImageW(IDI_MAIN, LR_SHARED, SM_CXICON/SM_CXSMICON)` 取大/小两个尺寸，再 `SendMessageW(WM_SETICON, ICON_BIG/ICON_SMALL)` 交给主窗口；`src/main.rs` 在窗口创建后的第一次 `window.update` 里调用。图标按系统自己的尺寸取（100% 是 32×32，150% 是 48×48），`.ico` 里 7 个尺寸齐全，缩放不会糊。
+- 理由：托盘图标一直是对的（`NIM_ADD` 成功，Windows 11 只是把它折进了「显示隐藏的图标」溢出区），唯独任务栏按钮画着别家应用的占位图——那是用户找这个应用时最先看的一格。资源早就在 exe 里，缺的是一句 `WM_SETICON`，补它不引入任何新资产。
+- 验收：`cargo build --release` 通过；0.1.30 产物截图确认任务栏按钮此前是系统占位图（`shot-btn2.png`），修复后由用户重启 0.1.31 确认。本轮未启动或替换正在运行的 0.1.30 实例，所以没有修复后的运行截图。托盘图标本身仍在 Win11 溢出区，**本轮没有**改动通知区可见性（那是另一件事）。
+
+## 删页不再问「要不要删」（2026-12-04，0.1.31）
+
+- 旧行为：旧版 Slint 在删页前弹确认框「删除页面？」/「删除「{title}」及其所有子页面？」，两个按钮（删除页面树 / 取消）。GPUI 端复刻了这个框：侧栏上盖一块浮层，`confirm_delete_page` 状态、浮层渲染与侧栏挂载点各一份。后果是：一次**不可撤销**的写要靠弹框来兜底——core 收到 `Change::PageDeleted` 后连同该页正文块一起 drop，没有恢复 API，也没有历史条目；而同一个应用里，整理区的笔记/任务删除早就走「先删 + 撤销浮条」（旧版 ADR-0108），页面却走弹框，同一个应用两套规矩。
+- 新行为：删页直接删，不问。页面连同子树**立刻**从目录树上消失，右下角弹一张绿色小票「已删除「{title}」/ Ctrl+Z 可撤销」。真正的 `deletePage` 命令**延后**到 4 秒窗口结束才发出（`TOAST_WINDOW_MS`，与 toast 存活时间同长）；期间按 Ctrl+Z，命令**从未发出**，页面因此「从来没被删过」。第二个删除请求会把前一个还在等待的删除变成真的。「至少保留一个页面」的护栏保留，且在发小票**之前**就检查。旧版的确认浮层整套删除：`confirm_delete_page` 状态、`cancel_delete_page`、浮层渲染与侧栏挂载点。决定与理由见 `docs/ADR-003-PAGE-DELETE-UNDO.md`。
+- 理由：用户 2026-12-04 明确要求桌面端跟上整理区的规矩。撤销只能落在键盘上（桌面端 toast 是被动浮条，没有可点动作），文案沿用桌面端既有词汇「Ctrl+Z 可撤销」。窗口长度必须等于小票寿命——票还在但 Ctrl+Z 已经不管用，票就在撒谎。
+- 已知代价（core 的能力边界，不是本次取舍）：**窗口过去之后删页不可撤销**。core 没有恢复删页的 API（`Change::PageDeleted` 只带 id，块已 drop），要做真撤销得先给 core 补恢复语义。窗口内退出应用，页面还在。
+- 验收：新增 `view_tests::deleting_a_page_takes_its_row_away_and_waits_out_the_undo_window`（行立刻消失、会话里还没写、窗口结束后才真删、小票同退）与 `view_tests::ctrl_z_brings_back_a_page_that_is_waiting_to_be_deleted`（撤销后行回来、读者回到那一页、小票消失）；`cargo test --locked` 除既有 `sync_merge_applies_remote_organizer_changes_and_persists_shadow` 遗留失败（本次改动前的干净树上同样复现，与删页无关）外 67 项全绿。未读写真实用户库（验收走 `%TEMP%` 副本）。

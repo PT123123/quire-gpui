@@ -239,9 +239,7 @@ fn run() -> Result<()> {
     // Keep the login-startup entry pointing at the executable that is actually
     // running: workshop deploys change the versioned file name every release.
     // Smoke runs are isolated and must not touch the real registry.
-    if !smoke
-        && let Err(error) = platform::register_start_at_login()
-    {
+    if !smoke && let Err(error) = platform::register_start_at_login() {
         eprintln!("Quire GPUI: 开机自启注册失败：{error}");
     }
     // Single instance per database: an already-running workspace is asked to
@@ -525,6 +523,10 @@ fn run() -> Result<()> {
                     .expect("initial window update");
                 window
                     .update(cx, |_, window, cx| {
+                        // GPUI never tells Windows what the window looks like,
+                        // so the taskbar button would carry the generic
+                        // placeholder picture instead of the Quire mark.
+                        crate::platform::set_window_icon(window);
                         window.on_window_should_close(cx, move |window, cx| {
                             if let Some(view) = weak.upgrade() {
                                 view.update(cx, |view, cx| {

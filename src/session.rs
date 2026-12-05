@@ -3583,10 +3583,7 @@ impl Session {
 
     /// Replace the whole book — the prune's write path (the pump drops dead
     /// rows; this is how the shorter list gets persisted).
-    pub fn sync_peers_save(
-        &mut self,
-        peers: Vec<quire_core::services::sync::engine::PeerRecord>,
-    ) {
+    pub fn sync_peers_save(&mut self, peers: Vec<quire_core::services::sync::engine::PeerRecord>) {
         self.set_setting(
             "sync.peers",
             serde_json::to_string(&peers).unwrap_or_default(),
@@ -6245,15 +6242,12 @@ impl Session {
         self.persistence.record(changes);
         true
     }
-    pub fn delete_page(&mut self, id: PageId) -> bool {
-        let Some(target) = self
-            .pages
-            .iter()
-            .find(|page| page.id == id && !page.template)
-            .cloned()
-        else {
-            return false;
-        };
+    /// The page and everything under it.
+    ///
+    /// A page delete takes the whole subtree with it, so every question about
+    /// what a delete would remove — the view's tree, the guard below — asks
+    /// here instead of walking the tree a second way.
+    pub fn page_subtree(&self, id: PageId) -> Vec<PageId> {
         let mut subtree = vec![id];
         let mut cursor = 0;
         while cursor < subtree.len() {
@@ -6269,6 +6263,41 @@ impl Session {
             }
             cursor += 1;
         }
+        subtree
+    }
+
+    /// Whether a delete of this page would go through.
+    ///
+    /// The last document stays: a library with no page has no home. The check
+    /// lives here so the view can refuse *before* it promises a delete it
+    /// could not keep — a toast that says "已删除" for a page that is still
+    /// there is worse than no toast at all.
+    pub fn can_delete_page(&self, id: PageId) -> bool {
+        if !self
+            .pages
+            .iter()
+            .any(|page| page.id == id && !page.template)
+        {
+            return false;
+        }
+        let subtree = self.page_subtree(id);
+        self.pages
+            .iter()
+            .filter(|page| !page.template && !subtree.contains(&page.id))
+            .count()
+            > 0
+    }
+
+    pub fn delete_page(&mut self, id: PageId) -> bool {
+        let Some(target) = self
+            .pages
+            .iter()
+            .find(|page| page.id == id && !page.template)
+            .cloned()
+        else {
+            return false;
+        };
+        let subtree = self.page_subtree(target.id);
         let remaining = self
             .pages
             .iter()
