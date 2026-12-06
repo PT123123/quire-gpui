@@ -30,6 +30,46 @@ pub(crate) const WM_GPUI_GPU_DEVICE_LOST: u32 = WM_USER + 7;
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 const AUTO_HIDE_TASKBAR_THICKNESS_PX: i32 = 1;
 
+// Opt-in diagnostics for maximized-window alignment. Only writes when
+// QURE_WIN_DIAG points at a file; capped so a drag session cannot flood disk.
+mod win_diag {
+    use std::{
+        fs::OpenOptions,
+        io::Write,
+        path::PathBuf,
+        sync::atomic::{AtomicU32, Ordering},
+    };
+
+    static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    static LINES: AtomicU32 = AtomicU32::new(0);
+    const MAX_LINES: u32 = 400;
+
+    pub(crate) fn log(msg: impl std::fmt::Display) {
+        let path = PATH
+            .get_or_init(|| std::env::var_os("QURE_WIN_DIAG").map(PathBuf::from))
+            .as_ref();
+        let Some(path) = path else { return };
+        if LINES.fetch_add(1, Ordering::Relaxed) >= MAX_LINES {
+            return;
+        }
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "{msg}");
+        }
+    }
+}
+
+fn win_monitor_work_area(handle: HWND) -> RECT {
+    let monitor = unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if monitor.is_invalid() || !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return RECT::default();
+    }
+    info.rcWork
+}
+
 impl WindowsWindowInner {
     pub(crate) fn handle_msg(
         self: &Rc<Self>,
@@ -42,7 +82,7 @@ impl WindowsWindowInner {
             WM_ACTIVATE => self.handle_activate_msg(wparam),
             WM_CREATE => self.handle_create_msg(handle),
             WM_MOVE => self.handle_move_msg(handle, lparam),
-            WM_SIZE => self.handle_size_msg(wparam, lparam),
+            WM_SIZE => self.handle_size_msg(handle, wparam, lparam),
             WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(lparam),
             WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
             WM_EXITSIZEMOVE | WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
@@ -167,7 +207,7 @@ impl WindowsWindowInner {
         Some(0)
     }
 
-    fn handle_size_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+    fn handle_size_msg(&self, handle: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
         let mut lock = self.state.borrow_mut();
 
         // Don't resize the renderer when the window is minimized, but record that it was minimized so
@@ -182,6 +222,11 @@ impl WindowsWindowInner {
         let new_size = size(DevicePixels(width), DevicePixels(height));
 
         let scale_factor = lock.scale_factor;
+        win_diag::log(format!(
+            "size hwnd=0x{:X} wp={} client={}x{} scale={} zoomed={}",
+            handle.0 as usize, wparam.0, width, height, scale_factor,
+            unsafe { IsZoomed(handle) }.as_bool(),
+        ));
         let mut should_resize_renderer = false;
         if lock.restore_from_minimized.is_some() {
             lock.callbacks.request_frame = lock.restore_from_minimized.take();
@@ -707,10 +752,42 @@ impl WindowsWindowInner {
         }
 
         let is_maximized = self.state.borrow().is_maximized();
-        let insets = get_client_area_insets(handle, is_maximized, self.windows_version);
         // wparam is TRUE so lparam points to an NCCALCSIZE_PARAMS structure
         let mut params = lparam.0 as *mut NCCALCSIZE_PARAMS;
         let mut requested_client_rect = unsafe { &mut ((*params).rgrc) };
+
+        let raw = requested_client_rect[0];
+        let work = win_monitor_work_area(handle);
+        let work_valid = work.right > work.left && work.bottom > work.top;
+        let outdented = if work_valid {
+            [
+                raw.left < work.left,
+                raw.top < work.top,
+                raw.right > work.right,
+                raw.bottom > work.bottom,
+            ]
+            .into_iter()
+            .filter(|edge| *edge)
+            .count()
+        } else {
+            0
+        };
+        // IsZoomed misses snapped windows and can lag during the maximize
+        // transition. In both cases Windows outdents the frame past the work
+        // area; without the safe insets the client surface - and the painted
+        // close button - extends beyond the screen edge.
+        let safe_insets = is_maximized || outdented >= 3;
+        let insets = get_client_area_insets(handle, safe_insets, self.windows_version);
+        win_diag::log(format!(
+            "nccalc hwnd=0x{:X} zoomed={} safe={} outdent={} insets=({},{},{},{}) raw=({},{},{},{}) work=({},{},{},{})",
+            handle.0 as usize,
+            is_maximized,
+            safe_insets,
+            outdented,
+            insets.left, insets.top, insets.right, insets.bottom,
+            raw.left, raw.top, raw.right, raw.bottom,
+            work.left, work.top, work.right, work.bottom,
+        ));
 
         requested_client_rect[0].left += insets.left;
         requested_client_rect[0].top += insets.top;
@@ -806,10 +883,26 @@ impl WindowsWindowInner {
             .log_err();
         }
 
+        let mut client = RECT::default();
+        let _ = unsafe { GetClientRect(handle, &mut client) };
+        win_diag::log(format!(
+            "dpichanged hwnd=0x{:X} dpi={} zoomed={} suggest=({},{},{},{}) client={}x{}",
+            handle.0 as usize, new_dpi, is_maximized,
+            rect.left, rect.top, rect.right, rect.bottom,
+            client.right - client.left, client.bottom - client.top,
+        ));
+
         // When maximized, SetWindowPos doesn't send WM_SIZE, so we need to manually
-        // update the size and call the resize callback
+        // update the size and call the resize callback. WM_DPICHANGED's lParam is
+        // the suggested *window* rect (including the invisible resize frame),
+        // while WM_SIZE reports the *client* rect. Passing the outer rect here
+        // inflates logical_size by two frame widths and pushes the painted
+        // close button off the screen edge.
         if is_maximized {
-            let device_size = size(DevicePixels(width), DevicePixels(height));
+            let device_size = size(
+                DevicePixels((client.right - client.left).max(1)),
+                DevicePixels((client.bottom - client.top).max(1)),
+            );
             self.handle_size_change(device_size, new_scale_factor, true);
         }
 

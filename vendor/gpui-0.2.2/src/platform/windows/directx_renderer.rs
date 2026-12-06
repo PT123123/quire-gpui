@@ -31,6 +31,130 @@ const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 // This configuration is used for MSAA rendering on paths only, and it's guaranteed to be supported by DirectX 11.
 const PATH_MULTISAMPLE_COUNT: u32 = 4;
 
+// ---------------------------------------------------------------------------
+// Temporary diagnostic probe: set QURE_GPU_DIAG=<file> to append one line per
+// DirectX resource event. With the variable unset this is a single env lookup
+// per call and no I/O; nothing else about the renderer changes.
+// ---------------------------------------------------------------------------
+mod gpu_diag {
+    use std::{
+        fs::OpenOptions,
+        io::Write,
+        path::PathBuf,
+        sync::{
+            OnceLock,
+            atomic::{AtomicU64, AtomicUsize, Ordering},
+        },
+        time::Instant,
+    };
+
+    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    static START: OnceLock<Instant> = OnceLock::new();
+    static RENDERERS: AtomicUsize = AtomicUsize::new(0);
+    static RESOURCES: AtomicUsize = AtomicUsize::new(0);
+    static RESIZES: AtomicU64 = AtomicU64::new(0);
+    static TEXTURES: AtomicU64 = AtomicU64::new(0);
+
+    fn path() -> Option<&'static PathBuf> {
+        PATH.get_or_init(|| std::env::var_os("QURE_GPU_DIAG").map(PathBuf::from))
+            .as_ref()
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+
+    #[link(name = "psapi")]
+    unsafe extern "system" {
+        fn GetProcessMemoryInfo(
+            process: isize,
+            counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+        fn GetCurrentProcess() -> isize;
+    }
+
+    fn private_mb() -> usize {
+        unsafe {
+            let mut counters = ProcessMemoryCounters::default();
+            counters.cb = std::mem::size_of_val(&counters) as u32;
+            if GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) != 0 {
+                counters.pagefile_usage / (1024 * 1024)
+            } else {
+                0
+            }
+        }
+    }
+
+    fn log(event: &str, detail: &str) {
+        let Some(path) = path() else { return };
+        let elapsed = START.get_or_init(Instant::now).elapsed().as_millis();
+        let line = format!(
+            "{elapsed:>8}ms pid={} {event:<20} renderers={} resources={} resizes={} textures={} private={}MB {detail}\n",
+            std::process::id(),
+            RENDERERS.load(Ordering::Relaxed),
+            RESOURCES.load(Ordering::Relaxed),
+            RESIZES.load(Ordering::Relaxed),
+            TEXTURES.load(Ordering::Relaxed),
+            private_mb(),
+        );
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+
+    pub fn renderer_new(hwnd: isize) {
+        RENDERERS.fetch_add(1, Ordering::Relaxed);
+        log("renderer_new", &format!("hwnd=0x{hwnd:x}"));
+    }
+
+    pub fn renderer_drop() {
+        RENDERERS.fetch_sub(1, Ordering::Relaxed);
+        log("renderer_drop", "");
+    }
+
+    pub fn resources_new(width: u32, height: u32) {
+        RESOURCES.fetch_add(1, Ordering::Relaxed);
+        log("resources_new", &format!("{width}x{height}"));
+    }
+
+    pub fn resources_recreate(from: (u32, u32), to: (u32, u32)) {
+        log(
+            "resources_recreate",
+            &format!("{}x{} -> {}x{}", from.0, from.1, to.0, to.1),
+        );
+    }
+
+    pub fn resources_drop() {
+        RESOURCES.fetch_sub(1, Ordering::Relaxed);
+        log("resources_drop", "");
+    }
+
+    pub fn resize(from: (u32, u32), to: (u32, u32)) {
+        RESIZES.fetch_add(1, Ordering::Relaxed);
+        log(
+            "resize",
+            &format!("{}x{} -> {}x{}", from.0, from.1, to.0, to.1),
+        );
+    }
+
+    pub fn texture(kind: &str, width: u32, height: u32) {
+        TEXTURES.fetch_add(1, Ordering::Relaxed);
+        log("texture_create", &format!("{kind} {width}x{height}"));
+    }
+}
+
 pub(crate) struct FontInfo {
     pub gamma_ratios: [f32; 4],
     pub grayscale_enhanced_contrast: f32,
@@ -155,6 +279,7 @@ impl DirectXRenderer {
             Some(composition)
         };
 
+        gpu_diag::renderer_new(hwnd.0 as isize);
         Ok(DirectXRenderer {
             hwnd,
             atlas,
@@ -321,6 +446,8 @@ impl DirectXRenderer {
         if self.resources.width == width && self.resources.height == height {
             return Ok(());
         }
+        let from = (self.resources.width, self.resources.height);
+        gpu_diag::resize(from, (width, height));
         self.resources.width = width;
         self.resources.height = height;
 
@@ -682,6 +809,7 @@ impl DirectXResources {
         ) = create_resources(devices, &swap_chain, width, height)?;
         set_rasterizer_state(&devices.device, &devices.device_context)?;
 
+        gpu_diag::resources_new(width, height);
         Ok(ManuallyDrop::new(Self {
             swap_chain,
             render_target,
@@ -703,6 +831,7 @@ impl DirectXResources {
         width: u32,
         height: u32,
     ) -> Result<()> {
+        gpu_diag::resources_recreate((self.width, self.height), (width, height));
         let (
             render_target,
             render_target_view,
@@ -1002,6 +1131,7 @@ impl Drop for DirectXRenderer {
             ManuallyDrop::drop(&mut self.devices);
             ManuallyDrop::drop(&mut self.resources);
         }
+        gpu_diag::renderer_drop();
     }
 }
 
@@ -1010,6 +1140,7 @@ impl Drop for DirectXResources {
         unsafe {
             ManuallyDrop::drop(&mut self.render_target);
         }
+        gpu_diag::resources_drop();
     }
 }
 
@@ -1151,6 +1282,7 @@ fn create_path_intermediate_texture(
         device.CreateTexture2D(&desc, None, Some(&mut output))?;
         output.unwrap()
     };
+    gpu_diag::texture("intermediate", width, height);
 
     let mut shader_resource_view = None;
     unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut shader_resource_view))? };
@@ -1184,6 +1316,7 @@ fn create_path_intermediate_msaa_texture_and_view(
         device.CreateTexture2D(&desc, None, Some(&mut output))?;
         output.unwrap()
     };
+    gpu_diag::texture("msaa", width, height);
     let mut msaa_view = None;
     unsafe { device.CreateRenderTargetView(&msaa_texture, None, Some(&mut msaa_view))? };
     Ok((msaa_texture, [Some(msaa_view.unwrap())]))
