@@ -6592,6 +6592,18 @@ impl Session {
         }) else {
             return;
         };
+        // Enter at the end of a heading starts the body: the tail block is a
+        // paragraph, the way a word processor's heading style hands the next
+        // line to Normal. A split inside the heading text keeps both halves
+        // as headings so the words after the caret are not silently demoted.
+        if split_at == old.text.len()
+            && matches!(
+                old.kind,
+                BlockKind::Heading1 | BlockKind::Heading2 | BlockKind::Heading3
+            )
+        {
+            inserted.kind = BlockKind::Paragraph;
+        }
         inserted.marks = right;
         entry.apply.push(Change::BlockMarksSet { id, marks: left });
         entry.revert.push(Change::BlockMarksSet {

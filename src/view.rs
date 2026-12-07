@@ -4048,6 +4048,112 @@ mod view_tests {
         assert!(enter_splits_block(BlockKind::Math));
     }
 
+    /// Enter at the end of a page title lands the caret in the body — the
+    /// first block, which a fresh page guarantees is a paragraph.
+    #[gpui::test]
+    fn enter_in_the_page_title_lands_in_the_body(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-title-enter");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let first = window.read(|app| workspace.read(app).session.blocks()[0].id);
+        let title = window.read(|app| workspace.read(app).title_input.clone());
+        window.update(|_, app| {
+            title.update(app, |input, cx| {
+                let caret = input.buffer.caret();
+                cx.emit(super::InputEvent::Split(caret));
+            })
+        });
+        window.run_until_parked();
+        let (active, kind) = window.read(|app| {
+            let this = workspace.read(app);
+            (this.active, this.session.blocks()[0].kind)
+        });
+        assert_eq!(active, Some(first), "Enter must move the caret into the body");
+        assert_eq!(kind, BlockKind::Paragraph, "the body line must not inherit the title's look");
+    }
+
+    /// Enter at the end of a heading starts the body: the tail block is a
+    /// paragraph, while a split in the middle of the heading keeps both halves
+    /// as headings so the text after the caret is not silently demoted.
+    #[gpui::test]
+    fn enter_after_a_heading_starts_a_paragraph(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-heading-enter");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let heading = window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                let id = this.session.blocks()[0].id;
+                this.session.execute(super::Command::SetBlockType {
+                    id,
+                    kind: BlockKind::Heading1,
+                });
+                this.session.execute(super::Command::ReplaceText {
+                    id,
+                    text: "第一章".into(),
+                });
+                this.sync_inputs(window, cx);
+                id
+            })
+        });
+        window.run_until_parked();
+
+        let end = "第一章".len();
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.input_event(heading, &super::InputEvent::Split(end), window, cx);
+            })
+        });
+        window.run_until_parked();
+        let kinds = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .blocks()
+                .iter()
+                .map(|block| block.kind)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            kinds,
+            vec![BlockKind::Heading1, BlockKind::Paragraph],
+            "Enter at the end of a heading has to start the body"
+        );
+
+        // Mid-heading Enter keeps the tail a heading.
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                let tail = this.session.blocks()[1].id;
+                this.session.execute(super::Command::ReplaceText {
+                    id: tail,
+                    text: "第二章".into(),
+                });
+                this.session.execute(super::Command::SetBlockType {
+                    id: tail,
+                    kind: BlockKind::Heading1,
+                });
+                this.sync_inputs(window, cx);
+                this.input_event(tail, &super::InputEvent::Split(3), window, cx);
+            })
+        });
+        window.run_until_parked();
+        let kinds = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .blocks()
+                .iter()
+                .map(|block| block.kind)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            kinds,
+            vec![BlockKind::Heading1, BlockKind::Heading1, BlockKind::Heading1],
+            "a split inside the text keeps the heading on both sides"
+        );
+    }
+
     #[test]
     fn unsent_drafts_are_kept_verbatim_but_whitespace_only_ones_dropped() {
         assert_eq!(
