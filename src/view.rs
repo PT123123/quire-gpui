@@ -10,6 +10,7 @@ use quire_core::core::{
     organizer::{Note as OrganizerNote, OrganizerCatalog, Priority, Repeat, Task as OrganizerTask},
     types::{Block, BlockId, BlockKind, ColorKind, Lang, Mark, MarkKind},
 };
+use quire_gpui::buffer::Buffer;
 use quire_gpui::session::Session;
 use quire_gpui::ui_scale::px;
 use std::{
@@ -466,6 +467,8 @@ enum BlockMenuMode {
 
 #[derive(Clone, Copy)]
 enum PaletteCommand {
+    Undo,
+    Redo,
     NewPage,
     SearchPages,
     ToggleSidebar,
@@ -2651,6 +2654,51 @@ mod view_tests {
         assert_eq!(draft_body, body);
     }
 
+    #[gpui::test]
+    fn the_note_selection_verbs_and_their_toggle_share_one_row(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-note-toolbar-selection");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        window.update(|_, app| {
+            workspace.update(app, |this, cx| {
+                let id = this.session.create_note();
+                this.organizer_open = true;
+                this.organizer_tasks = false;
+                this.organizer_trash = false;
+                this.note_detail_open = false;
+                this.note_multi_select = true;
+                this.selected_note_ids.insert(id);
+                cx.notify();
+            })
+        });
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.update(|_, cx| cx.refresh_windows());
+        window.run_until_parked();
+        assert!(
+            window.debug_bounds("organizer-note-copy-all").is_none(),
+            "复制全部 must no longer be a button on the note toolbar"
+        );
+        let select_all = window
+            .debug_bounds("organizer-note-select-all")
+            .expect("the selection row's 全选 must be laid out");
+        let copy = window
+            .debug_bounds("organizer-note-bulk-copy")
+            .expect("the selection row's 复制 must be laid out");
+        let toggle = window
+            .debug_bounds("organizer-note-multiselect-toggle")
+            .expect("the multi-select toggle must be laid out");
+        let row = f32::from(select_all.origin.y);
+        for (name, bounds) in [("全选", select_all), ("复制", copy), ("多选开关", toggle)] {
+            assert!(
+                (f32::from(bounds.origin.y) - row).abs() <= 1.,
+                "{name} must sit on the same row as the other selection verbs: {bounds:?} vs y {row}"
+            );
+        }
+        assert!(
+            copy.origin.x > select_all.origin.x && toggle.origin.x > copy.origin.x,
+            "the row must read 全选 → 复制 → 多选/取消多选 from left to right"
+        );
+    }
+
     #[test]
     fn periodic_snapshot_failure_is_distinguished_from_a_failed_save() {
         let notice = periodic_snapshot_failure_notice(&"disk is full");
@@ -3195,6 +3243,112 @@ mod view_tests {
         );
     }
 
+    /// A wrapped row is taller than the 16px the two rail buttons occupy. The
+    /// hover strip has to cover the whole row, or leaving the text on the lower
+    /// line and moving left drops the rail before the pointer can climb to the
+    /// buttons.
+    #[gpui::test]
+    fn a_wrapped_rows_rail_holds_from_the_lower_lines_too(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-block-rail-wrapped-hold");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let long = "alpha ".repeat(120);
+        let rows = seed_paragraphs(&workspace, window, &[long.as_str()]);
+        let first = rows[0];
+        hover_row(window, first);
+        assert!(
+            rail_bounds(window, "rail-insert", first).is_some(),
+            "the wrapped row has to arm the rail first"
+        );
+        let row = row_bounds(window, first);
+        assert!(
+            row.size.height > px(40.),
+            "the seeded paragraph must wrap into several rows: {row:?}"
+        );
+        // Leave the text on the bottom edge and travel into the gutter there.
+        let gutter_at_bottom = point(
+            row.origin.x - px(20.),
+            row.origin.y + row.size.height - px(4.),
+        );
+        window.simulate_mouse_move(
+            gutter_at_bottom,
+            None::<gpui::MouseButton>,
+            gpui::Modifiers::none(),
+        );
+        window.run_until_parked();
+        advance_past(window, MOTION_HOVER_SETTLE);
+        let held = window.read(|app| {
+            let workspace = workspace.read(app);
+            workspace.document_rail_hover == Some(first.0)
+        });
+        assert!(
+            held,
+            "the full-height gutter strip has to own the pointer on the lower lines"
+        );
+        assert!(
+            rail_bounds(window, "rail-insert", first).is_some(),
+            "and the buttons must still be there to climb to"
+        );
+    }
+
+    /// Moving the pointer from the row into its own gutter must keep the rail
+    /// alive, or the user can never reach the buttons that the rail exists for.
+    #[gpui::test]
+    fn the_rail_holds_on_when_the_pointer_moves_into_the_gutter(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-block-rail-hold");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["第一段"]);
+        let first = rows[0];
+        hover_row(window, first);
+        let insert = rail_bounds(window, "rail-insert", first)
+            .expect("the rail appears when the row is hovered");
+        let handle = rail_bounds(window, "rail-handle", first).expect("the handle appears with it");
+
+        // Enter the gutter the way a pointer does, then wait past the fade.
+        window.simulate_mouse_move(
+            center(insert),
+            None::<gpui::MouseButton>,
+            gpui::Modifiers::none(),
+        );
+        window.run_until_parked();
+        advance_past(window, MOTION_HOVER_SETTLE);
+        let rail_after_fade = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.document_hover,
+                this.document_rail_hover,
+                this.document_rail_exit,
+            )
+        });
+        assert!(
+            rail_after_fade.0 == Some(first.0) || rail_after_fade.1 == Some(first.0),
+            "the rail has to stay owned by the row while the pointer is in its gutter: {rail_after_fade:?}"
+        );
+        assert_eq!(
+            rail_after_fade.2, None,
+            "and reaching the gutter must cancel the pending fade: {rail_after_fade:?}"
+        );
+        let handle_after = rail_bounds(window, "rail-handle", first)
+            .expect("the handle must still be laid out after the pointer reaches it");
+        assert_eq!(
+            handle_after, handle,
+            "and it must not move under the pointer"
+        );
+
+        // The button still works from the gutter it was reached through.
+        window.simulate_click(center(handle), gpui::Modifiers::none());
+        window.run_until_parked();
+        let opened = window.read(|app| workspace.read(app).block_menu_open);
+        assert_eq!(
+            opened.map(|(id, mode)| (id, matches!(mode, super::BlockMenuMode::Actions))),
+            Some((first, true)),
+            "reaching the handle through the gutter is the whole point of the rail"
+        );
+    }
+
     /// Opens the find bar the way Ctrl-F does.
     fn open_find(window: &mut gpui::VisualTestContext, workspace: &gpui::Entity<super::Workspace>) {
         window.update(|window, app| {
@@ -3724,7 +3878,7 @@ mod view_tests {
     }
 
     #[test]
-    fn copy_all_notes_keeps_visible_order_uses_title_fallback_and_skips_replies() {
+    fn bulk_copy_payload_keeps_visible_order_uses_title_fallback_and_skips_replies() {
         let notes = vec![
             OrganizerNote {
                 id: NoteId(7),
@@ -4069,8 +4223,16 @@ mod view_tests {
             let this = workspace.read(app);
             (this.active, this.session.blocks()[0].kind)
         });
-        assert_eq!(active, Some(first), "Enter must move the caret into the body");
-        assert_eq!(kind, BlockKind::Paragraph, "the body line must not inherit the title's look");
+        assert_eq!(
+            active,
+            Some(first),
+            "Enter must move the caret into the body"
+        );
+        assert_eq!(
+            kind,
+            BlockKind::Paragraph,
+            "the body line must not inherit the title's look"
+        );
     }
 
     /// Enter at the end of a heading starts the body: the tail block is a
@@ -4149,8 +4311,1309 @@ mod view_tests {
         });
         assert_eq!(
             kinds,
-            vec![BlockKind::Heading1, BlockKind::Heading1, BlockKind::Heading1],
+            vec![
+                BlockKind::Heading1,
+                BlockKind::Heading1,
+                BlockKind::Heading1
+            ],
             "a split inside the text keeps the heading on both sides"
+        );
+    }
+
+    #[gpui::test]
+    fn a_cross_block_selection_copies_the_range_and_deletes_it_in_one_undo_step(
+        cx: &mut TestAppContext,
+    ) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-cross-selection-delete");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo"]);
+        let (first, second) = (rows[0], rows[1]);
+
+        // Anchor at byte 2 of the first paragraph, head at byte 3 of the
+        // second: "pha\nbra" is selected across the boundary.
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.input_event(
+                    first,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 2,
+                        focus: 5,
+                        dragging: true,
+                        start: true,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+                this.input_event(
+                    second,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 0,
+                        focus: 3,
+                        dragging: true,
+                        start: false,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        let (cross, selected, second_slice, second_selected) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.cross_selection,
+                this.selected_document_text(),
+                this.inputs
+                    .get(&second.0)
+                    .map(|input| input.read(app).buffer.selection.clone()),
+                this.inputs
+                    .get(&second.0)
+                    .is_some_and(|input| input.read(app).document_selection),
+            )
+        });
+        assert!(
+            cross.is_some(),
+            "the selection has to cross the block boundary"
+        );
+        assert_eq!(selected.as_deref(), Some("pha\nbra"));
+        assert_eq!(
+            second_slice,
+            Some(0..3),
+            "the second block paints its own slice"
+        );
+        assert!(
+            second_selected,
+            "and knows the selection does not belong to it alone"
+        );
+
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.replace_document_selection("", window, cx);
+            })
+        });
+        window.run_until_parked();
+        let texts = read_texts(&workspace, window, &[first]).1;
+        assert_eq!(texts, vec!["alvo".to_owned()], "prefix + suffix survive");
+        let gone = window.read(|app| workspace.read(app).session.document.block(second).is_none());
+        assert!(gone, "the consumed second block is gone");
+
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.undo(&super::Undo, window, cx))
+        });
+        window.run_until_parked();
+        let texts = read_texts(&workspace, window, &[first, second]).1;
+        assert_eq!(
+            texts,
+            vec!["alpha".to_owned(), "bravo".to_owned()],
+            "one Ctrl+Z has to bring back both blocks and their text"
+        );
+        // The undo must leave the caret back in the surviving block, not on a
+        // widget: the next keystroke is what a user actually does after Ctrl+Z.
+        window.simulate_keystrokes("q");
+        window.run_until_parked();
+        let texts = read_texts(&workspace, window, &[first, second]).1;
+        assert_eq!(
+            texts[0], "alqpha",
+            "undo has to restore focus and caret into the block it brought back"
+        );
+    }
+
+    #[gpui::test]
+    fn copy_and_cut_take_the_whole_cross_block_selection(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-cross-selection-copy-cut");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo"]);
+        let (first, second) = (rows[0], rows[1]);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.input_event(
+                    first,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 2,
+                        focus: 5,
+                        dragging: true,
+                        start: true,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+                this.input_event(
+                    second,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 0,
+                        focus: 3,
+                        dragging: true,
+                        start: false,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        window.run_until_parked();
+        window.simulate_keystrokes("ctrl-c");
+        let clipboard = window
+            .update(|_, app| app.read_from_clipboard())
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        assert_eq!(
+            clipboard, "pha\nbra",
+            "Ctrl+C must copy the whole range, not the focused block's slice"
+        );
+        window.simulate_keystrokes("ctrl-x");
+        window.run_until_parked();
+        let texts = read_texts(&workspace, window, &[first]).1;
+        assert_eq!(
+            texts,
+            vec!["alvo".to_owned()],
+            "Ctrl+X must cut the whole range"
+        );
+        window.simulate_keystrokes("ctrl-z");
+        let texts = read_texts(&workspace, window, &[first, second]).1;
+        assert_eq!(texts, vec!["alpha".to_owned(), "bravo".to_owned()]);
+    }
+
+    #[gpui::test]
+    fn backspace_over_a_cross_block_selection_deletes_the_whole_range(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-cross-selection-backspace");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo"]);
+        let (first, second) = (rows[0], rows[1]);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.input_event(
+                    first,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 2,
+                        focus: 5,
+                        dragging: true,
+                        start: true,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+                this.input_event(
+                    second,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 0,
+                        focus: 3,
+                        dragging: true,
+                        start: false,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        window.run_until_parked();
+        window.simulate_keystrokes("backspace");
+        window.run_until_parked();
+        let texts = read_texts(&workspace, window, &[first]).1;
+        assert_eq!(
+            texts,
+            vec!["alvo".to_owned()],
+            "Backspace over a cross-block selection has to take the whole range"
+        );
+        window.simulate_keystrokes("ctrl-z");
+        let texts = read_texts(&workspace, window, &[first, second]).1;
+        assert_eq!(texts, vec!["alpha".to_owned(), "bravo".to_owned()]);
+    }
+
+    #[gpui::test]
+    fn typing_over_a_cross_block_selection_replaces_the_whole_range(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-cross-selection-type");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo"]);
+        let (first, second) = (rows[0], rows[1]);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.input_event(
+                    first,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 2,
+                        focus: 5,
+                        dragging: true,
+                        start: true,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+                this.input_event(
+                    second,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 0,
+                        focus: 3,
+                        dragging: true,
+                        start: false,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        window.run_until_parked();
+        window.simulate_keystrokes("z");
+        window.run_until_parked();
+        let texts = read_texts(&workspace, window, &[first]).1;
+        assert_eq!(
+            texts,
+            vec!["alzvo".to_owned()],
+            "typing must replace the whole cross-block range, not one slice"
+        );
+        window.simulate_keystrokes("ctrl-z");
+        let texts = read_texts(&workspace, window, &[first, second]).1;
+        assert_eq!(
+            texts,
+            vec!["alpha".to_owned(), "bravo".to_owned()],
+            "the replacement is one undo step for the whole selection"
+        );
+    }
+
+    #[gpui::test]
+    fn dragging_across_two_blocks_creates_a_document_selection(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-cross-selection-drag");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo"]);
+        let (first, second) = (rows[0], rows[1]);
+        let first_row = row_bounds(window, first);
+        let second_row = row_bounds(window, second);
+        let from = point(
+            first_row.origin.x + px(12.),
+            first_row.origin.y + first_row.size.height / 2.,
+        );
+        let to = point(
+            second_row.origin.x + px(34.),
+            second_row.origin.y + second_row.size.height / 2.,
+        );
+        window.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+        window.run_until_parked();
+        window.simulate_mouse_move(to, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+        window.run_until_parked();
+        window.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+        window.run_until_parked();
+        let (cross, selected, second_slice) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.cross_selection,
+                this.selected_document_text(),
+                this.inputs
+                    .get(&second.0)
+                    .map(|input| input.read(app).buffer.selection.clone()),
+            )
+        });
+        assert!(
+            cross.is_some(),
+            "the drag left the first block; the selection must follow it into the second"
+        );
+        let selected = selected.expect("a cross-block selection has text");
+        let mut halves = selected.split('\n');
+        let first_half = halves.next().unwrap_or_default();
+        let second_half = halves.next().unwrap_or_default();
+        assert!(
+            first_half.len() < "alpha".len() && !first_half.is_empty(),
+            "the first block is selected through its end: {selected:?}"
+        );
+        assert!(
+            "bravo".starts_with(second_half) && !second_half.is_empty(),
+            "the second block is selected from its start: {selected:?}"
+        );
+        let second_slice = second_slice.expect("the second block paints a slice");
+        assert!(
+            second_slice.start == 0 && second_slice.end > 0,
+            "the second block's first character must be inside the selection: {second_slice:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn ctrl_a_grows_a_cross_block_selection_to_the_whole_page(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-ctrl-a-document");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo", "charlie"]);
+        let (first, second, third) = (rows[0], rows[1], rows[2]);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.input_event(
+                    first,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 2,
+                        focus: 5,
+                        dragging: true,
+                        start: true,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+                this.input_event(
+                    second,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 0,
+                        focus: 3,
+                        dragging: true,
+                        start: false,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        window.run_until_parked();
+        window.simulate_keystrokes("ctrl-a");
+        window.run_until_parked();
+        let selected = window
+            .read(|app| workspace.read(app).selected_document_text())
+            .expect("Ctrl+A has to leave a document selection");
+        let (page_first, end) = window.read(|app| {
+            let this = workspace.read(app);
+            let end = this
+                .session
+                .document
+                .block(third)
+                .map_or(0, |block| block.text.len());
+            (this.document_list_ids[0], end)
+        });
+        let cross = window
+            .read(|app| workspace.read(app).cross_selection)
+            .expect("the whole page is a cross-block selection");
+        assert_eq!(
+            cross.0,
+            super::DocumentPoint {
+                block: page_first,
+                byte: 0
+            }
+        );
+        assert_eq!(
+            cross.1,
+            super::DocumentPoint {
+                block: third,
+                byte: end
+            }
+        );
+        assert!(
+            selected.ends_with("charlie"),
+            "Ctrl+A has to take the page through its last block: {selected:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn plain_text_paste_still_lands_in_the_focused_block(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-plain-paste-ui");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha"]);
+        let first = rows[0];
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.focus(first, 5, window, cx))
+        });
+        window.run_until_parked();
+        window.update(|_, app| {
+            app.write_to_clipboard(gpui::ClipboardItem::new_string("XYZ".to_owned()));
+        });
+        window.simulate_keystrokes("ctrl-v");
+        window.run_until_parked();
+        let texts = read_texts(&workspace, window, &[first]).1;
+        assert_eq!(texts, vec!["alphaXYZ".to_owned()]);
+        window.simulate_keystrokes("ctrl-z");
+        let texts = read_texts(&workspace, window, &[first]).1;
+        assert_eq!(texts, vec!["alpha".to_owned()]);
+    }
+
+    #[gpui::test]
+    fn markdown_looking_text_in_the_page_title_is_pasted_literally(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-title-paste-literal");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let before = window.read(|app| workspace.read(app).session.blocks().len());
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                window.focus(&this.title_input.read(cx).focus);
+            })
+        });
+        window.update(|_, app| {
+            app.write_to_clipboard(gpui::ClipboardItem::new_string(
+                "- [x] not a block".to_owned(),
+            ));
+        });
+        window.simulate_keystrokes("ctrl-v");
+        window.run_until_parked();
+        let (title, after) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.title_input.read(app).buffer.text.clone(),
+                this.session.blocks().len(),
+            )
+        });
+        assert!(
+            title.contains("- [x] not a block"),
+            "the title field is text, not a document block surface: {title:?}"
+        );
+        assert_eq!(
+            after, before,
+            "pasting into the title must not insert blocks behind it"
+        );
+    }
+
+    #[gpui::test]
+    fn pasting_markdown_structure_creates_blocks_in_the_document(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-rich-paste-ui");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["anchor"]);
+        let anchor = rows[0];
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.focus(anchor, "anchor".len(), window, cx)
+            })
+        });
+        window.run_until_parked();
+        window.update(|_, app| {
+            app.write_to_clipboard(gpui::ClipboardItem::new_string(
+                "**加粗内容**\n- [x] 完成项\n```rs\nfn main() {}\n```".to_owned(),
+            ));
+        });
+        window.simulate_keystrokes("ctrl-v");
+        window.run_until_parked();
+        let blocks = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .blocks()
+                .iter()
+                .map(|block| (block.kind, block.text.clone(), block.checked))
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            blocks.iter().any(|(kind, _, _)| *kind == BlockKind::Todo),
+            "a pasted Markdown list has to become a Todo block, not literal text: {blocks:?}"
+        );
+        assert!(
+            blocks.iter().any(|(kind, _, _)| *kind == BlockKind::Code),
+            "and the fenced code block has to survive: {blocks:?}"
+        );
+        assert!(
+            !blocks.iter().any(|(_, text, _)| text.contains("```")),
+            "the fences themselves must not be written into a paragraph: {blocks:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn paste_over_a_cross_block_selection_replaces_the_range(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-cross-selection-paste");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo"]);
+        let (first, second) = (rows[0], rows[1]);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.input_event(
+                    first,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 2,
+                        focus: 5,
+                        dragging: true,
+                        start: true,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+                this.input_event(
+                    second,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 0,
+                        focus: 3,
+                        dragging: true,
+                        start: false,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        window.run_until_parked();
+        window.update(|_, app| {
+            app.write_to_clipboard(gpui::ClipboardItem::new_string("XY".to_owned()));
+        });
+        window.simulate_keystrokes("ctrl-v");
+        window.run_until_parked();
+        let texts = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .blocks()
+                .iter()
+                .map(|block| block.text.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            texts,
+            vec!["".to_owned(), "alXYvo".to_owned()],
+            "paste over a cross-block selection replaces the whole range"
+        );
+    }
+
+    #[gpui::test]
+    fn ime_commit_over_a_cross_block_selection_replaces_the_range(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+        let scratch = quire_core::testing::ScratchDir::new("gpui-cross-selection-ime");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo"]);
+        let (first, second) = (rows[0], rows[1]);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.input_event(
+                    first,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 2,
+                        focus: 5,
+                        dragging: true,
+                        start: true,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+                this.input_event(
+                    second,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 0,
+                        focus: 3,
+                        dragging: true,
+                        start: false,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        window.run_until_parked();
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                let input = this
+                    .inputs
+                    .get(&second.0)
+                    .cloned()
+                    .expect("the head block has an input");
+                input.update(cx, |input, cx| {
+                    // Compose, then commit — the two calls an IME makes.
+                    input.replace_and_mark_text_in_range(None, "ce", None, window, cx);
+                    input.replace_text_in_range(None, "测", window, cx);
+                });
+            })
+        });
+        window.run_until_parked();
+        let texts = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .blocks()
+                .iter()
+                .map(|block| block.text.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            texts,
+            vec!["".to_owned(), "al测vo".to_owned()],
+            "a committed IME string over a cross-block selection replaces the whole range"
+        );
+    }
+
+    #[gpui::test]
+    fn enter_over_a_cross_block_selection_splits_the_surviving_block(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-cross-selection-enter");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo"]);
+        let (first, second) = (rows[0], rows[1]);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.input_event(
+                    first,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 2,
+                        focus: 5,
+                        dragging: true,
+                        start: true,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+                this.input_event(
+                    second,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 0,
+                        focus: 3,
+                        dragging: true,
+                        start: false,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        window.run_until_parked();
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        let (texts, active, tail) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.session
+                    .blocks()
+                    .iter()
+                    .map(|block| block.text.clone())
+                    .collect::<Vec<_>>(),
+                this.active,
+                this.session.blocks().last().map(|block| block.id),
+            )
+        });
+        assert_eq!(
+            texts,
+            vec!["".to_owned(), "al".to_owned(), "vo".to_owned()],
+            "the range is deleted and the surviving text splits around the caret"
+        );
+        assert_eq!(active, tail, "Enter has to land in the new tail block");
+        assert_ne!(active, Some(first));
+        window.simulate_keystrokes("Q");
+        window.run_until_parked();
+        let texts = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .blocks()
+                .iter()
+                .map(|block| block.text.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            texts,
+            vec!["".to_owned(), "al".to_owned(), "Qvo".to_owned()],
+            "the next keystroke belongs to the paragraph Enter just made"
+        );
+    }
+
+    #[gpui::test]
+    fn bolding_a_cross_block_selection_marks_every_slice_as_one_undo_step(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-cross-selection-bold");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo"]);
+        let (first, second) = (rows[0], rows[1]);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.input_event(
+                    first,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 2,
+                        focus: 5,
+                        dragging: true,
+                        start: true,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+                this.input_event(
+                    second,
+                    &super::InputEvent::PointerSelection {
+                        anchor: 0,
+                        focus: 3,
+                        dragging: true,
+                        start: false,
+                        shift: false,
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        window.run_until_parked();
+        window.simulate_keystrokes("ctrl-b");
+        window.run_until_parked();
+        let marks = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.session.document.block(first).unwrap().marks.clone(),
+                this.session.document.block(second).unwrap().marks.clone(),
+            )
+        });
+        assert_eq!(
+            marks
+                .0
+                .iter()
+                .map(|mark| (mark.kind, mark.start, mark.end))
+                .collect::<Vec<_>>(),
+            vec![(quire_core::core::types::MarkKind::Bold, 2, 5)]
+        );
+        assert_eq!(
+            marks
+                .1
+                .iter()
+                .map(|mark| (mark.kind, mark.start, mark.end))
+                .collect::<Vec<_>>(),
+            vec![(quire_core::core::types::MarkKind::Bold, 0, 3)]
+        );
+        window.simulate_keystrokes("ctrl-z");
+        window.run_until_parked();
+        let marks = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.session.document.block(first).unwrap().marks.len(),
+                this.session.document.block(second).unwrap().marks.len(),
+            )
+        });
+        assert_eq!(marks, (0, 0), "one undo has to clear every block at once");
+    }
+
+    #[gpui::test]
+    fn typing_after_a_real_mouse_drag_replaces_the_selection(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-drag-then-type");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo"]);
+        let (first, second) = (rows[0], rows[1]);
+        let first_row = row_bounds(window, first);
+        let second_row = row_bounds(window, second);
+        let from = point(
+            first_row.origin.x + px(12.),
+            first_row.origin.y + first_row.size.height / 2.,
+        );
+        let to = point(
+            second_row.origin.x + px(34.),
+            second_row.origin.y + second_row.size.height / 2.,
+        );
+        window.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+        window.simulate_mouse_move(to, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+        window.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+        window.run_until_parked();
+        let (start, end, expected) = window.read(|app| {
+            let this = workspace.read(app);
+            let (start, end) = this
+                .ordered_document_selection()
+                .expect("the drag has to leave a cross-block selection");
+            let first_text = this.session.document.block(first).unwrap().text.clone();
+            let second_text = this.session.document.block(second).unwrap().text.clone();
+            let expected = format!(
+                "{}z{}",
+                &first_text[..start.byte.min(first_text.len())],
+                &second_text[end.byte.min(second_text.len())..]
+            );
+            (start, end, expected)
+        });
+        assert_eq!(start.block, first);
+        assert_eq!(end.block, second);
+
+        window.simulate_keystrokes("z");
+        window.run_until_parked();
+        let texts = read_texts(&workspace, window, &[first]).1;
+        assert_eq!(
+            texts,
+            vec![expected],
+            "typing with a real mouse selection has to replace the whole range"
+        );
+        window.simulate_keystrokes("ctrl-z");
+        window.run_until_parked();
+        let texts = read_texts(&workspace, window, &[first, second]).1;
+        assert_eq!(texts, vec!["alpha".to_owned(), "bravo".to_owned()]);
+    }
+
+    #[gpui::test]
+    fn shift_right_crosses_the_edge_even_after_selecting_within_the_block(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-shift-right-partial");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo"]);
+        let (first, second) = (rows[0], rows[1]);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.focus(first, 2, window, cx))
+        });
+        window.run_until_parked();
+        // Three steps reach the end of "alpha" with a local selection 2..5;
+        // the next step has to cross the block boundary instead of stopping.
+        window.simulate_keystrokes("shift-right shift-right shift-right shift-right");
+        window.run_until_parked();
+        let cross = window
+            .read(|app| workspace.read(app).cross_selection)
+            .expect("a selection already ending at the block edge has to cross it");
+        assert_eq!(
+            cross.0,
+            super::DocumentPoint {
+                block: first,
+                byte: 2
+            }
+        );
+        assert_eq!(
+            cross.1,
+            super::DocumentPoint {
+                block: second,
+                byte: 0
+            }
+        );
+    }
+
+    #[gpui::test]
+    fn shift_right_at_a_block_edge_selects_into_the_next_block(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-shift-right-cross-block");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo"]);
+        let (first, second) = (rows[0], rows[1]);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.focus(first, "alpha".len(), window, cx))
+        });
+        window.run_until_parked();
+        window.simulate_keystrokes("shift-right");
+        window.run_until_parked();
+        let cross = window
+            .read(|app| workspace.read(app).cross_selection)
+            .expect("Shift+Right at the end of a block has to enter the next one");
+        assert_eq!(
+            cross.0,
+            super::DocumentPoint {
+                block: first,
+                byte: 5
+            }
+        );
+        assert_eq!(
+            cross.1,
+            super::DocumentPoint {
+                block: second,
+                byte: 0
+            }
+        );
+        window.simulate_keystrokes("shift-right");
+        window.run_until_parked();
+        let cross = window
+            .read(|app| workspace.read(app).cross_selection)
+            .expect("the cross-block selection survives another Shift+Right");
+        assert_eq!(
+            cross.1,
+            super::DocumentPoint {
+                block: second,
+                byte: 1
+            },
+            "the head moves one grapheme into the second block"
+        );
+    }
+
+    #[gpui::test]
+    fn clicking_the_row_padding_outside_the_text_still_focuses_the_block(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-row-padding-click");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo"]);
+        let (first, second) = (rows[0], rows[1]);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.focus(first, 0, window, cx))
+        });
+        window.run_until_parked();
+        let row = row_bounds(window, second);
+        let input = window.read(|app| {
+            workspace
+                .read(app)
+                .inputs
+                .get(&second.0)
+                .and_then(|input| input.read(app).bounds())
+        });
+        let Some(input) = input else {
+            panic!("the second block has an input once it is on screen");
+        };
+        assert!(
+            row.size.height > input.size.height,
+            "the row must have padding below the text for this probe: row {row:?}, input {input:?}"
+        );
+        let padding = point(
+            row.origin.x + px(20.),
+            input.origin.y + input.size.height + px(2.),
+        );
+        assert!(
+            padding.y < row.origin.y + row.size.height,
+            "the probe point has to be inside the row: {padding:?}"
+        );
+        window.simulate_click(padding, gpui::Modifiers::none());
+        window.run_until_parked();
+        window.simulate_keystrokes("x");
+        window.run_until_parked();
+        let texts = read_texts(&workspace, window, &[first, second]).1;
+        assert_eq!(
+            texts,
+            vec!["alpha".to_owned(), "bravox".to_owned()],
+            "clicking the padding below a paragraph has to put the caret in it"
+        );
+    }
+
+    #[gpui::test]
+    fn shift_clicking_the_row_padding_extends_the_selection(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-row-padding-shift-click");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo"]);
+        let (first, second) = (rows[0], rows[1]);
+        let first_row = row_bounds(window, first);
+        window.simulate_click(
+            point(
+                first_row.origin.x + px(14.),
+                first_row.origin.y + first_row.size.height / 2.,
+            ),
+            gpui::Modifiers::none(),
+        );
+        window.run_until_parked();
+        let second_row = row_bounds(window, second);
+        let input = window.read(|app| {
+            workspace
+                .read(app)
+                .inputs
+                .get(&second.0)
+                .and_then(|input| input.read(app).bounds())
+        });
+        let Some(input) = input else {
+            panic!("the second block has painted text bounds");
+        };
+        let padding = point(
+            second_row.origin.x + px(20.),
+            input.origin.y + input.size.height + px(2.),
+        );
+        window.simulate_mouse_down(
+            padding,
+            gpui::MouseButton::Left,
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        window.simulate_mouse_up(
+            padding,
+            gpui::MouseButton::Left,
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        window.run_until_parked();
+        let (cross, selected) = window.read(|app| {
+            let this = workspace.read(app);
+            (this.cross_selection, this.selected_document_text())
+        });
+        let Some((anchor, head)) = cross else {
+            panic!("Shift+click on the padding has to extend the selection");
+        };
+        assert_eq!(anchor.block, first);
+        assert_eq!(head.block, second);
+        let second_len = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .document
+                .block(second)
+                .map_or(0, |block| block.text.len())
+        });
+        assert_eq!(
+            head.byte, second_len,
+            "clicking below the text lands at the end of that block"
+        );
+        assert!(
+            selected
+                .as_deref()
+                .is_some_and(|text| text.contains("pha") && text.contains("bravo")),
+            "both blocks have to be inside the copied range: {selected:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn dragging_up_across_blocks_selects_the_earlier_block(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-cross-selection-drag-up");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo"]);
+        let (first, second) = (rows[0], rows[1]);
+        let first_row = row_bounds(window, first);
+        let second_row = row_bounds(window, second);
+        let from = point(
+            second_row.origin.x + px(40.),
+            second_row.origin.y + second_row.size.height / 2.,
+        );
+        let to = point(
+            first_row.origin.x + px(12.),
+            first_row.origin.y + first_row.size.height / 2.,
+        );
+        window.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+        window.simulate_mouse_move(to, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+        window.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+        window.run_until_parked();
+        let (cross, first_slice) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.cross_selection,
+                this.inputs
+                    .get(&first.0)
+                    .map(|input| input.read(app).buffer.selection.clone()),
+            )
+        });
+        let Some((anchor, head)) = cross else {
+            panic!(
+                "dragging upward across a block boundary has to select from the second block back"
+            );
+        };
+        assert_eq!(
+            (anchor.block, head.block),
+            (second, first),
+            "the anchor stays where the press was; the head follows the pointer upward"
+        );
+        let first_slice = first_slice.expect("the first block paints its selection slice");
+        assert!(
+            first_slice.end == "alpha".len() && first_slice.start < first_slice.end,
+            "the earlier block is selected from the pointer to its end: {first_slice:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn shift_click_across_blocks_extends_from_the_last_caret(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-shift-click-cross-block");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo"]);
+        let (first, second) = (rows[0], rows[1]);
+        let first_row = row_bounds(window, first);
+        let second_row = row_bounds(window, second);
+        let from = point(
+            first_row.origin.x + px(14.),
+            first_row.origin.y + first_row.size.height / 2.,
+        );
+        let to = point(
+            second_row.origin.x + px(30.),
+            second_row.origin.y + second_row.size.height / 2.,
+        );
+        window.simulate_click(from, gpui::Modifiers::none());
+        window.run_until_parked();
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        window.simulate_mouse_down(to, gpui::MouseButton::Left, shift);
+        window.simulate_mouse_up(to, gpui::MouseButton::Left, shift);
+        window.run_until_parked();
+        let cross = window.read(|app| workspace.read(app).cross_selection);
+        let Some((anchor, head)) = cross else {
+            panic!("Shift+click in another block has to extend the previous caret");
+        };
+        assert_eq!(anchor.block, first);
+        assert_eq!(head.block, second);
+        let second_slice = window.read(|app| {
+            workspace
+                .read(app)
+                .inputs
+                .get(&second.0)
+                .map(|input| input.read(app).buffer.selection.clone())
+        });
+        assert_eq!(
+            second_slice,
+            Some(0..head.byte),
+            "the second block's first character must be selected"
+        );
+    }
+
+    #[gpui::test]
+    fn shift_down_from_a_block_edge_extends_the_selection_into_the_next_block(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-shift-down-cross-block");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha", "bravo", "charlie"]);
+        let (first, second, third) = (rows[0], rows[1], rows[2]);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.focus(first, "alpha".len(), window, cx))
+        });
+        window.run_until_parked();
+        window.simulate_keystrokes("shift-down");
+        window.run_until_parked();
+        let cross = window.read(|app| workspace.read(app).cross_selection);
+        let Some((anchor, head)) = cross else {
+            panic!("Shift+Down at the end of a block has to cross into the next one");
+        };
+        assert_eq!(
+            anchor,
+            super::DocumentPoint {
+                block: first,
+                byte: 5
+            }
+        );
+        assert_eq!(
+            head,
+            super::DocumentPoint {
+                block: second,
+                byte: 0
+            }
+        );
+
+        // A second Shift+Down walks through the short middle block and lands
+        // in the third, instead of stopping after two rows.
+        window.simulate_keystrokes("shift-down");
+        window.run_until_parked();
+        let cross = window
+            .read(|app| workspace.read(app).cross_selection)
+            .expect("the cross-block selection must survive another Shift+Down");
+        assert_eq!(
+            cross.1,
+            super::DocumentPoint {
+                block: third,
+                byte: 0
+            },
+            "the head has to keep moving down the document"
+        );
+    }
+
+    #[gpui::test]
+    fn ctrl_z_undoes_typing_that_happened_in_a_document_block(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-ctrl-z-typing");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha"]);
+        let first = rows[0];
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.focus(first, 5, window, cx))
+        });
+        window.run_until_parked();
+
+        window.simulate_keystrokes("x");
+        let text = read_texts(&workspace, window, &[first]).1[0].clone();
+        assert_eq!(text, "alphax", "the keystroke has to reach the block first");
+
+        window.simulate_keystrokes("ctrl-z");
+        let text = read_texts(&workspace, window, &[first]).1[0].clone();
+        assert_eq!(
+            text, "alpha",
+            "Ctrl+Z with the caret in a block must undo the typing"
+        );
+    }
+
+    #[gpui::test]
+    fn the_topbar_undo_and_redo_buttons_work_the_document_history(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-topbar-undo-redo");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["alpha"]);
+        let first = rows[0];
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.focus(first, 5, window, cx))
+        });
+        window.run_until_parked();
+        window.simulate_keystrokes("x");
+        let text = read_texts(&workspace, window, &[first]).1[0].clone();
+        assert_eq!(text, "alphax");
+
+        click_selector(window, "topbar-undo");
+        let text = read_texts(&workspace, window, &[first]).1[0].clone();
+        assert_eq!(
+            text, "alpha",
+            "the visible undo button has to undo exactly like Ctrl+Z"
+        );
+        click_selector(window, "topbar-redo");
+        let text = read_texts(&workspace, window, &[first]).1[0].clone();
+        assert_eq!(
+            text, "alphax",
+            "and the redo button has to put the edit back"
         );
     }
 
@@ -5015,6 +6478,14 @@ fn system_palette_id_for_appearance(appearance: WindowAppearance) -> &'static st
     }
 }
 
+/// One end of a text selection: which block, and the byte in its text. Byte
+/// offsets are UTF-8 (the editor's own unit), never UTF-16.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DocumentPoint {
+    block: BlockId,
+    byte: usize,
+}
+
 pub struct Workspace {
     session: Session,
     navigation_history: NavigationHistory,
@@ -5134,6 +6605,11 @@ pub struct Workspace {
     /// hides. Keyed by block id, not list index: rows shift under a virtualized
     /// list when blocks come and go.
     document_hover: Option<u64>,
+    /// The row whose *rail* holds the pointer. The rail sits in the gutter
+    /// outside the row's own hitbox; without this second owner, moving from
+    /// the text into the `+` / `⋮⋮` buttons reports a row leave and removes
+    /// the chrome the pointer is trying to reach.
+    document_rail_hover: Option<u64>,
     /// The block that just lost the pointer. Its rail stays mounted while it
     /// fades out, inert so the gutter is never a click target on its own.
     document_rail_exit: Option<u64>,
@@ -5290,6 +6766,15 @@ pub struct Workspace {
     startup_notice: Option<String>,
     snapshot_notice: Option<String>,
     active: Option<BlockId>,
+    /// A selection that spans more than one document block. Each participating
+    /// block paints its own slice; copy/cut/delete run once over the whole range
+    /// instead of once per block.
+    cross_selection: Option<(DocumentPoint, DocumentPoint)>,
+    /// Where the current mouse/shift selection began. It keeps the anchor alive
+    /// while the head travels through other blocks.
+    selection_anchor: Option<DocumentPoint>,
+    /// The left button is down and the pointer is shaping a selection.
+    pointer_selecting: bool,
     save_task: Option<gpui::Task<()>>,
     flush_lock: Arc<Mutex<()>>,
     closing: bool,
@@ -5682,6 +7167,7 @@ impl Workspace {
             document_list_ids: Vec::new(),
             document_visible_range: 0..2,
             document_hover: None,
+            document_rail_hover: None,
             document_rail_exit: None,
             document_rail_exit_seq: 0,
             document_row_ids: HashSet::new(),
@@ -5830,6 +7316,9 @@ impl Workspace {
             startup_notice,
             snapshot_notice: None,
             active: None,
+            cross_selection: None,
+            selection_anchor: None,
+            pointer_selecting: false,
             save_task: None,
             flush_lock: Arc::new(Mutex::new(())),
             closing: false,
@@ -6181,6 +7670,9 @@ impl Workspace {
             window,
             |this, _, event, window, cx| match event {
                 InputEvent::Focused => {
+                    if this.cross_selection.is_some() {
+                        this.clear_cross_selection(cx);
+                    }
                     if this.title_edit_original.is_none() {
                         this.title_edit_original = Some(this.session.page.title.clone());
                     }
@@ -6226,6 +7718,11 @@ impl Workspace {
             &search_input,
             window,
             |this, _, event, window, cx| match event {
+                InputEvent::Focused => {
+                    if this.cross_selection.is_some() {
+                        this.clear_cross_selection(cx);
+                    }
+                }
                 InputEvent::Edited { text, .. } => {
                     if this.command_palette_open {
                         this.command_palette_query = text.clone();
@@ -6359,6 +7856,11 @@ impl Workspace {
             &find_input,
             window,
             |this, _, event, window, cx| match event {
+                InputEvent::Focused => {
+                    if this.cross_selection.is_some() {
+                        this.clear_cross_selection(cx);
+                    }
+                }
                 InputEvent::Edited { text, .. } => {
                     this.find_query = text.clone();
                     this.find_index = None;
@@ -8333,6 +9835,14 @@ impl Workspace {
         }
     }
     fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cross_selection.is_some_and(|(anchor, head)| {
+            self.session.document.block(anchor.block).is_none()
+                || self.session.document.block(head.block).is_none()
+        }) {
+            // Another path (block menu, page restore, sync) removed one of the
+            // ends. Drop the range before it can act on missing blocks.
+            self.clear_cross_selection(cx);
+        }
         let visible_blocks = self.visible_document_blocks();
         let ids = visible_blocks.iter().map(|(_, id)| *id).collect::<Vec<_>>();
         self.sync_document_list_ids(&ids);
@@ -8446,6 +9956,30 @@ impl Workspace {
         self.document_list.splice(prefix + 1..old_end, new_count);
         self.document_list_ids = ids.to_vec();
         self.document_row_ids = self.document_list_ids.iter().map(|id| id.0).collect();
+        // Page switches and row deletions leave hover ids pointing at blocks
+        // this list no longer draws. Do not let a stale gutter own the rail.
+        let still_listed = |id: &u64| ids.iter().any(|block| block.0 == *id);
+        if self
+            .document_hover
+            .as_ref()
+            .is_some_and(|id| !still_listed(id))
+        {
+            self.document_hover = None;
+        }
+        if self
+            .document_rail_hover
+            .as_ref()
+            .is_some_and(|id| !still_listed(id))
+        {
+            self.document_rail_hover = None;
+        }
+        if self
+            .document_rail_exit
+            .as_ref()
+            .is_some_and(|id| !still_listed(id))
+        {
+            self.document_rail_exit = None;
+        }
         self.inputs.retain(|id, _| {
             ids.iter().any(|block| block.0 == *id)
                 || self.active.is_some_and(|active| active.0 == *id)
@@ -8530,9 +10064,25 @@ impl Workspace {
             let input = cx.new(|cx| {
                 let mut input = TextInput::new(text, marks, font, window, cx);
                 input.font_weight = weight;
+                input.document_input =
+                    !matches!(block.kind, BlockKind::TableCell | BlockKind::Column);
                 input
             });
             self.inputs.insert(block.id.0, input.clone());
+            // A block scrolled into an existing cross-block selection has to
+            // arrive with its slice already painted, not as an unselected row.
+            if let Some(slice) = self
+                .ordered_document_selection()
+                .and_then(|(start, end)| self.selection_slice_in(block.id, start, end))
+            {
+                let reversed = self.cross_selection_reversed();
+                input.update(cx, |input, cx| {
+                    input.buffer.selection = slice;
+                    input.buffer.reversed = reversed;
+                    input.document_selection = true;
+                    cx.notify();
+                });
+            }
             input
         };
         let block_text_color = (block.color != ColorKind::Default)
@@ -8581,6 +10131,595 @@ impl Workspace {
             .position(|candidate| *candidate == id)
         {
             self.document_list.splice(index + 1..index + 2, 1);
+        }
+    }
+    fn document_block_index(&self, id: BlockId) -> Option<usize> {
+        self.document_list_ids
+            .iter()
+            .position(|candidate| *candidate == id)
+    }
+    /// The selection in display order: start before end, and on one block the
+    /// lower byte first.
+    fn ordered_document_selection(&self) -> Option<(DocumentPoint, DocumentPoint)> {
+        let (anchor, head) = self.cross_selection?;
+        let anchor_index = self.document_block_index(anchor.block)?;
+        let head_index = self.document_block_index(head.block)?;
+        if anchor_index < head_index || (anchor_index == head_index && anchor.byte <= head.byte) {
+            Some((anchor, head))
+        } else {
+            Some((head, anchor))
+        }
+    }
+    fn cross_selection_reversed(&self) -> bool {
+        let Some((anchor, head)) = self.cross_selection else {
+            return false;
+        };
+        match (
+            self.document_block_index(anchor.block),
+            self.document_block_index(head.block),
+        ) {
+            (Some(anchor_index), Some(head_index)) => {
+                head_index < anchor_index || (head_index == anchor_index && anchor.byte > head.byte)
+            }
+            _ => false,
+        }
+    }
+    fn selection_slice_in(
+        &self,
+        block: BlockId,
+        start: DocumentPoint,
+        end: DocumentPoint,
+    ) -> Option<Range<usize>> {
+        let text_len = self.session.document.block(block)?.text.len();
+        let index = self.document_block_index(block)?;
+        let start_index = self.document_block_index(start.block)?;
+        let end_index = self.document_block_index(end.block)?;
+        if index < start_index || index > end_index {
+            return None;
+        }
+        let from = if block == start.block {
+            start.byte.min(text_len)
+        } else {
+            0
+        };
+        let to = if block == end.block {
+            end.byte.min(text_len)
+        } else {
+            text_len
+        };
+        Some(from..to.max(from))
+    }
+    fn clear_cross_selection_inputs_except(
+        &mut self,
+        except: Option<BlockId>,
+        cx: &mut Context<Self>,
+    ) {
+        for (id, input) in &self.inputs {
+            if Some(BlockId(*id)) == except {
+                input.update(cx, |input, cx| {
+                    input.document_selection = false;
+                    cx.notify();
+                });
+                continue;
+            }
+            input.update(cx, |input, cx| {
+                if input.document_selection {
+                    input.document_selection = false;
+                    let caret = input.buffer.caret();
+                    input.buffer.selection = caret..caret;
+                    cx.notify();
+                }
+            });
+        }
+    }
+    fn clear_cross_selection_inputs(&mut self, cx: &mut Context<Self>) {
+        self.clear_cross_selection_inputs_except(None, cx);
+    }
+    fn clear_cross_selection(&mut self, cx: &mut Context<Self>) {
+        self.cross_selection = None;
+        self.selection_anchor = None;
+        self.pointer_selecting = false;
+        self.clear_cross_selection_inputs(cx);
+    }
+    /// Put one selection across the document: every participating block paints
+    /// its own slice and stops treating local copy/cut/typing as its own.
+    fn apply_document_selection(
+        &mut self,
+        anchor: DocumentPoint,
+        head: DocumentPoint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_cross_selection_inputs(cx);
+        self.selection_anchor = Some(anchor);
+        if anchor.block == head.block {
+            self.cross_selection = None;
+            let from = anchor.byte.min(head.byte);
+            let to = anchor.byte.max(head.byte);
+            if let Some(input) = self.inputs.get(&anchor.block.0).cloned() {
+                input.update(cx, |input, cx| {
+                    input.buffer.selection = from..to;
+                    input.buffer.reversed = head.byte < anchor.byte;
+                    input.document_selection = false;
+                    cx.notify();
+                });
+                window.focus(&input.read(cx).focus);
+                self.active = Some(anchor.block);
+            }
+            cx.notify();
+            return;
+        }
+        let selection = (anchor, head);
+        self.cross_selection = Some(selection);
+        let Some((start, end)) = self.ordered_document_selection() else {
+            return;
+        };
+        let (Some(first), Some(last)) = (
+            self.document_block_index(start.block),
+            self.document_block_index(end.block),
+        ) else {
+            return;
+        };
+        let reversed = self.cross_selection_reversed();
+        for index in first..=last {
+            let block = self.document_list_ids[index];
+            let Some(slice) = self.selection_slice_in(block, start, end) else {
+                continue;
+            };
+            if let Some(input) = self.inputs.get(&block.0).cloned() {
+                input.update(cx, |input, cx| {
+                    input.buffer.selection = slice;
+                    input.buffer.reversed = reversed;
+                    input.document_selection = true;
+                    cx.notify();
+                });
+            }
+        }
+        if let Some(input) = self.inputs.get(&head.block.0).cloned() {
+            window.focus(&input.read(cx).focus);
+        }
+        self.active = Some(head.block);
+        cx.notify();
+    }
+    fn selected_document_text(&self) -> Option<String> {
+        let (start, end) = self.ordered_document_selection()?;
+        let first = self.document_block_index(start.block)?;
+        let last = self.document_block_index(end.block)?;
+        let mut text = String::new();
+        for index in first..=last {
+            if index > first {
+                text.push('\n');
+            }
+            let block = self.document_list_ids[index];
+            let Some(content) = self
+                .session
+                .document
+                .block(block)
+                .map(|block| block.text.as_str())
+            else {
+                continue;
+            };
+            let from = if block == start.block {
+                start.byte.min(content.len())
+            } else {
+                0
+            };
+            let to = if block == end.block {
+                end.byte.min(content.len())
+            } else {
+                content.len()
+            };
+            text.push_str(&content[from..to.max(from)]);
+        }
+        Some(text)
+    }
+    fn copy_document_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.selected_document_text() else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.status = "已复制所选内容".into();
+        self.error = false;
+        cx.notify();
+        true
+    }
+    /// Replace the cross-block range with `insert` as one undo step. With an
+    /// empty insert this is deletion; with a character it is "type over the
+    /// selection"; with pasted text it is paste.
+    fn replace_document_selection_returns(
+        &mut self,
+        insert: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(BlockId, usize)> {
+        // This is the commit of text over the selection: a marked composition
+        // preview may still sit in the focused input's buffer, but the
+        // document itself has not been written yet, so applying the range is
+        // safe (refusing here would drop the committed Chinese text).
+        if self.closing || self.session.page.locked {
+            return None;
+        }
+        let (start, end) = self.ordered_document_selection()?;
+        let (block, caret) = self.session.replace_document_range(
+            start.block,
+            start.byte,
+            end.block,
+            end.byte,
+            insert,
+        )?;
+        let was_delete = insert.is_empty();
+        self.clear_cross_selection(cx);
+        self.sync_inputs(window, cx);
+        self.focus(block, caret, window, cx);
+        self.status = if was_delete {
+            "已删除所选内容".into()
+        } else {
+            "未保存".into()
+        };
+        self.error = false;
+        self.schedule_save(false, window, cx);
+        Some((block, caret))
+    }
+    fn replace_document_selection(
+        &mut self,
+        insert: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.replace_document_selection_returns(insert, window, cx)
+            .is_some()
+    }
+    fn extend_document_selection(
+        &mut self,
+        direction: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (anchor, head) = if let Some(selection) = self.cross_selection {
+            selection
+        } else {
+            let Some(id) = self.active else {
+                return;
+            };
+            let Some(input) = self.inputs.get(&id.0).cloned() else {
+                return;
+            };
+            let input = input.read(cx);
+            let anchor_byte = if input.buffer.reversed {
+                input.buffer.selection.end
+            } else {
+                input.buffer.selection.start
+            };
+            (
+                DocumentPoint {
+                    block: id,
+                    byte: anchor_byte,
+                },
+                DocumentPoint {
+                    block: id,
+                    byte: input.buffer.caret(),
+                },
+            )
+        };
+        self.selection_anchor = Some(anchor);
+        let Some(head_input) = self.inputs.get(&head.block.0).cloned() else {
+            return;
+        };
+        let inside = head_input.update(cx, |input, _| input.vertical_target(direction));
+        let new_head = if let Some(byte) = inside {
+            DocumentPoint {
+                block: head.block,
+                byte,
+            }
+        } else {
+            let Some(index) = self.document_block_index(head.block) else {
+                return;
+            };
+            let mut target = index as i64 + direction as i64;
+            let mut found = None;
+            while target >= 0 && (target as usize) < self.document_list_ids.len() {
+                let block = self.document_list_ids[target as usize];
+                if let Some(block_data) = self.session.document.block(block)
+                    && self.session.editable(block)
+                {
+                    let byte = if direction < 0 {
+                        block_data.text.len()
+                    } else {
+                        0
+                    };
+                    found = Some(DocumentPoint { block, byte });
+                    break;
+                }
+                target += direction as i64;
+            }
+            let Some(found) = found else {
+                return;
+            };
+            self.ensure_input_subscribed(found.block, window, cx);
+            found
+        };
+        self.apply_document_selection(anchor, new_head, window, cx);
+    }
+    fn extend_document_selection_horizontal(
+        &mut self,
+        direction: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (anchor, head) = if let Some(selection) = self.cross_selection {
+            selection
+        } else {
+            let Some(id) = self.active else {
+                return;
+            };
+            let Some(input) = self.inputs.get(&id.0).cloned() else {
+                return;
+            };
+            let input = input.read(cx);
+            let anchor_byte = if input.buffer.reversed {
+                input.buffer.selection.end
+            } else {
+                input.buffer.selection.start
+            };
+            (
+                DocumentPoint {
+                    block: id,
+                    byte: anchor_byte,
+                },
+                DocumentPoint {
+                    block: id,
+                    byte: input.buffer.caret(),
+                },
+            )
+        };
+        self.selection_anchor = Some(anchor);
+        let Some(text) = self
+            .session
+            .document
+            .block(head.block)
+            .map(|block| block.text.clone())
+        else {
+            return;
+        };
+        let mut buffer = Buffer::new(text);
+        buffer.move_to(head.byte);
+        let inside = if direction < 0 {
+            buffer.previous()
+        } else {
+            buffer.next()
+        };
+        let at_edge = if direction < 0 {
+            buffer.caret() == 0 && inside == 0
+        } else {
+            buffer.caret() == buffer.text.len() && inside == buffer.text.len()
+        };
+        let new_head = if !at_edge {
+            DocumentPoint {
+                block: head.block,
+                byte: inside,
+            }
+        } else {
+            let Some(index) = self.document_block_index(head.block) else {
+                return;
+            };
+            let mut target = index as i64 + direction as i64;
+            let mut found = None;
+            while target >= 0 && (target as usize) < self.document_list_ids.len() {
+                let block = self.document_list_ids[target as usize];
+                if let Some(block_data) = self.session.document.block(block)
+                    && self.session.editable(block)
+                {
+                    let byte = if direction < 0 {
+                        block_data.text.len()
+                    } else {
+                        0
+                    };
+                    found = Some(DocumentPoint { block, byte });
+                    break;
+                }
+                target += direction as i64;
+            }
+            let Some(found) = found else {
+                return;
+            };
+            self.ensure_input_subscribed(found.block, window, cx);
+            found
+        };
+        self.apply_document_selection(anchor, new_head, window, cx);
+    }
+    fn extend_document_selection_line(
+        &mut self,
+        to_end: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((anchor, head)) = self.cross_selection else {
+            return;
+        };
+        let Some(text_len) = self
+            .session
+            .document
+            .block(head.block)
+            .map(|block| block.text.len())
+        else {
+            return;
+        };
+        self.selection_anchor = Some(anchor);
+        self.apply_document_selection(
+            anchor,
+            DocumentPoint {
+                block: head.block,
+                byte: if to_end { text_len } else { 0 },
+            },
+            window,
+            cx,
+        );
+    }
+    fn collapse_document_selection(
+        &mut self,
+        direction: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((start, end)) = self.ordered_document_selection() else {
+            return;
+        };
+        let point = if direction < 0 { start } else { end };
+        self.clear_cross_selection(cx);
+        self.focus(point.block, point.byte, window, cx);
+        cx.notify();
+    }
+    fn select_whole_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self
+            .document_list_ids
+            .iter()
+            .copied()
+            .find(|id| self.session.editable(*id));
+        let last = self
+            .document_list_ids
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| self.session.editable(*id));
+        let (Some(first), Some(last)) = (first, last) else {
+            return;
+        };
+        self.clear_cross_selection(cx);
+        self.ensure_input_subscribed(last, window, cx);
+        let end = self
+            .session
+            .document
+            .block(last)
+            .map_or(0, |block| block.text.len());
+        self.apply_document_selection(
+            DocumentPoint {
+                block: first,
+                byte: 0,
+            },
+            DocumentPoint {
+                block: last,
+                byte: end,
+            },
+            window,
+            cx,
+        );
+    }
+    fn pointer_selection(
+        &mut self,
+        id: BlockId,
+        anchor: usize,
+        focus: usize,
+        dragging: bool,
+        start: bool,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.closing || self.session.page.locked {
+            return;
+        }
+        if start {
+            let existing = self
+                .selection_anchor
+                .or_else(|| self.cross_selection.map(|(anchor, _)| anchor))
+                .filter(|point| {
+                    self.session.document.block(point.block).is_some()
+                        && self.document_block_index(point.block).is_some()
+                });
+            self.cross_selection = None;
+            self.selection_anchor = None;
+            self.pointer_selecting = true;
+            // The clicked input has just placed its own caret/word/block
+            // selection; only the *other* blocks' cross-selection slices are
+            // stale and have to go.
+            self.clear_cross_selection_inputs_except(Some(id), cx);
+            let anchor_point = if shift {
+                existing.unwrap_or(DocumentPoint {
+                    block: id,
+                    byte: anchor,
+                })
+            } else {
+                DocumentPoint {
+                    block: id,
+                    byte: anchor,
+                }
+            };
+            self.selection_anchor = Some(anchor_point);
+            if shift {
+                self.apply_document_selection(
+                    anchor_point,
+                    DocumentPoint {
+                        block: id,
+                        byte: focus,
+                    },
+                    window,
+                    cx,
+                );
+            }
+            return;
+        }
+        if !dragging {
+            // Keep the anchor: a later Shift+click extends from this caret
+            // even after a plain click or a finished single-block selection.
+            self.pointer_selecting = false;
+            return;
+        }
+        if !self.pointer_selecting {
+            return;
+        }
+        let Some(anchor_point) = self.selection_anchor else {
+            return;
+        };
+        self.apply_document_selection(
+            anchor_point,
+            DocumentPoint {
+                block: id,
+                byte: focus,
+            },
+            window,
+            cx,
+        );
+    }
+    /// Root-level mouse move: while the button is down, the hovered block tells
+    /// us where the pointer went even after it left the input that started the
+    /// drag. This is what makes a drag cross a block boundary.
+    fn document_selection_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pointer_selecting || self.closing || !event.dragging() {
+            return;
+        }
+        let Some(anchor) = self.selection_anchor else {
+            return;
+        };
+        let Some(hovered) = self.document_hover.map(BlockId) else {
+            return;
+        };
+        if !self.document_list_ids.contains(&hovered) {
+            return;
+        }
+        let Some(input) = self.inputs.get(&hovered.0).cloned() else {
+            return;
+        };
+        let Some(byte) = input.read(cx).index_at(event.position) else {
+            return;
+        };
+        let head = DocumentPoint {
+            block: hovered,
+            byte,
+        };
+        if anchor == head && self.cross_selection.is_none() {
+            return;
+        }
+        self.apply_document_selection(anchor, head, window, cx);
+    }
+    fn document_selection_mouse_up(&mut self, cx: &mut Context<Self>) {
+        if self.pointer_selecting {
+            self.pointer_selecting = false;
+            cx.notify();
         }
     }
     fn input_event(
@@ -8992,6 +11131,23 @@ impl Workspace {
                 self.restore_focus(window, cx);
                 self.schedule_save(false, window, cx);
             }
+            InputEvent::ToggleDocumentMark(kind) => {
+                let Some((start, end)) = self.ordered_document_selection() else {
+                    return;
+                };
+                if self.session.toggle_marks_range(
+                    *kind,
+                    start.block,
+                    start.byte,
+                    end.block,
+                    end.byte,
+                ) {
+                    // Keep the range: a second Ctrl+B should toggle it back.
+                    self.sync_inputs(window, cx);
+                    self.schedule_save(false, window, cx);
+                    cx.notify();
+                }
+            }
             InputEvent::OpenLink => self.toggle_link_editor(window, cx),
             InputEvent::RemoveBlock => self.delete_block(id, window, cx),
             InputEvent::DuplicateBlock => self.duplicate_block(id, window, cx),
@@ -9036,6 +11192,66 @@ impl Workspace {
                 {
                     cx.open_url(url);
                 }
+            }
+            InputEvent::PointerSelection {
+                anchor,
+                focus,
+                dragging,
+                start,
+                shift,
+            } => {
+                self.pointer_selection(id, *anchor, *focus, *dragging, *start, *shift, window, cx);
+            }
+            InputEvent::SelectNavigate(direction) => {
+                self.extend_document_selection(*direction, window, cx);
+            }
+            InputEvent::ExtendSelection(direction) => {
+                self.extend_document_selection(*direction, window, cx);
+            }
+            InputEvent::SelectNavigateHorizontal(direction)
+            | InputEvent::ExtendSelectionHorizontal(direction) => {
+                self.extend_document_selection_horizontal(*direction, window, cx);
+            }
+            InputEvent::ExtendSelectionLine(to_end) => {
+                self.extend_document_selection_line(*to_end, window, cx);
+            }
+            InputEvent::CollapseSelection(direction) => {
+                self.collapse_document_selection(*direction, window, cx);
+            }
+            InputEvent::ReplaceDocumentSelection(text) => {
+                self.replace_document_selection(text, window, cx);
+            }
+            InputEvent::PasteDocument(text) => {
+                self.paste_document_structure(id, text, window, cx);
+            }
+            InputEvent::PasteImage => {
+                self.paste_clipboard_image(id, window, cx);
+            }
+            InputEvent::DeleteDocumentSelection => {
+                self.replace_document_selection("", window, cx);
+            }
+            InputEvent::CopyDocumentSelection => {
+                self.copy_document_selection(cx);
+            }
+            InputEvent::CutDocumentSelection => {
+                if self.copy_document_selection(cx) {
+                    self.replace_document_selection("", window, cx);
+                }
+            }
+            InputEvent::ClearDocumentSelection => {
+                self.clear_cross_selection(cx);
+            }
+            InputEvent::SplitDocumentSelection => {
+                if let Some((block, caret)) =
+                    self.replace_document_selection_returns("", window, cx)
+                {
+                    // Run the ordinary Enter path so the split target is the
+                    // new tail block (and heading-at-end rules still apply).
+                    self.input_event(block, &InputEvent::Split(caret), window, cx);
+                }
+            }
+            InputEvent::SelectDocumentAll => {
+                self.select_whole_document(window, cx);
             }
         }
     }
@@ -13036,30 +15252,12 @@ impl Workspace {
         visible: &[quire_core::core::organizer::NoteId],
         cx: &mut Context<Self>,
     ) {
-        let copied_count = visible
+        let notes = visible
             .iter()
             .filter(|id| self.selected_note_ids.contains(*id))
-            .count();
-        let text = visible
-            .iter()
-            .filter(|id| self.selected_note_ids.contains(id))
-            .filter_map(|id| self.session.organizer.note(*id))
-            .map(|note| {
-                let body = if note.body.trim().is_empty() {
-                    note.title.clone()
-                } else {
-                    note.body.clone()
-                };
-                let uid = if note.uuid.trim().is_empty() {
-                    format!("local:{}", note.id.0)
-                } else {
-                    note.uuid.clone()
-                };
-                format!("{body}\nID: {uid}")
-            })
-            .filter(|text| !text.trim().is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
+            .filter_map(|id| self.session.organizer.note(*id).cloned())
+            .collect::<Vec<_>>();
+        let (text, copied_count) = organizer_notes_copy_payload(&notes);
         if text.is_empty() {
             self.status = "所选笔记没有可复制的内容".into();
             self.error = false;
@@ -13070,29 +15268,6 @@ impl Workspace {
         }
         self.selected_note_ids.clear();
         self.note_multi_select = false;
-        cx.notify();
-    }
-    fn copy_all_visible_notes(
-        &mut self,
-        visible: &[quire_core::core::organizer::NoteId],
-        cx: &mut Context<Self>,
-    ) {
-        if self.organizer_trash {
-            return;
-        }
-        let notes = visible
-            .iter()
-            .filter_map(|id| self.session.organizer.note(*id).cloned())
-            .collect::<Vec<_>>();
-        let (text, count) = organizer_notes_copy_payload(&notes);
-        if text.is_empty() {
-            self.status = "没有可复制的笔记".into();
-            self.error = false;
-        } else {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-            self.status = format!("已复制 {count} 条笔记（含唯一 ID）");
-            self.error = false;
-        }
         cx.notify();
     }
     fn bulk_trash_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -14007,61 +16182,24 @@ impl Workspace {
             self.restore_task_list_menu_focus(window);
         }
     }
-    fn editor_rich_paste_key_down(
+    /// A Markdown clipboard structure is a block forest, not text for one
+    /// field. The `TextInput`'s paste action hands it up here because GPUI's
+    /// action dispatch stops propagation before root key-down listeners.
+    fn paste_document_structure(
         &mut self,
-        event: &KeyDownEvent,
+        id: BlockId,
+        text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = event.keystroke.key.as_str();
-        let modifiers = event.keystroke.modifiers;
-        if !matches!(key, "v" | "V") || !modifiers.control || modifiers.alt || modifiers.platform {
+        if self.closing || self.session.page.locked {
             return;
         }
-        let Some((id, input)) = self
-            .inputs
-            .iter()
-            .find(|(_, input)| input.read(cx).focus.is_focused(window))
-            .map(|(id, input)| (*id, input.clone()))
+        let Some(parsed) = quire_core::services::import_service::parse_if_block_structure(text)
         else {
             return;
         };
-        if self.closing || self.session.page.locked || input.read(cx).buffer.composing() {
-            return;
-        }
-        let Some(clipboard) = cx.read_from_clipboard() else {
-            return;
-        };
-        let Some(text) = clipboard.text() else {
-            let Some(image) = clipboard.entries().iter().find_map(|entry| match entry {
-                gpui::ClipboardEntry::Image(image) => Some(image.bytes.as_slice()),
-                gpui::ClipboardEntry::String(_) => None,
-            }) else {
-                return;
-            };
-            match self.session.import_clipboard_image(BlockId(id), image) {
-                Ok(inserted) => {
-                    self.sync_inputs(window, cx);
-                    self.active = Some(inserted);
-                    self.status = "剪贴板图片已添加，正在保存…".into();
-                    self.schedule_save(false, window, cx);
-                }
-                Err(error) => {
-                    self.status = format!("粘贴图片失败：{error}");
-                    self.error = true;
-                    cx.notify();
-                }
-            }
-            cx.stop_propagation();
-            return;
-        };
-        let Some(parsed) = quire_core::services::import_service::parse_if_block_structure(&text)
-        else {
-            // Plain text and inline-only Markdown remain the TextInput's native
-            // paste, preserving its caret and selection semantics.
-            return;
-        };
-        let anchor = BlockId(id);
+        let anchor = id;
         let Some(inserted) = self.session.paste_block_structure(anchor, &parsed) else {
             return;
         };
@@ -14077,7 +16215,33 @@ impl Workspace {
         self.focus(focus_id, caret, window, cx);
         self.status = format!("已粘贴 {} 个结构块（Ctrl+Z 可撤销）", inserted.len());
         self.schedule_save(false, window, cx);
-        cx.stop_propagation();
+    }
+    fn paste_clipboard_image(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing || self.session.page.locked {
+            return;
+        }
+        let Some(clipboard) = cx.read_from_clipboard() else {
+            return;
+        };
+        let Some(image) = clipboard.entries().iter().find_map(|entry| match entry {
+            gpui::ClipboardEntry::Image(image) => Some(image.bytes.as_slice()),
+            gpui::ClipboardEntry::String(_) => None,
+        }) else {
+            return;
+        };
+        match self.session.import_clipboard_image(id, image) {
+            Ok(inserted) => {
+                self.sync_inputs(window, cx);
+                self.active = Some(inserted);
+                self.status = "剪贴板图片已添加，正在保存…".into();
+                self.schedule_save(false, window, cx);
+            }
+            Err(error) => {
+                self.status = format!("粘贴图片失败：{error}");
+                self.error = true;
+                cx.notify();
+            }
+        }
     }
     fn commit_task_list_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.task_list_editing.take() else {
@@ -15041,6 +17205,20 @@ impl Workspace {
     fn palette_items(&self) -> Vec<PaletteItem> {
         let mut items = vec![
             PaletteItem {
+                name: "撤销".into(),
+                hint: "Ctrl+Z",
+                section: "编辑",
+                icon: "↶",
+                action: PaletteCommand::Undo,
+            },
+            PaletteItem {
+                name: "重做".into(),
+                hint: "Ctrl+Shift+Z",
+                section: "编辑",
+                icon: "↷",
+                action: PaletteCommand::Redo,
+            },
+            PaletteItem {
                 name: "新建页面".into(),
                 hint: "Ctrl+N",
                 section: "编辑",
@@ -15268,6 +17446,8 @@ impl Workspace {
         };
         self.close_command_palette(window, cx);
         match action {
+            PaletteCommand::Undo => self.undo(&Undo, window, cx),
+            PaletteCommand::Redo => self.redo(&Redo, window, cx),
             PaletteCommand::NewPage => self.add_page(window, cx),
             PaletteCommand::SearchPages => self.open_search(&SearchPages, window, cx),
             PaletteCommand::ToggleSidebar => self.toggle_sidebar(window, cx),
@@ -16309,6 +18489,9 @@ impl Workspace {
         self.schedule_save(false, window, cx);
     }
     fn focus(&mut self, id: BlockId, caret: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cross_selection.is_some() || self.pointer_selecting {
+            self.clear_cross_selection(cx);
+        }
         // With the input map bounded to the viewport, the block about to be
         // focused may have been scrolled out and dropped. Recreate its entity
         // and attach its subscription here — an event turn, where a new
@@ -17472,6 +19655,9 @@ impl Workspace {
         if self.undo_pending_page_delete(window, cx) {
             return;
         }
+        if self.cross_selection.is_some() {
+            self.clear_cross_selection(cx);
+        }
         self.session.undo();
         self.sync_inputs(window, cx);
         self.restore_focus(window, cx);
@@ -17488,6 +19674,9 @@ impl Workspace {
             }
             self.schedule_save(false, window, cx);
             return;
+        }
+        if self.cross_selection.is_some() {
+            self.clear_cross_selection(cx);
         }
         self.session.redo();
         self.sync_inputs(window, cx);
@@ -18003,18 +20192,30 @@ impl Workspace {
             return None;
         }
         let id = block.id;
-        let hovered = self.document_hover == Some(id.0);
+        // The row's own hover hitbox ends at its left edge; the rail lives
+        // 42px further left. Hold the chrome for whichever of the two owns
+        // the pointer so crossing that gap does not remove the buttons.
+        let hovered = self.document_hover == Some(id.0) || self.document_rail_hover == Some(id.0);
         let fading = !hovered && self.document_rail_exit == Some(id.0);
         if !hovered && !fading {
             return None;
         }
         let gutter = div()
+            .id(SharedString::from(format!("block-rail-{id:?}")))
             .absolute()
             .left(px(-42.))
-            .top(px(2.))
+            // The hover strip runs the full row height, not just the 16px the
+            // two buttons occupy: on a wrapped paragraph the pointer may leave
+            // the text on row two and travel to buttons that sit beside row one.
+            .top_0()
+            .bottom_0()
+            .pt(px(2.))
             .flex()
-            .items_center()
-            .gap(px(1.));
+            .items_start()
+            .gap(px(1.))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                this.track_document_rail_hover(*hovered, id.0, cx)
+            }));
         if fading {
             return Some(
                 gutter
@@ -18114,7 +20315,11 @@ impl Workspace {
             }
             let previous = self.document_hover;
             self.document_hover = Some(block);
-            if let Some(previous) = previous {
+            // A rail holding the pointer keeps its row alive even when the
+            // pointer left the row's own hitbox to reach it.
+            if let Some(previous) = previous
+                && self.document_rail_hover != Some(previous)
+            {
                 self.begin_document_rail_exit(previous, cx);
             }
             cx.notify();
@@ -18124,6 +20329,48 @@ impl Workspace {
             return;
         }
         self.document_hover = None;
+        if self.document_rail_hover == Some(block) {
+            // The pointer is still in this row's gutter.
+            cx.notify();
+            return;
+        }
+        self.begin_document_rail_exit(block, cx);
+        cx.notify();
+    }
+
+    /// The gutter half of the rail's hover state. The row and the rail are two
+    /// hitboxes with a gap between them; either one holding the pointer keeps
+    /// the buttons mounted, and only leaving both starts the fade.
+    fn track_document_rail_hover(&mut self, hovered: bool, block: u64, cx: &mut Context<Self>) {
+        if hovered {
+            let was_held = self.document_rail_hover == Some(block);
+            let previous = self.document_rail_hover.replace(block);
+            // Coming back during the fade revives the same rail instead of
+            // letting an older timer remove it under the pointer.
+            if self.document_rail_exit == Some(block) {
+                self.document_rail_exit = None;
+                self.document_rail_exit_seq = self.document_rail_exit_seq.wrapping_add(1);
+            }
+            if let Some(previous) = previous
+                && previous != block
+                && self.document_hover != Some(previous)
+            {
+                self.begin_document_rail_exit(previous, cx);
+            }
+            if !was_held {
+                cx.notify();
+            }
+            return;
+        }
+        if self.document_rail_hover != Some(block) {
+            return;
+        }
+        self.document_rail_hover = None;
+        if self.document_hover == Some(block) {
+            // Moving back onto the text: the row's own hover owns it now.
+            cx.notify();
+            return;
+        }
         self.begin_document_rail_exit(block, cx);
         cx.notify();
     }
@@ -18858,6 +21105,46 @@ impl Workspace {
                     .w_full()
                     .relative()
                     .flex()
+                    // The text input only covers the shaped text; the row's
+                    // 4px top/bottom padding and the prefix gutter around it
+                    // are still part of the block. A click there has to put
+                    // the caret in the block instead of leaving focus behind.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            let Some(input) = this.inputs.get(&block_id.0).cloned() else {
+                                return;
+                            };
+                            if input
+                                .read(cx)
+                                .bounds()
+                                .is_some_and(|bounds| bounds.contains(&event.position))
+                            {
+                                // The input's own mouse handler already owns
+                                // caret placement and word/block clicks.
+                                return;
+                            }
+                            if let Some(caret) = input.read(cx).index_at(event.position) {
+                                if event.modifiers.shift {
+                                    // Shift+clicking the padding extends the
+                                    // selection exactly like Shift+clicking
+                                    // the text would.
+                                    this.pointer_selection(
+                                        block_id,
+                                        caret,
+                                        caret,
+                                        true,
+                                        true,
+                                        true,
+                                        window,
+                                        cx,
+                                    );
+                                } else {
+                                    this.focus(block_id, caret, window, cx);
+                                }
+                            }
+                        }),
+                    )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -26847,38 +29134,96 @@ impl Render for Workspace {
                                 .whitespace_nowrap()
                                 .items_center()
                                 .gap(px(8.))
-                                .when(!self.organizer_trash, |toolbar| {
-                                    let ids = visible_note_ids.clone();
-                                    toolbar.child(
-                                        toolbar_chip("复制全部".into(), muted, false, &p)
-                                            .id("organizer-note-copy-all")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.copy_all_visible_notes(&ids, cx)
+                                .when(!self.note_multi_select, |toolbar| {
+                                    toolbar
+                                        .when(!self.organizer_trash, |toolbar| {
+                                            toolbar.child(
+                                                toolbar_chip("指令…".into(), accent, false, &p)
+                                                    .id("organizer-note-command-open")
+                                                    .on_click(cx.listener(|this, _, window, cx| this.open_organizer_commands(false, window, cx))),
+                                            )
+                                        })
+                                        .child(
+                                            toolbar_chip(
+                                                match self.note_sort_mode {
+                                                    0 => "最新创建  ⌄".into(),
+                                                    1 => "最新更新  ⌄".into(),
+                                                    2 => "按内容  ⌄".into(),
+                                                    _ => "手动排序  ⌄".into(),
+                                                },
+                                                muted,
+                                                false,
+                                                &p,
+                                            )
+                                            .id("organizer-note-sort-toggle")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.note_sort_mode = (this.note_sort_mode + 1) % 4;
+                                                cx.notify();
                                             })),
-                                    ).child(
-                                        toolbar_chip("指令…".into(), accent, false, &p)
-                                            .id("organizer-note-command-open")
-                                            .on_click(cx.listener(|this, _, window, cx| this.open_organizer_commands(false, window, cx))),
-                                    )
+                                        )
                                 })
-                                .child(
-                                    toolbar_chip(
-                                        match self.note_sort_mode {
-                                            0 => "最新创建  ⌄".into(),
-                                            1 => "最新更新  ⌄".into(),
-                                            2 => "按内容  ⌄".into(),
-                                            _ => "手动排序  ⌄".into(),
-                                        },
-                                        muted,
-                                        false,
-                                        &p,
-                                    )
-                                    .id("organizer-note-sort-toggle")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.note_sort_mode = (this.note_sort_mode + 1) % 4;
-                                        cx.notify();
-                                    })),
-                                )
+                                .when(self.note_multi_select, |toolbar| {
+                                    let all_ids = visible_note_ids.clone();
+                                    let selected_count = self.selected_note_ids.len();
+                                    let all_selected = !all_ids.is_empty()
+                                        && all_ids.iter().all(|id| self.selected_note_ids.contains(id));
+                                    let copy_ids = visible_note_ids.clone();
+                                    let toolbar = toolbar
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(muted)
+                                                .child(format!("已选 {selected_count} 项")),
+                                        )
+                                        .child(
+                                            toolbar_chip(
+                                                if all_selected { "取消全选".into() } else { "全选".into() },
+                                                muted,
+                                                false,
+                                                &p,
+                                            )
+                                            .id("organizer-note-select-all")
+                                            .debug_selector(|| "organizer-note-select-all".to_owned())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_all_visible_notes(&all_ids, cx)
+                                            })),
+                                        );
+                                    if selected_count > 0 {
+                                        let toolbar = toolbar.child(
+                                            toolbar_chip("复制".into(), accent, false, &p)
+                                                .id("organizer-note-bulk-copy")
+                                                .debug_selector(|| "organizer-note-bulk-copy".to_owned())
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.bulk_copy_notes(&copy_ids, cx)
+                                                })),
+                                        );
+                                        if self.organizer_trash {
+                                            let restore_ids = visible_note_ids.clone();
+                                            toolbar.child(
+                                                toolbar_chip("恢复所选".into(), accent, false, &p)
+                                                    .id("organizer-note-bulk-restore")
+                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                        this.bulk_restore_notes(&restore_ids, window, cx)
+                                                    })),
+                                            )
+                                        } else {
+                                            toolbar.child(
+                                                toolbar_chip(
+                                                    "删除".into(),
+                                                    Hsla::from(rgb(0xe5534b)),
+                                                    false,
+                                                    &p,
+                                                )
+                                                .id("organizer-note-bulk-trash")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.bulk_trash_notes(window, cx)
+                                                })),
+                                            )
+                                        }
+                                    } else {
+                                        toolbar
+                                    }
+                                })
                                 .child(
                                     toolbar_chip(
                                         if self.note_multi_select { "取消多选".into() } else { "多选".into() },
@@ -26887,59 +29232,11 @@ impl Render for Workspace {
                                         &p,
                                     )
                                     .id("organizer-note-multiselect-toggle")
+                                    .debug_selector(|| "organizer-note-multiselect-toggle".to_owned())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_note_multi_select(window, cx)
                                     })),
                                 ),
-                        )
-                    })
-                    .when(!self.organizer_tasks && self.note_multi_select, |list| {
-                        let all_ids = visible_note_ids.clone();
-                        let selected_count = self.selected_note_ids.len();
-                        let all_selected = !all_ids.is_empty()
-                            && all_ids.iter().all(|id| self.selected_note_ids.contains(id));
-                        list.child(
-                            div()
-                                .id("organizer-note-bulk-actions")
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(div().flex_1().text_size(px(11.)).text_color(muted)
-                                    .child(format!("已选 {selected_count} 项")))
-                                .child(div().id("organizer-note-select-all").px(px(7.)).py(px(4.))
-                                    .rounded(px(4.)).cursor_pointer().text_size(px(10.))
-                                    .text_color(muted)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.toggle_all_visible_notes(&all_ids, cx)
-                                    }))
-                                    .child(if all_selected { "取消全选" } else { "全选" }))
-                                .when(selected_count > 0, |bar| {
-                                    let copy_ids = visible_note_ids.clone();
-                                    let bar = bar.child(div().id("organizer-note-bulk-copy").px(px(7.)).py(px(4.))
-                                        .rounded(px(4.)).cursor_pointer().text_size(px(10.)).text_color(accent)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.bulk_copy_notes(&copy_ids, cx)
-                                        }))
-                                        .child("复制"));
-                                    if self.organizer_trash {
-                                        let restore_ids = visible_note_ids.clone();
-                                        bar.child(div().id("organizer-note-bulk-restore").px(px(7.)).py(px(4.))
-                                            .rounded(px(4.)).cursor_pointer().text_size(px(10.)).text_color(accent)
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.bulk_restore_notes(&restore_ids, window, cx)
-                                            }))
-                                            .child("恢复所选"))
-                                    } else {
-                                        bar.child(div().id("organizer-note-bulk-trash").px(px(7.)).py(px(4.))
-                                            .rounded(px(4.)).cursor_pointer().text_size(px(10.))
-                                            .text_color(rgb(0xe5534b))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.bulk_trash_notes(window, cx)
-                                            }))
-                                            .child("删除"))
-                                    }
-                                }),
                         )
                     })
                     .when(self.organizer_tasks && !self.organizer_trash && !self.organizer_board_mode, |list| {
@@ -27854,7 +30151,19 @@ impl Render for Workspace {
             .capture_key_down(cx.listener(Self::database_group_key_down))
             .capture_key_down(cx.listener(Self::database_columns_key_down))
             .capture_key_down(cx.listener(Self::task_list_menu_key_down))
-            .capture_key_down(cx.listener(Self::editor_rich_paste_key_down))
+            .on_mouse_move(cx.listener(Self::document_selection_mouse_move))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.document_selection_mouse_up(cx)
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.document_selection_mouse_up(cx)
+                }),
+            )
             // Paint the page ramp on a real full-window quad. Keeping the
             // window root's clear color solid avoids renderers flattening its
             // gradient brush before child content is composited over it.
@@ -27970,6 +30279,52 @@ impl Render for Workspace {
                             .child(if self.organizer_open {
                                 if self.organizer_tasks { "任务".to_owned() } else { "笔记".to_owned() }
                             } else { self.session.page.title.clone() }),
+                    )
+                    .child(
+                        // Undo/redo live beside the breadcrumb so the document
+                        // does not hide its only way back behind a shortcut a
+                        // new user has to guess.
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(1.))
+                            .mr(px(6.))
+                            .child(
+                                div()
+                                    .id("topbar-undo")
+                                    .debug_selector(|| "topbar-undo".to_owned())
+                                    .w(px(30.))
+                                    .h(px(30.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .text_color(muted)
+                                    .hover(|button| button.bg(Palette::color(&p.elevated)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.undo(&Undo, window, cx);
+                                    }))
+                                    .child("↶"),
+                            )
+                            .child(
+                                div()
+                                    .id("topbar-redo")
+                                    .debug_selector(|| "topbar-redo".to_owned())
+                                    .w(px(30.))
+                                    .h(px(30.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .text_color(muted)
+                                    .hover(|button| button.bg(Palette::color(&p.elevated)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.redo(&Redo, window, cx);
+                                    }))
+                                    .child("↷"),
+                            ),
                     )
                     .child(
                         div()

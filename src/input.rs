@@ -58,7 +58,10 @@ actions!(
 
 #[derive(Clone)]
 pub enum InputEvent {
-    Edited { text: String, boundary: bool },
+    Edited {
+        text: String,
+        boundary: bool,
+    },
     Split(usize),
     Merge,
     Navigate(i32),
@@ -68,6 +71,9 @@ pub enum InputEvent {
     Indent,
     Outdent,
     ToggleMark(MarkKind),
+    /// The mark shortcut arrived while the selection spans blocks: apply the
+    /// mark to every selected slice as one undo step.
+    ToggleDocumentMark(MarkKind),
     OpenLink,
     RemoveBlock,
     DuplicateBlock,
@@ -75,6 +81,48 @@ pub enum InputEvent {
     NavigateDocument(bool),
     DismissSlash,
     ActivateLink(String),
+    /// A pointer press or drag just changed the block's selection. The
+    /// workspace owns the document-wide selection: `start` is the press that
+    /// anchors it, `dragging=false` is the release, and `shift` lets a
+    /// shift-click extend whatever anchor the workspace already holds.
+    PointerSelection {
+        anchor: usize,
+        focus: usize,
+        dragging: bool,
+        start: bool,
+        shift: bool,
+    },
+    /// Shift+Up/Down at a block edge: start or extend a cross-block selection.
+    SelectNavigate(i32),
+    /// Shift+Left/Right at a block edge.
+    SelectNavigateHorizontal(i32),
+    /// Shift+Up/Down while a cross-block selection already exists.
+    ExtendSelection(i32),
+    /// Shift+Left/Right while the selection spans blocks.
+    ExtendSelectionHorizontal(i32),
+    /// Shift+Home/End while the selection spans blocks.
+    ExtendSelectionLine(bool),
+    /// A plain arrow pressed while a cross-block selection exists: collapse
+    /// the selection to its start (-1) or end (+1) and move on from there.
+    CollapseSelection(i32),
+    /// An IME commit or paste arrived while the selection spans blocks: the
+    /// workspace replaces the whole range as one undo step.
+    ReplaceDocumentSelection(String),
+    /// The focused block is one slice of a cross-block selection; the action
+    /// has to run over the whole range in the workspace.
+    DeleteDocumentSelection,
+    CopyDocumentSelection,
+    CutDocumentSelection,
+    SplitDocumentSelection,
+    ClearDocumentSelection,
+    /// The clipboard holds a Markdown block structure: the workspace inserts
+    /// it as blocks instead of pasting the raw text into one field.
+    PasteDocument(String),
+    /// The clipboard holds an image and no text.
+    PasteImage,
+    /// Ctrl+A in a document block: the workspace selects the whole page body
+    /// instead of one block's text.
+    SelectDocumentAll,
 }
 
 pub struct TextInput {
@@ -94,6 +142,14 @@ pub struct TextInput {
     /// Multi-line editing (code blocks): Enter inserts a newline and Tab
     /// indents instead of splitting the block.
     pub multiline: bool,
+    /// The block participates in a selection that spans more than one block.
+    /// It still paints its own slice of the selection, but the workspace owns
+    /// the gesture: local copy/cut/delete/typing must not act on one slice and
+    /// leave the others behind.
+    pub document_selection: bool,
+    /// This input edits a block of the open page (not the title, find bar,
+    /// settings fields, database cells, ...).
+    pub document_input: bool,
 }
 impl EventEmitter<InputEvent> for TextInput {}
 impl Focusable for TextInput {
@@ -141,6 +197,8 @@ impl TextInput {
                 rgb(0x5b9bc4).into(),
             ],
             multiline: false,
+            document_selection: false,
+            document_input: false,
         }
     }
     pub fn reset(&mut self, text: String, marks: Vec<Mark>, caret: usize, cx: &mut Context<Self>) {
@@ -183,6 +241,10 @@ impl TextInput {
         if self.buffer.composing() {
             return;
         }
+        if self.document_selection {
+            cx.emit(InputEvent::DeleteDocumentSelection);
+            return;
+        }
         if self.buffer.selection.is_empty() && self.buffer.caret() == 0 {
             cx.emit(InputEvent::Merge);
             return;
@@ -196,6 +258,10 @@ impl TextInput {
         if self.buffer.composing() {
             return;
         }
+        if self.document_selection {
+            cx.emit(InputEvent::DeleteDocumentSelection);
+            return;
+        }
         if self.buffer.selection.is_empty() {
             self.buffer.select_to(self.buffer.next());
         }
@@ -203,6 +269,10 @@ impl TextInput {
     }
     fn word_backspace(&mut self, _: &WordBackspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.buffer.composing() {
+            return;
+        }
+        if self.document_selection {
+            cx.emit(InputEvent::DeleteDocumentSelection);
             return;
         }
         if self.buffer.selection.is_empty() && self.buffer.caret() == 0 {
@@ -218,6 +288,10 @@ impl TextInput {
         if self.buffer.composing() {
             return;
         }
+        if self.document_selection {
+            cx.emit(InputEvent::DeleteDocumentSelection);
+            return;
+        }
         if self.buffer.selection.is_empty() {
             let target = self.buffer.next_word();
             if target == self.buffer.caret() && target < self.buffer.text.len() {
@@ -230,6 +304,11 @@ impl TextInput {
     }
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
         if self.buffer.composing() {
+            return;
+        }
+        if self.document_selection {
+            self.vertical_goal_x = None;
+            cx.emit(InputEvent::CollapseSelection(-1));
             return;
         }
         if self.buffer.selection.is_empty() && self.buffer.caret() == 0 {
@@ -250,6 +329,11 @@ impl TextInput {
         if self.buffer.composing() {
             return;
         }
+        if self.document_selection {
+            self.vertical_goal_x = None;
+            cx.emit(InputEvent::CollapseSelection(1));
+            return;
+        }
         if self.buffer.selection.is_empty() && self.buffer.caret() == self.buffer.text.len() {
             self.vertical_goal_x = None;
             cx.emit(InputEvent::NavigateHorizontal(1));
@@ -266,6 +350,19 @@ impl TextInput {
     }
     fn word_horizontal(&mut self, right: bool, select: bool, cx: &mut Context<Self>) {
         if self.buffer.composing() {
+            return;
+        }
+        if self.document_selection {
+            self.vertical_goal_x = None;
+            if select {
+                cx.emit(InputEvent::ExtendSelectionHorizontal(if right {
+                    1
+                } else {
+                    -1
+                }));
+            } else {
+                cx.emit(InputEvent::CollapseSelection(if right { 1 } else { -1 }));
+            }
             return;
         }
         let target = if right {
@@ -296,6 +393,20 @@ impl TextInput {
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
         if !self.buffer.composing() {
             self.vertical_goal_x = None;
+            if self.document_selection {
+                cx.emit(InputEvent::ExtendSelectionHorizontal(-1));
+                return;
+            }
+            // The moving end of a selection can be at the block edge even when
+            // the anchor is not: Shift+Right into the end, then Shift+Left
+            // again, has to continue into the previous block rather than
+            // silently stop on the first grapheme.
+            let at_start = self.buffer.caret() == 0
+                && (self.buffer.selection.is_empty() || self.buffer.reversed);
+            if at_start {
+                cx.emit(InputEvent::SelectNavigateHorizontal(-1));
+                return;
+            }
             self.buffer.select_to(self.buffer.previous());
             cx.notify();
         }
@@ -303,6 +414,16 @@ impl TextInput {
     fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
         if !self.buffer.composing() {
             self.vertical_goal_x = None;
+            if self.document_selection {
+                cx.emit(InputEvent::ExtendSelectionHorizontal(1));
+                return;
+            }
+            let at_end = self.buffer.caret() == self.buffer.text.len()
+                && (self.buffer.selection.is_empty() || !self.buffer.reversed);
+            if at_end {
+                cx.emit(InputEvent::SelectNavigateHorizontal(1));
+                return;
+            }
             self.buffer.select_to(self.buffer.next());
             cx.notify();
         }
@@ -311,23 +432,65 @@ impl TextInput {
         if self.buffer.composing() {
             return;
         }
-        if let Some(layout) = &self.layout {
-            let pos = layout.position(self.buffer.caret());
-            let goal_x = *self.vertical_goal_x.get_or_insert(pos.x);
-            let target = point(goal_x, pos.y + layout.line_height * direction as f32);
-            if !select && (target.y < px(0.) || target.y >= layout.height()) {
-                self.vertical_goal_x = None;
-                cx.emit(InputEvent::Navigate(direction));
-                return;
-            }
-            let byte = layout.index(target).min(self.buffer.text.len());
+        if self.document_selection {
+            self.vertical_goal_x = None;
             if select {
-                self.buffer.select_to(byte);
+                cx.emit(InputEvent::ExtendSelection(direction));
             } else {
-                self.buffer.move_to(byte);
+                cx.emit(InputEvent::CollapseSelection(direction));
             }
-            cx.notify();
+            return;
         }
+        let Some(layout) = &self.layout else {
+            return;
+        };
+        let pos = layout.position(self.buffer.caret());
+        let goal_x = *self.vertical_goal_x.get_or_insert(pos.x);
+        let target = point(goal_x, pos.y + layout.line_height * direction as f32);
+        if target.y < px(0.) || target.y >= layout.height() {
+            self.vertical_goal_x = None;
+            if select {
+                cx.emit(InputEvent::SelectNavigate(direction));
+            } else {
+                cx.emit(InputEvent::Navigate(direction));
+            }
+            return;
+        }
+        let byte = layout.index(target).min(self.buffer.text.len());
+        if select {
+            self.buffer.select_to(byte);
+        } else {
+            self.buffer.move_to(byte);
+        }
+        cx.notify();
+    }
+    /// The byte a vertical caret move would land on inside this block, or
+    /// `None` when the move leaves the block. The workspace uses it to extend
+    /// a cross-block selection through a head block's wrapped rows.
+    pub fn vertical_target(&mut self, direction: i32) -> Option<usize> {
+        let layout = self.layout.as_ref()?;
+        let pos = layout.position(self.buffer.caret());
+        let goal_x = *self.vertical_goal_x.get_or_insert(pos.x);
+        let target = point(goal_x, pos.y + layout.line_height * direction as f32);
+        if target.y < px(0.) || target.y >= layout.height() {
+            return None;
+        }
+        Some(layout.index(target).min(self.buffer.text.len()))
+    }
+    /// The painted text bounds, for the workspace's row-padding hit tests.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.bounds
+    }
+    /// The byte a window point lands on inside this block, for the workspace's
+    /// document-wide pointer selection.
+    pub fn index_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let layout = self.layout.as_ref()?;
+        let bounds = self.bounds?;
+        Some(
+            layout
+                .index(position - bounds.origin)
+                .min(self.buffer.text.len()),
+        )
     }
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
         self.vertical(-1, false, cx);
@@ -344,6 +507,13 @@ impl TextInput {
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         if !self.buffer.composing() {
             self.vertical_goal_x = None;
+            // Old Quire's Ctrl+A selected the block's own text. Keep that
+            // when editing one block, but let a cross-block selection grow to
+            // the whole page body instead of collapsing into one slice.
+            if self.document_selection {
+                cx.emit(InputEvent::SelectDocumentAll);
+                return;
+            }
             self.buffer.move_to(0);
             self.buffer.select_to(self.buffer.text.len());
             cx.notify();
@@ -352,6 +522,10 @@ impl TextInput {
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
         if !self.buffer.composing() {
             self.vertical_goal_x = None;
+            if self.document_selection {
+                cx.emit(InputEvent::CollapseSelection(-1));
+                return;
+            }
             if let Some(layout) = &self.layout {
                 self.buffer
                     .move_to(layout.line_boundary(self.buffer.caret(), false));
@@ -364,6 +538,10 @@ impl TextInput {
     fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
         if !self.buffer.composing() {
             self.vertical_goal_x = None;
+            if self.document_selection {
+                cx.emit(InputEvent::CollapseSelection(1));
+                return;
+            }
             if let Some(layout) = &self.layout {
                 self.buffer
                     .move_to(layout.line_boundary(self.buffer.caret(), true));
@@ -376,6 +554,10 @@ impl TextInput {
     fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
         if !self.buffer.composing() {
             self.vertical_goal_x = None;
+            if self.document_selection {
+                cx.emit(InputEvent::ExtendSelectionLine(false));
+                return;
+            }
             if let Some(layout) = &self.layout {
                 self.buffer
                     .select_to(layout.line_boundary(self.buffer.caret(), false));
@@ -388,6 +570,10 @@ impl TextInput {
     fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
         if !self.buffer.composing() {
             self.vertical_goal_x = None;
+            if self.document_selection {
+                cx.emit(InputEvent::ExtendSelectionLine(true));
+                return;
+            }
             if let Some(layout) = &self.layout {
                 self.buffer
                     .select_to(layout.line_boundary(self.buffer.caret(), true));
@@ -401,14 +587,47 @@ impl TextInput {
         if self.buffer.composing() {
             return;
         }
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.buffer
-                .replace(None, &text.replace("\r\n", "\n").replace('\r', "\n"));
+        let Some(clipboard) = cx.read_from_clipboard() else {
+            return;
+        };
+        if let Some(text) = clipboard.text() {
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            if self.document_selection {
+                cx.emit(InputEvent::ReplaceDocumentSelection(text));
+                return;
+            }
+            if self.document_input
+                && quire_core::services::import_service::parse_if_block_structure(&text).is_some()
+            {
+                // A Markdown block structure is not text for this one field:
+                // the workspace lands it as a block forest. GPUI's action
+                // dispatch stops propagation by default, so a root
+                // `capture_key_down` never sees a bound Ctrl+V; the paste
+                // action has to hand the decision up itself. Title, find and
+                // settings fields are not document blocks: they still paste
+                // the raw text locally.
+                cx.emit(InputEvent::PasteDocument(text));
+                return;
+            }
+            self.buffer.replace(None, &text);
             self.changed(true, cx);
             let _ = window;
+            return;
+        }
+        if self.document_input
+            && clipboard
+                .entries()
+                .iter()
+                .any(|entry| matches!(entry, gpui::ClipboardEntry::Image(_)))
+        {
+            cx.emit(InputEvent::PasteImage);
         }
     }
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.document_selection {
+            cx.emit(InputEvent::CopyDocumentSelection);
+            return;
+        }
         if !self.buffer.selection.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.buffer.text[self.buffer.selection.clone()].into(),
@@ -417,6 +636,10 @@ impl TextInput {
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         if self.buffer.composing() {
+            return;
+        }
+        if self.document_selection {
+            cx.emit(InputEvent::CutDocumentSelection);
             return;
         }
         self.copy(&Copy, window, cx);
@@ -429,6 +652,10 @@ impl TextInput {
         if self.buffer.composing() {
             return;
         }
+        if self.document_selection {
+            cx.emit(InputEvent::SplitDocumentSelection);
+            return;
+        }
         if !self.buffer.selection.is_empty() {
             self.buffer.replace(None, "");
             self.changed(true, cx);
@@ -438,7 +665,9 @@ impl TextInput {
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
         let composing = self.buffer.composing();
         self.buffer.cancel();
-        if !composing {
+        if !composing && self.document_selection {
+            cx.emit(InputEvent::ClearDocumentSelection);
+        } else if !composing {
             cx.emit(InputEvent::DismissSlash);
         }
         cx.notify();
@@ -485,7 +714,14 @@ impl TextInput {
         cx.emit(InputEvent::Outdent);
     }
     fn toggle_mark(&mut self, kind: MarkKind, cx: &mut Context<Self>) {
-        if self.buffer.composing() || self.buffer.selection.is_empty() {
+        if self.buffer.composing() {
+            return;
+        }
+        if self.document_selection {
+            cx.emit(InputEvent::ToggleDocumentMark(kind));
+            return;
+        }
+        if self.buffer.selection.is_empty() {
             return;
         }
         cx.emit(InputEvent::ToggleMark(kind));
@@ -576,12 +812,40 @@ impl TextInput {
             } else {
                 self.buffer.move_to(byte);
             }
+            let anchor = if self.buffer.reversed {
+                self.buffer.selection.end
+            } else {
+                self.buffer.selection.start
+            };
+            cx.emit(InputEvent::PointerSelection {
+                anchor,
+                focus: self.buffer.caret(),
+                dragging: true,
+                start: true,
+                shift: event.modifiers.shift,
+            });
         }
         cx.emit(InputEvent::Focused);
         cx.notify();
     }
-    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
         self.selecting = false;
+        let anchor = if self.buffer.reversed {
+            self.buffer.selection.end
+        } else {
+            self.buffer.selection.start
+        };
+        cx.emit(InputEvent::PointerSelection {
+            anchor,
+            focus: self.buffer.caret(),
+            dragging: false,
+            start: false,
+            shift: false,
+        });
+        cx.notify();
     }
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.selecting
@@ -591,6 +855,18 @@ impl TextInput {
                 .index(event.position - bounds.origin)
                 .min(self.buffer.text.len());
             self.buffer.select_to(byte);
+            let anchor = if self.buffer.reversed {
+                self.buffer.selection.end
+            } else {
+                self.buffer.selection.start
+            };
+            cx.emit(InputEvent::PointerSelection {
+                anchor,
+                focus: self.buffer.caret(),
+                dragging: true,
+                start: false,
+                shift: false,
+            });
             cx.notify();
         }
     }
@@ -635,6 +911,13 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A committed IME composition replaces the whole cross-block range.
+        // Ordinary keyboard text never reaches here while that range exists:
+        // the workspace's key-down listener catches the character first.
+        if self.document_selection {
+            cx.emit(InputEvent::ReplaceDocumentSelection(text.to_owned()));
+            return;
+        }
         let composition = self.buffer.composing();
         self.buffer.replace(range, text);
         self.changed(composition, cx);
@@ -892,8 +1175,22 @@ impl TextLayout {
     fn position(&self, byte: usize) -> Point<Pixels> {
         for (start, y, line) in &self.lines {
             if byte <= start + line.len() {
+                let local_byte = byte.saturating_sub(*start);
+                // GPUI's `position_for_index` reports a soft-wrap boundary as
+                // the *end* of the previous row (x = full width, y = previous
+                // row). That byte is really the first grapheme of the next row:
+                // drawing the caret or the selection quad there puts both at
+                // the wrong end of the line, which is why the first character
+                // of a wrapped row looked unselected.
+                for (row, boundary) in line.wrap_boundaries().iter().enumerate() {
+                    let glyph =
+                        &line.unwrapped_layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix];
+                    if glyph.index == local_byte && local_byte > 0 {
+                        return point(px(0.), *y + self.line_height * (row as f32 + 1.));
+                    }
+                }
                 let p = line
-                    .position_for_index(byte.saturating_sub(*start), self.line_height)
+                    .position_for_index(local_byte, self.line_height)
                     .unwrap_or_default();
                 return point(p.x, *y + p.y);
             }
@@ -1038,8 +1335,10 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        if focus.is_focused(window) {
+        if focus.is_focused(window) || input.document_selection {
             // Per-grapheme quads follow the same shaping result as the glyphs.
+            // A block in a cross-block selection is usually not the focused
+            // one, so its slice has to paint without focus too.
             for (i, grapheme) in buffer.text.grapheme_indices(true) {
                 if i >= buffer.selection.end || i + grapheme.len() <= buffer.selection.start {
                     continue;
@@ -1372,6 +1671,94 @@ mod input_tests {
             selection,
             0.."one two".len(),
             "triple click takes the block"
+        );
+    }
+
+    #[gpui::test]
+    fn wrapped_rows_put_their_first_grapheme_on_their_own_row(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let long = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima";
+        let (root, cx) = cx.add_window_view(|window, cx| InputHarness {
+            input: cx.new(|cx| TextInput::new(long.into(), Vec::<Mark>::new(), 14., window, cx)),
+            width: px(120.),
+        });
+        let input = cx.update(|_, app| root.read(app).input.clone());
+        cx.run_until_parked();
+        let (boundaries, positions) = cx.update(|_, app| {
+            let input = input.read(app);
+            let layout = input.layout.as_ref().expect("wrapped layout");
+            let line = &layout.lines[0].2;
+            let boundaries = line
+                .wrap_boundaries()
+                .iter()
+                .map(|boundary| {
+                    let glyph =
+                        &line.unwrapped_layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix];
+                    glyph.index
+                })
+                .collect::<Vec<_>>();
+            let positions = boundaries
+                .iter()
+                .map(|boundary| layout.position(*boundary))
+                .collect::<Vec<_>>();
+            (boundaries, positions)
+        });
+        assert!(
+            boundaries.len() >= 2,
+            "the narrow harness must wrap into at least three rows: {boundaries:?}"
+        );
+        for (row, (boundary, position)) in boundaries.iter().zip(&positions).enumerate() {
+            let expected_y = px(14. * 1.55) * (row as f32 + 1.);
+            assert!(
+                (position.y - expected_y).abs() < px(1.),
+                "boundary {boundary} belongs at the start of row {} (y={expected_y:?}), but positions at {position:?}",
+                row + 1
+            );
+            assert!(
+                position.x <= px(1.),
+                "boundary {boundary} is the first grapheme of row {}, so its caret must sit at x=0: {position:?}",
+                row + 1
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn dragging_down_a_wrapped_block_selects_every_row(cx: &mut TestAppContext) {
+        let long = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima";
+        let (root, cx) = cx.add_window_view(|window, cx| InputHarness {
+            input: cx.new(|cx| TextInput::new(long.into(), Vec::<Mark>::new(), 14., window, cx)),
+            width: px(120.),
+        });
+        let input = cx.update(|_, app| root.read(app).input.clone());
+        cx.run_until_parked();
+        let (origin, height) = cx.update(|_, app| {
+            let input = input.read(app);
+            let layout = input.layout.as_ref().expect("wrapped layout");
+            (
+                input.bounds.expect("painted input carries bounds").origin,
+                layout.height(),
+            )
+        });
+        cx.simulate_mouse_down(
+            origin + point(px(2.), px(2.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(
+            origin + point(px(118.), height - px(2.)),
+            Some(MouseButton::Left),
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_up(
+            origin + point(px(118.), height - px(2.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        let selection = cx.update(|_, app| input.read(app).buffer.selection.clone());
+        assert_eq!(
+            selection,
+            0..long.len(),
+            "a drag from the first row to the last has to cover the whole block, not stop at an early row"
         );
     }
 

@@ -15,8 +15,8 @@ use quire_core::{
         },
         persistence::{Change, Repository},
         types::{
-            Attachment, AttachmentId, Block, BlockId, BlockKind, ColorKind, Mark, ORGANIZER_STACK,
-            OrderKey, Page, PageFont, PageId,
+            Attachment, AttachmentId, Block, BlockId, BlockKind, ColorKind, Mark, MarkKind,
+            ORGANIZER_STACK, OrderKey, Page, PageFont, PageId,
         },
     },
     services::attachment_store::AttachmentStore,
@@ -25,6 +25,7 @@ use quire_core::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -273,6 +274,51 @@ fn adjust_marks(old: &str, new: &str, marks: &[Mark]) -> Vec<Mark> {
     }
     adjusted
 }
+/// Map inline marks through one replaced byte range: marks wholly before it
+/// stay, marks wholly after it shift, and a mark crossing either edge is split
+/// so the visible left and right pieces keep their styling. `offset` shifts
+/// every result, which is how marks from the tail block follow the merged
+/// prefix.
+fn marks_through_replacement(
+    marks: &[Mark],
+    cut: Range<usize>,
+    insert_len: usize,
+    offset: usize,
+) -> Vec<Mark> {
+    let mut adjusted = Vec::new();
+    for mark in marks {
+        if mark.end <= cut.start {
+            let mut keep = mark.clone();
+            keep.start += offset;
+            keep.end += offset;
+            adjusted.push(keep);
+        } else if mark.start >= cut.end {
+            let mut keep = mark.clone();
+            keep.start = offset + cut.start + insert_len + (mark.start - cut.end);
+            keep.end = offset + cut.start + insert_len + (mark.end - cut.end);
+            adjusted.push(keep);
+        } else {
+            if mark.start < cut.start {
+                let mut left = mark.clone();
+                left.start += offset;
+                left.end = offset + cut.start;
+                if left.start < left.end {
+                    adjusted.push(left);
+                }
+            }
+            if mark.end > cut.end {
+                let mut right = mark.clone();
+                right.start = offset + cut.start + insert_len;
+                right.end = offset + cut.start + insert_len + (mark.end - cut.end);
+                if right.start < right.end {
+                    adjusted.push(right);
+                }
+            }
+        }
+    }
+    adjusted
+}
+
 fn normalize_page_tree(pages: &mut [quire_core::services::sync::model::SPage]) {
     let original = pages.to_vec();
     for page in pages {
@@ -6523,6 +6569,271 @@ impl Session {
         );
         written
     }
+    /// Toggle one inline mark over a range that may span blocks. Every block's
+    /// selected slice gets its own `ToggleMark` planned against the pre-state,
+    /// and all of them share one history entry, so Ctrl+Z gives the whole
+    /// selection back at once.
+    pub fn toggle_marks_range(
+        &mut self,
+        kind: MarkKind,
+        start: BlockId,
+        start_byte: usize,
+        end: BlockId,
+        end_byte: usize,
+    ) -> bool {
+        if self.page.locked {
+            return false;
+        }
+        let start_block = self.document.block(start).map(|b| b.text.len());
+        let end_block = self.document.block(end).map(|b| b.text.len());
+        let (Some(start_len), Some(end_len)) = (start_block, end_block) else {
+            return false;
+        };
+        let mut start_index = match self.document.index_of(self.page.id, start) {
+            Some(index) => index,
+            None => return false,
+        };
+        let mut end_index = match self.document.index_of(self.page.id, end) {
+            Some(index) => index,
+            None => return false,
+        };
+        let mut start_byte = snap_left(
+            self.document
+                .block(start)
+                .map_or("", |block| block.text.as_str()),
+            start_byte.min(start_len),
+        );
+        let mut end_byte = snap_left(
+            self.document
+                .block(end)
+                .map_or("", |block| block.text.as_str()),
+            end_byte.min(end_len),
+        );
+        if start_index > end_index || (start_index == end_index && start_byte > end_byte) {
+            std::mem::swap(&mut start_index, &mut end_index);
+            std::mem::swap(&mut start_byte, &mut end_byte);
+        }
+        self.end_typing();
+        let mut apply = Vec::new();
+        let mut revert = Vec::new();
+        for index in start_index..=end_index {
+            let Some(id) = self
+                .document
+                .page_blocks(self.page.id)
+                .get(index)
+                .map(|block| block.id)
+            else {
+                continue;
+            };
+            if !self.editable(id) {
+                continue;
+            }
+            let len = match self.document.block(id) {
+                Some(block) => block.text.len(),
+                None => continue,
+            };
+            let from = if index == start_index {
+                start_byte.min(len)
+            } else {
+                0
+            };
+            let to = if index == end_index {
+                end_byte.min(len)
+            } else {
+                len
+            };
+            if from >= to {
+                continue;
+            }
+            if let Some(entry) = command::plan(
+                &mut self.document,
+                self.page.id,
+                Command::ToggleMark {
+                    id,
+                    start: from,
+                    end: to,
+                    kind,
+                    url: String::new(),
+                    date: None,
+                },
+            ) {
+                apply.extend(entry.apply);
+                revert.extend(entry.revert);
+            }
+        }
+        if apply.is_empty() {
+            return false;
+        }
+        revert.reverse();
+        self.document.apply(&apply);
+        self.persistence.record(apply.clone());
+        self.history.push(self.page.id, Entry { apply, revert });
+        true
+    }
+
+    /// Replace one range that may span blocks, as a single undo step: the
+    /// prefix of the first block and the suffix of the last one merge, every
+    /// block between them (and the last one) disappears, and `insert` lands at
+    /// the seam. With an empty `insert` this is "delete the selection".
+    /// Returns the surviving block and the caret byte after the write.
+    pub fn replace_document_range(
+        &mut self,
+        start: BlockId,
+        start_byte: usize,
+        end: BlockId,
+        end_byte: usize,
+        insert: &str,
+    ) -> Option<(BlockId, usize)> {
+        if self.page.locked {
+            return None;
+        }
+        let mut start_block = self.document.block(start)?.clone();
+        let mut end_block = self.document.block(end)?.clone();
+        let mut start_byte = snap_left(&start_block.text, start_byte);
+        let mut end_byte = snap_left(&end_block.text, end_byte);
+        let mut start_index = self.document.index_of(self.page.id, start)?;
+        let mut end_index = self.document.index_of(self.page.id, end)?;
+        if start_index > end_index || (start_index == end_index && start_byte > end_byte) {
+            std::mem::swap(&mut start_index, &mut end_index);
+            std::mem::swap(&mut start_byte, &mut end_byte);
+            std::mem::swap(&mut start_block, &mut end_block);
+        }
+        self.end_typing();
+        if start_index == end_index {
+            let text = format!(
+                "{}{}{}",
+                &start_block.text[..start_byte],
+                insert,
+                &start_block.text[end_byte..]
+            );
+            if text == start_block.text {
+                return Some((start_block.id, start_byte));
+            }
+            let mut entry = command::plan(
+                &mut self.document,
+                self.page.id,
+                Command::ReplaceText {
+                    id: start_block.id,
+                    text: text.clone(),
+                },
+            )?;
+            let marks = marks_through_replacement(
+                &start_block.marks,
+                start_byte..end_byte,
+                insert.len(),
+                0,
+            );
+            if marks != start_block.marks {
+                entry.apply.push(Change::BlockMarksSet {
+                    id: start_block.id,
+                    marks,
+                });
+                entry.revert.insert(
+                    0,
+                    Change::BlockMarksSet {
+                        id: start_block.id,
+                        marks: start_block.marks,
+                    },
+                );
+            }
+            self.document.apply(&entry.apply);
+            self.persistence.record(entry.apply.clone());
+            self.history.push(self.page.id, entry);
+            return Some((start_block.id, start_byte + insert.len()));
+        }
+        let prefix = &start_block.text[..start_byte];
+        let suffix = &end_block.text[end_byte..];
+        let text = format!("{prefix}{insert}{suffix}");
+        let mut apply = Vec::new();
+        let mut revert = Vec::new();
+        if let Some(mut entry) = command::plan(
+            &mut self.document,
+            self.page.id,
+            Command::ReplaceText {
+                id: start_block.id,
+                text: text.clone(),
+            },
+        ) {
+            let mut marks = marks_through_replacement(
+                &start_block.marks,
+                start_byte..start_block.text.len(),
+                insert.len(),
+                0,
+            );
+            marks.extend(marks_through_replacement(
+                &end_block.marks,
+                0..end_byte,
+                0,
+                prefix.len() + insert.len(),
+            ));
+            if marks != start_block.marks {
+                entry.apply.push(Change::BlockMarksSet {
+                    id: start_block.id,
+                    marks,
+                });
+                entry.revert.insert(
+                    0,
+                    Change::BlockMarksSet {
+                        id: start_block.id,
+                        marks: start_block.marks,
+                    },
+                );
+            }
+            apply.extend(entry.apply);
+            revert.extend(entry.revert);
+        }
+        let delete_ids = (start_index + 1..=end_index)
+            .filter_map(|index| {
+                self.document
+                    .page_blocks(self.page.id)
+                    .get(index)
+                    .map(|block| (block.id, block.parent))
+            })
+            .collect::<Vec<_>>();
+        // A parent delete takes its subtree with it; planning the child as
+        // well would name the same row twice. Only the outermost blocks in the
+        // range are deleted.
+        let mut roots = Vec::new();
+        for (id, parent) in &delete_ids {
+            let mut ancestor = *parent;
+            let mut covered = false;
+            while let Some(parent_id) = ancestor {
+                if delete_ids
+                    .iter()
+                    .any(|(candidate, _)| *candidate == parent_id)
+                {
+                    covered = true;
+                    break;
+                }
+                ancestor = self
+                    .document
+                    .block(parent_id)
+                    .and_then(|block| block.parent);
+            }
+            if !covered {
+                roots.push(*id);
+            }
+        }
+        for id in roots {
+            if let Some(entry) = command::plan(
+                &mut self.document,
+                self.page.id,
+                Command::DeleteBlock { id },
+            ) {
+                apply.extend(entry.apply);
+                revert.extend(entry.revert);
+            }
+        }
+        if apply.is_empty() {
+            return Some((start_block.id, start_byte + insert.len()));
+        }
+        revert.reverse();
+        self.document.apply(&apply);
+        self.persistence.record(apply.clone());
+        self.history.push(self.page.id, Entry { apply, revert });
+        Some((start_block.id, start_byte + insert.len()))
+    }
+
     pub fn convert_prefix(&mut self, id: BlockId, text: String, kind: BlockKind) {
         self.replace(id, text, false);
         let Some(entry) = command::plan(
@@ -7968,6 +8279,59 @@ mod tests {
         assert_eq!(s.blocks()[0].text, "中文🦀");
         assert_eq!(s.blocks()[1].text, "第一段");
         assert_ne!(s.blocks()[0].id, s.blocks()[1].id);
+        Ok(())
+    }
+
+    #[test]
+    fn replacing_a_cross_block_range_is_one_undo_step_and_reopens() -> Result<()> {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-range-replace");
+        let path = scratch.path().join("test.db");
+        let first;
+        {
+            let mut session = Session::open(&path)?;
+            first = session.blocks()[0].id;
+            session.replace(first, "alpha".into(), true);
+            session.execute(Command::AppendBlock {
+                kind: BlockKind::Paragraph,
+                text: "bravo".into(),
+            });
+            let second = session.blocks()[1].id;
+            let (block, caret) = session
+                .replace_document_range(first, 2, second, 3, "")
+                .expect("range replacement");
+            assert_eq!(block, first);
+            assert_eq!(caret, 2);
+            assert_eq!(session.blocks().len(), 1);
+            assert_eq!(session.blocks()[0].text, "alvo");
+            session.undo();
+            assert_eq!(session.blocks().len(), 2);
+            assert_eq!(session.blocks()[0].text, "alpha");
+            assert_eq!(session.blocks()[1].text, "bravo");
+            session.redo();
+            assert_eq!(session.blocks().len(), 1);
+            assert_eq!(session.blocks()[0].text, "alvo");
+
+            // The same range with an insertion: "al" + "Z" + "vo", still one
+            // undo step and still one surviving block.
+            session.undo();
+            let (block, caret) = session
+                .replace_document_range(first, 2, second, 3, "Z")
+                .expect("range replacement with insert");
+            assert_eq!(block, first);
+            assert_eq!(caret, 3);
+            assert_eq!(session.blocks().len(), 1);
+            assert_eq!(session.blocks()[0].text, "alZvo");
+            session.undo();
+            assert_eq!(session.blocks().len(), 2);
+            assert_eq!(session.blocks()[0].text, "alpha");
+            session.redo();
+            assert_eq!(session.blocks().len(), 1);
+            assert_eq!(session.blocks()[0].text, "alZvo");
+            session.persistence.force_flush()?;
+        }
+        let reopened = Session::open(&path)?;
+        assert_eq!(reopened.blocks().len(), 1);
+        assert_eq!(reopened.blocks()[0].text, "alZvo");
         Ok(())
     }
 
