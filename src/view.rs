@@ -1482,8 +1482,8 @@ fn columns_layout_item_ids(blocks: &[Block], layout_id: BlockId) -> Vec<BlockId>
 mod view_tests {
     use super::{
         MOTION_HOVER_SETTLE, NavigationHistory, NavigationStop, OrganizerTaskDrag, Palette,
-        QUICK_NOTE_RECEIPT_MS, Session, SlashAction, apply_replacements, block_menu_actions,
-        capture_tag_replacement, capture_tags, centered_document_column, columns_layout_item_ids,
+        Session, SlashAction, apply_replacements, block_menu_actions, capture_tag_replacement,
+        capture_tags, centered_document_column, columns_layout_item_ids,
         database_filter_value_from_text, database_group_identity, database_group_label,
         database_property_kind_choices, enter_splits_block, evaluate_database_formula,
         evaluate_database_rollup, find_matches_in, gallery_columns_for_width,
@@ -2437,7 +2437,9 @@ mod view_tests {
     }
 
     #[gpui::test]
-    fn quick_note_popup_colours_its_field_and_leaves_a_receipt_window(cx: &mut TestAppContext) {
+    fn quick_note_popup_colours_its_field_and_leaves_one_workspace_receipt(
+        cx: &mut TestAppContext,
+    ) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-quick-note-receipt");
         let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
         window.run_until_parked();
@@ -2473,19 +2475,13 @@ mod view_tests {
             .expect("the popup should be live before submit");
         window.run_until_parked();
 
-        let (popup_gone, toast_alive, cached_draft) = window.update(|_, app| {
+        let (popup_gone, cached_draft, receipt) = window.update(|_, app| {
+            let popup_gone = popup.update(app, |_, _, _| ()).is_err();
+            let ws = workspace.read(app);
             (
-                popup.update(app, |_, _, _| ()).is_err(),
-                workspace
-                    .read(app)
-                    .quick_note_toast
-                    .and_then(|toast| {
-                        toast
-                            .update(app, |toast, _, _| toast.palette.id.clone())
-                            .ok()
-                    })
-                    .is_some(),
-                workspace.read(app).quick_note_draft.is_some(),
+                popup_gone,
+                ws.quick_note_draft.is_some(),
+                (ws.toast_message.clone(), ws.toast_detail.clone()),
             )
         });
         assert!(
@@ -2493,12 +2489,14 @@ mod view_tests {
             "the data window must be destroyed as soon as the save settles"
         );
         assert!(
-            toast_alive,
-            "the receipt must outlive the data window in its own toast window"
-        );
-        assert!(
             !cached_draft,
             "a settled save must not be cached as an unsent draft; that would duplicate on reopen"
+        );
+        assert_eq!(
+            receipt,
+            (Some("已发送".to_owned()), "笔记已保存到列表".to_owned()),
+            "the save leaves exactly one receipt, in the workspace; a second one \
+             anchored at the closed 速记 window used to double it up"
         );
         let saved = window.read(|app| {
             workspace
@@ -2509,24 +2507,6 @@ mod view_tests {
                 .any(|note| note.body == body)
         });
         assert!(saved, "the popup's save must land in the organizer");
-
-        // The toast is a receipt, not a second window to manage: it takes
-        // itself down after the beat.
-        window
-            .executor()
-            .advance_clock(Duration::from_millis(QUICK_NOTE_RECEIPT_MS + 50));
-        window.run_until_parked();
-        let toast_gone = window.update(|_, app| {
-            workspace
-                .read(app)
-                .quick_note_toast
-                .and_then(|toast| toast.update(app, |_, _, _| ()).ok())
-                .is_none()
-        });
-        assert!(
-            toast_gone,
-            "the receipt toast must close itself after its beat"
-        );
     }
 
     /// A page delete is asked for, and the tree stops drawing the page at
@@ -3797,9 +3777,9 @@ mod view_tests {
         let (workspace, window) = mounted_workspace_at(cx, &db, false);
         window.run_until_parked();
         let root_body = seed_paragraphs(&workspace, window, &["根页正文"])[0];
-        // Same reason as the find bar gate: the bounds map is sticky, so the
-        // trail's appearance and its disappearance are both read off the row
-        // of text it has to step aside for.
+        // The page's top row now always exists (undo/redo ride it too), so the
+        // trail appearing need not push the text down; the round-trip check
+        // below still proves the row comes back to its resting height.
         let body_at_root = row_bounds(window, root_body).origin.y;
         assert!(
             window.debug_bounds("page-breadcrumb").is_none(),
@@ -3819,16 +3799,15 @@ mod view_tests {
         window.update(|window, app| workspace.update(app, |this, cx| this.sync_inputs(window, cx)));
         window.run_until_parked();
         let leaf_body = seed_paragraphs(&workspace, window, &["叶子正文"])[0];
+        let trail_bounds = window
+            .debug_bounds("page-breadcrumb")
+            .expect("a nested page has to show where it hangs");
+        let leaf_body_bounds = row_bounds(window, leaf_body);
         assert!(
-            window.debug_bounds("page-breadcrumb").is_some(),
-            "a nested page has to show where it hangs"
-        );
-        let body_under_trail = row_bounds(window, leaf_body).origin.y;
-        assert!(
-            body_under_trail > body_at_root,
-            "and the trail has to sit above the text, not over it: root at {}, leaf at {}",
-            f32::from(body_at_root),
-            f32::from(body_under_trail)
+            trail_bounds.bottom() <= leaf_body_bounds.origin.y,
+            "the trail has to sit above the text, not over it: trail bottom {}, body top {}",
+            f32::from(trail_bounds.bottom()),
+            f32::from(leaf_body_bounds.origin.y)
         );
         assert_eq!(
             window.read(|app| trail(&workspace.read(app).session.pages, leaf)),
@@ -5624,8 +5603,8 @@ mod view_tests {
     }
 
     #[gpui::test]
-    fn the_topbar_undo_and_redo_buttons_work_the_document_history(cx: &mut TestAppContext) {
-        let scratch = quire_core::testing::ScratchDir::new("gpui-topbar-undo-redo");
+    fn the_page_undo_and_redo_buttons_work_the_document_history(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-page-undo-redo");
         let db = scratch.path().join("quire.db");
         let (workspace, window) = mounted_workspace_at(cx, &db, false);
         window.run_until_parked();
@@ -5639,13 +5618,13 @@ mod view_tests {
         let text = read_texts(&workspace, window, &[first]).1[0].clone();
         assert_eq!(text, "alphax");
 
-        click_selector(window, "topbar-undo");
+        click_selector(window, "page-undo");
         let text = read_texts(&workspace, window, &[first]).1[0].clone();
         assert_eq!(
             text, "alpha",
             "the visible undo button has to undo exactly like Ctrl+Z"
         );
-        click_selector(window, "topbar-redo");
+        click_selector(window, "page-redo");
         let text = read_texts(&workspace, window, &[first]).1[0].clone();
         assert_eq!(
             text, "alphax",
@@ -6827,10 +6806,6 @@ pub struct Workspace {
     lan_share_active: bool,
     lan_share_notice: Option<String>,
     quick_note_window: Option<WindowHandle<QuickNoteWindow>>,
-    /// The receipt left behind after the quick-note data window closes. It
-    /// outlives that window for `QUICK_NOTE_RECEIPT_MS` and then removes
-    /// itself; this handle is only for replacing or repainting a live one.
-    quick_note_toast: Option<WindowHandle<QuickNoteToast>>,
     /// Unsent quick-note text plus its pending note id, restored when the
     /// window is reopened after Esc/×/Alt+F4.
     quick_note_draft: Option<(String, Option<NoteId>)>,
@@ -7380,7 +7355,6 @@ impl Workspace {
             lan_share_active,
             lan_share_notice,
             quick_note_window: None,
-            quick_note_toast: None,
             quick_note_draft: None,
             sync_cmd_tx,
             sync_status: sync_listener_warning
@@ -12905,10 +12879,6 @@ impl Workspace {
         if let Some(quick_note) = self.quick_note_window {
             let palette = self.palette.clone();
             let _ = quick_note.update(cx, |note, _, cx| note.apply_palette(palette, cx));
-        }
-        if let Some(toast) = self.quick_note_toast {
-            let palette = self.palette.clone();
-            let _ = toast.update(cx, |toast, _, cx| toast.apply_palette(palette, cx));
         }
         self.sync_inputs(window, cx);
         cx.notify();
@@ -18967,42 +18937,6 @@ impl Workspace {
     ) {
         self.open_command_palette(window, cx);
     }
-    /// A settled 速记 save leaves this window behind: the same green receipt
-    /// the popup used to draw, anchored where the in-window plate sat. It is
-    /// transparent and unfocusable, and removes itself after the receipt
-    /// beat, so the data window can close immediately without the toast
-    /// flashing away with it.
-    fn open_quick_note_toast(
-        &mut self,
-        palette: Palette,
-        anchor: Bounds<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(previous) = self.quick_note_toast.take() {
-            let _ = previous.update(cx, |_, window, _| window.remove_window());
-        }
-        let toast_size = size(px(QUICK_NOTE_TOAST_WIDTH), px(QUICK_NOTE_TOAST_HEIGHT));
-        let origin = point(
-            anchor.origin.x + anchor.size.width - px(QUICK_NOTE_TOAST_RIGHT) - toast_size.width,
-            anchor.origin.y + anchor.size.height - px(QUICK_NOTE_TOAST_BOTTOM) - toast_size.height,
-        );
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, toast_size))),
-            titlebar: None,
-            focus: false,
-            kind: WindowKind::PopUp,
-            is_movable: false,
-            is_resizable: false,
-            is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        };
-        if let Ok(handle) = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| QuickNoteToast::new(palette, window, cx))
-        }) {
-            self.quick_note_toast = Some(handle);
-        }
-    }
     fn open_quick_note(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = self.quick_note_window {
             if handle
@@ -19015,11 +18949,6 @@ impl Workspace {
                 return;
             }
             self.quick_note_window = None;
-        }
-        // A new data window opens where the old one stood; a live receipt
-        // from the previous send would float on top of it.
-        if let Some(toast) = self.quick_note_toast.take() {
-            let _ = toast.update(cx, |_, window, _| window.remove_window());
         }
         let owner = cx.entity();
         let theme = self.palette.clone();
@@ -19687,6 +19616,7 @@ impl Workspace {
         self.schedule_save(true, window, cx);
         crate::platform::set_main_window_visible(window, false);
     }
+    /// Save a 速记 body into the organizer and raise the workspace receipt.
     fn save_quick_note(
         &mut self,
         text: String,
@@ -20166,25 +20096,82 @@ impl Workspace {
                 ]
             })
             .collect::<Vec<_>>();
-        let breadcrumb_bar = if breadcrumb.is_empty() {
-            None
-        } else {
-            Some(
-                div()
+        // Undo/redo belong to the document, so they ride the page's own top
+        // row rather than the window title bar — the title bar stays the
+        // breadcrumb and window controls the reference shows.
+        // The trail only earns its debug selector when it has rows: the
+        // breadcrumb test reads the selector's absence as "nothing to show".
+        let breadcrumb_trail = {
+            let trail = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .overflow_x_hidden()
+                .text_size(px(12.))
+                .text_color(muted);
+            if breadcrumb.is_empty() {
+                trail.into_any_element()
+            } else {
+                trail
                     .id("page-breadcrumb")
                     .debug_selector(|| "page-breadcrumb".to_owned())
-                    .w_full()
-                    .mb(px(10.))
+                    .children(breadcrumb)
+                    .into_any_element()
+            }
+        };
+        let breadcrumb_row = div()
+            .id("page-top-row")
+            .w_full()
+            .mb(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(breadcrumb_trail)
+            .child(
+                div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(2.))
-                    .overflow_x_hidden()
-                    .text_size(px(12.))
-                    .text_color(muted)
-                    .children(breadcrumb)
-                    .into_any_element(),
-            )
-        };
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .id("page-undo")
+                            .debug_selector(|| "page-undo".to_owned())
+                            .w(px(26.))
+                            .h(px(26.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .text_color(muted)
+                            .hover(|button| button.bg(Palette::color(&p.elevated)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.undo(&Undo, window, cx);
+                            }))
+                            .child("↶"),
+                    )
+                    .child(
+                        div()
+                            .id("page-redo")
+                            .debug_selector(|| "page-redo".to_owned())
+                            .w(px(26.))
+                            .h(px(26.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .text_color(muted)
+                            .hover(|button| button.bg(Palette::color(&p.elevated)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.redo(&Redo, window, cx);
+                            }))
+                            .child("↷"),
+                    ),
+            );
         let cover_path = self
             .session
             .page
@@ -20206,7 +20193,7 @@ impl Workspace {
                         .mb(px(16.)),
                 )
             })
-            .when_some(breadcrumb_bar, |page, bar| page.child(bar))
+            .child(breadcrumb_row)
             .child(
                 div()
                     .text_size(px(38.))
@@ -30367,52 +30354,6 @@ impl Render for Workspace {
                             } else { self.session.page.title.clone() }),
                     )
                     .child(
-                        // Undo/redo live beside the breadcrumb so the document
-                        // does not hide its only way back behind a shortcut a
-                        // new user has to guess.
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(1.))
-                            .mr(px(6.))
-                            .child(
-                                div()
-                                    .id("topbar-undo")
-                                    .debug_selector(|| "topbar-undo".to_owned())
-                                    .w(px(30.))
-                                    .h(px(30.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(5.))
-                                    .cursor_pointer()
-                                    .text_color(muted)
-                                    .hover(|button| button.bg(Palette::color(&p.elevated)))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.undo(&Undo, window, cx);
-                                    }))
-                                    .child("↶"),
-                            )
-                            .child(
-                                div()
-                                    .id("topbar-redo")
-                                    .debug_selector(|| "topbar-redo".to_owned())
-                                    .w(px(30.))
-                                    .h(px(30.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(5.))
-                                    .cursor_pointer()
-                                    .text_color(muted)
-                                    .hover(|button| button.bg(Palette::color(&p.elevated)))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.redo(&Redo, window, cx);
-                                    }))
-                                    .child("↷"),
-                            ),
-                    )
-                    .child(
                         div()
                             .flex()
                             .items_center()
@@ -31917,20 +31858,6 @@ impl Render for Workspace {
     }
 }
 
-/// How long the 速记 receipt stays up after its data window is gone. Long
-/// enough to read the two words, short enough to feel like a toast.
-const QUICK_NOTE_RECEIPT_MS: u64 = 900;
-/// The receipt window is transparent and only the plate inside paints, so the
-/// window is a little larger than the plate to give the rounded corners and
-/// shadow room to land.
-const QUICK_NOTE_TOAST_WIDTH: f32 = 200.;
-const QUICK_NOTE_TOAST_HEIGHT: f32 = 72.;
-const QUICK_NOTE_TOAST_INSET: f32 = 10.;
-/// The old in-window receipt sat at `right: 18, bottom: 58`; keeping the same
-/// anchor makes the plate stay put while the data window vanishes under it.
-const QUICK_NOTE_TOAST_RIGHT: f32 = 18.;
-const QUICK_NOTE_TOAST_BOTTOM: f32 = 58.;
-
 struct QuickNoteWindow {
     owner: Entity<Workspace>,
     input: Entity<TextInput>,
@@ -32095,20 +32022,14 @@ impl QuickNoteWindow {
         self.pending_note = pending_note;
         if saved {
             self.submitted = true;
-            // The data window's job ends with the save. Its receipt moves to a
-            // small window of its own, anchored where the in-window plate sat,
-            // so Alt+N can start a fresh note while the old one still reads
-            // 已发送. The workspace toast alone is not enough here: 速记 is
-            // usually opened while the main window sits in the tray.
-            let anchor = window.bounds();
-            let palette = self.palette.clone();
+            // The data window's job ends with the save. The workspace raises
+            // the single 已发送 toast; this window must not leave a second
+            // receipt of its own behind, or the two plates stack where the
+            // popup used to sit.
             self.owner.update(cx, |workspace, _| {
                 workspace.quick_note_window = None;
             });
             window.remove_window();
-            self.owner.update(cx, |workspace, cx| {
-                workspace.open_quick_note_toast(palette, anchor, cx)
-            });
         }
     }
     fn save_action(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
@@ -32296,91 +32217,6 @@ impl Render for QuickNoteWindow {
                     ),
             )
             .on_action(cx.listener(Self::save_action))
-    }
-}
-
-/// The 速记 receipt, living in its own transparent popup so the data window
-/// can be destroyed the instant the note lands. It closes itself after
-/// `QUICK_NOTE_RECEIPT_MS`; the workspace keeps its handle only to replace it
-/// on a second send and to repaint it across a live theme change.
-struct QuickNoteToast {
-    palette: Palette,
-}
-
-impl QuickNoteToast {
-    fn new(palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(QUICK_NOTE_RECEIPT_MS))
-                .await;
-            let _ = this.update_in(cx, |_, window, _| window.remove_window());
-        })
-        .detach();
-        Self { palette }
-    }
-
-    fn apply_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
-        self.palette = palette;
-        cx.notify();
-    }
-}
-
-impl Render for QuickNoteToast {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette.clone();
-        let accent = Palette::color(&palette.accent);
-        div()
-            .id("quick-note-sent-toast")
-            .debug_selector(|| "quick-note-toast".to_owned())
-            .size_full()
-            .p(px(QUICK_NOTE_TOAST_INSET))
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(9.))
-                    .px(px(13.))
-                    .py(px(9.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(rgb(0x287a57))
-                    .bg(rgb(0x153d2d))
-                    .shadow_lg()
-                    .child(
-                        div()
-                            .w(px(22.))
-                            .h(px(22.))
-                            .rounded(px(11.))
-                            .bg(accent)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0xffffff))
-                            .child("✓"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0xffffff))
-                                    .child("已发送"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .text_color(rgb(0xc8e8d7))
-                                    .child("笔记已保存到列表"),
-                            ),
-                    ),
-            )
     }
 }
 

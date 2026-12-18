@@ -409,3 +409,11 @@
 - 新行为：工具条删掉「复制全部」（连 `copy_all_visible_notes` 一并删除，批量复制继续走多选里的「复制」，其导出文本改由 `organizer_notes_copy_payload` 生成，跳过评论和空条目）。未进入多选时工具条仍是「指令… / 最新创建 ⌄ / 多选」；进入后这一行换成「已选 N 项 / 全选 / 复制 / 删除（或恢复所选）/ 取消多选」，不再单起一行。为了这一行不被两套动词挤满，多选期间暂时隐藏「指令…」和排序，退出后恢复。
 - 理由：两行各管一半批量语义，用户要来回找按钮；旧版 Slint 参考的多选态就是用一个动作行替换普通工具条（`OrganizerArea.slint` 的 selecting 分支只有 已选/全选/复制/完成/删除/x）。「复制全部」的语义仍由多选 + 全选 + 复制覆盖。
 - 验收：`view_tests::the_note_selection_verbs_and_their_toggle_share_one_row`——打开笔记页、选中一条后读实窗几何：`organizer-note-copy-all` 不存在，`全选`、`复制`、`多选开关` 三者的 y 坐标相同（±1px）且从左到右依次排列。`cargo fmt --all -- --check`、`cargo check --all-targets --locked` 与 `cargo test --locked --bin quire-gpui` 136 项全绿。未启动用户实例、未读写真实用户库；真人鼠标点击仍待用户在场验收。任务页工具条未改。
+
+## 速记发送后只留主窗口一张小票（2026-12-19，0.1.37）
+
+- 旧行为：0.1.30 先在速记小窗里停 900ms 画小票；之后改成提交即销毁数据窗口，并在同一位置另开一个透明小票窗口（`QuickNoteToast`），同时 `save_quick_note` 仍会给主窗口弹一张同文案的「已发送 / 笔记已保存到列表」。两处同时出现时，一张压在速记窗口旧址上、一张在主窗口右下角，位置相近就会叠在一起。用户 2026-12-19 反馈“速记窗口里面还是显示已发送，跟窗口外的 toast 重合”。
+- 新行为：速记提交成功后立即销毁数据窗口，不再另开锚定小票窗口；一次保存只有主窗口右下角那一张 workspace toast。`QuickNoteToast` 组件、`open_quick_note_toast`、`quick_note_toast` 字段与全部 `QUICK_NOTE_*` 常量一并删除，避免留下只会在旧路径复活的分支。
+- 理由：用户明确要求去掉速记窗口里的那张小票；同一次保存给两处回执既重复又互相遮挡。回执继续走全局同一个 `show_toast`，文案和停留时长与其它操作一致。
+- 已知代价：主窗口缩在托盘时，这张 toast 看不见（状态栏 `速记已保存` 仍会更新，下次显示主窗可见）。这是本轮按用户要求取舍的结果，不再用第二个窗口补回执。
+- 验收：`view_tests::quick_note_popup_colours_its_field_and_leaves_one_workspace_receipt`（提交后数据窗销毁、无待发草稿、`toast_message`/`toast_detail` 恰好是「已发送 / 笔记已保存到列表」这一张、笔记已落库）；`cargo test --locked --bin quire-gpui` 136 项全绿；`cargo test --locked --lib` 68 项通过、仍只有既有的 `sync_merge_applies_remote_organizer_changes_and_persists_shadow` 失败（与本轮无关，干净树上同样复现）。未启动 GUI、未读写真实用户库；真实窗口里的叠放消失仍需用户桌面确认。
