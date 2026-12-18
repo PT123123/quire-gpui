@@ -1482,8 +1482,8 @@ fn columns_layout_item_ids(blocks: &[Block], layout_id: BlockId) -> Vec<BlockId>
 mod view_tests {
     use super::{
         MOTION_HOVER_SETTLE, NavigationHistory, NavigationStop, OrganizerTaskDrag, Palette,
-        Session, SlashAction, apply_replacements, block_menu_actions, capture_tag_replacement,
-        capture_tags, centered_document_column, columns_layout_item_ids,
+        QUICK_NOTE_RECEIPT_MS, Session, SlashAction, apply_replacements, block_menu_actions,
+        capture_tag_replacement, capture_tags, centered_document_column, columns_layout_item_ids,
         database_filter_value_from_text, database_group_identity, database_group_label,
         database_property_kind_choices, enter_splits_block, evaluate_database_formula,
         evaluate_database_rollup, find_matches_in, gallery_columns_for_width,
@@ -2437,8 +2437,10 @@ mod view_tests {
     }
 
     #[gpui::test]
-    fn quick_note_popup_colours_its_field_and_holds_a_receipt(cx: &mut TestAppContext) {
-        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-quick-note-receipt");
+    fn quick_note_popup_colours_its_field_and_leaves_a_receipt_window(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-quick-note-receipt");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        window.run_until_parked();
         window.update(|_, app| {
             workspace.update(app, |this, cx| this.open_quick_note(cx));
         });
@@ -2461,22 +2463,38 @@ mod view_tests {
         );
 
         let body = "速记窗口小票验收 #gpui-quick-note-receipt";
-        let (submitted, cached_draft) = window
+        window
             .update(|_, app| {
                 popup.update(app, |note, popup_window, cx| {
                     note.draft = body.into();
                     note.submit(popup_window, cx);
-                    (
-                        note.submitted,
-                        note.owner.read(cx).quick_note_draft.is_some(),
-                    )
                 })
             })
-            .expect("the popup should still be live");
+            .expect("the popup should be live before submit");
         window.run_until_parked();
+
+        let (popup_gone, toast_alive, cached_draft) = window.update(|_, app| {
+            (
+                popup.update(app, |_, _, _| ()).is_err(),
+                workspace
+                    .read(app)
+                    .quick_note_toast
+                    .and_then(|toast| {
+                        toast
+                            .update(app, |toast, _, _| toast.palette.id.clone())
+                            .ok()
+                    })
+                    .is_some(),
+                workspace.read(app).quick_note_draft.is_some(),
+            )
+        });
         assert!(
-            submitted,
-            "a settled save keeps the popup up for its receipt instead of vanishing silently"
+            popup_gone,
+            "the data window must be destroyed as soon as the save settles"
+        );
+        assert!(
+            toast_alive,
+            "the receipt must outlive the data window in its own toast window"
         );
         assert!(
             !cached_draft,
@@ -2491,6 +2509,24 @@ mod view_tests {
                 .any(|note| note.body == body)
         });
         assert!(saved, "the popup's save must land in the organizer");
+
+        // The toast is a receipt, not a second window to manage: it takes
+        // itself down after the beat.
+        window
+            .executor()
+            .advance_clock(Duration::from_millis(QUICK_NOTE_RECEIPT_MS + 50));
+        window.run_until_parked();
+        let toast_gone = window.update(|_, app| {
+            workspace
+                .read(app)
+                .quick_note_toast
+                .and_then(|toast| toast.update(app, |_, _, _| ()).ok())
+                .is_none()
+        });
+        assert!(
+            toast_gone,
+            "the receipt toast must close itself after its beat"
+        );
     }
 
     /// A page delete is asked for, and the tree stops drawing the page at
@@ -6791,6 +6827,10 @@ pub struct Workspace {
     lan_share_active: bool,
     lan_share_notice: Option<String>,
     quick_note_window: Option<WindowHandle<QuickNoteWindow>>,
+    /// The receipt left behind after the quick-note data window closes. It
+    /// outlives that window for `QUICK_NOTE_RECEIPT_MS` and then removes
+    /// itself; this handle is only for replacing or repainting a live one.
+    quick_note_toast: Option<WindowHandle<QuickNoteToast>>,
     /// Unsent quick-note text plus its pending note id, restored when the
     /// window is reopened after Esc/×/Alt+F4.
     quick_note_draft: Option<(String, Option<NoteId>)>,
@@ -7340,6 +7380,7 @@ impl Workspace {
             lan_share_active,
             lan_share_notice,
             quick_note_window: None,
+            quick_note_toast: None,
             quick_note_draft: None,
             sync_cmd_tx,
             sync_status: sync_listener_warning
@@ -12864,6 +12905,10 @@ impl Workspace {
         if let Some(quick_note) = self.quick_note_window {
             let palette = self.palette.clone();
             let _ = quick_note.update(cx, |note, _, cx| note.apply_palette(palette, cx));
+        }
+        if let Some(toast) = self.quick_note_toast {
+            let palette = self.palette.clone();
+            let _ = toast.update(cx, |toast, _, cx| toast.apply_palette(palette, cx));
         }
         self.sync_inputs(window, cx);
         cx.notify();
@@ -18922,6 +18967,42 @@ impl Workspace {
     ) {
         self.open_command_palette(window, cx);
     }
+    /// A settled 速记 save leaves this window behind: the same green receipt
+    /// the popup used to draw, anchored where the in-window plate sat. It is
+    /// transparent and unfocusable, and removes itself after the receipt
+    /// beat, so the data window can close immediately without the toast
+    /// flashing away with it.
+    fn open_quick_note_toast(
+        &mut self,
+        palette: Palette,
+        anchor: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(previous) = self.quick_note_toast.take() {
+            let _ = previous.update(cx, |_, window, _| window.remove_window());
+        }
+        let toast_size = size(px(QUICK_NOTE_TOAST_WIDTH), px(QUICK_NOTE_TOAST_HEIGHT));
+        let origin = point(
+            anchor.origin.x + anchor.size.width - px(QUICK_NOTE_TOAST_RIGHT) - toast_size.width,
+            anchor.origin.y + anchor.size.height - px(QUICK_NOTE_TOAST_BOTTOM) - toast_size.height,
+        );
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, toast_size))),
+            titlebar: None,
+            focus: false,
+            kind: WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+        if let Ok(handle) = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| QuickNoteToast::new(palette, window, cx))
+        }) {
+            self.quick_note_toast = Some(handle);
+        }
+    }
     fn open_quick_note(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = self.quick_note_window {
             if handle
@@ -18934,6 +19015,11 @@ impl Workspace {
                 return;
             }
             self.quick_note_window = None;
+        }
+        // A new data window opens where the old one stood; a live receipt
+        // from the previous send would float on top of it.
+        if let Some(toast) = self.quick_note_toast.take() {
+            let _ = toast.update(cx, |_, window, _| window.remove_window());
         }
         let owner = cx.entity();
         let theme = self.palette.clone();
@@ -31831,18 +31917,28 @@ impl Render for Workspace {
     }
 }
 
-/// How long 速记 holds its own receipt before closing. Long enough to read the
-/// two words, short enough that the popup still feels like a popup.
+/// How long the 速记 receipt stays up after its data window is gone. Long
+/// enough to read the two words, short enough to feel like a toast.
 const QUICK_NOTE_RECEIPT_MS: u64 = 900;
+/// The receipt window is transparent and only the plate inside paints, so the
+/// window is a little larger than the plate to give the rounded corners and
+/// shadow room to land.
+const QUICK_NOTE_TOAST_WIDTH: f32 = 200.;
+const QUICK_NOTE_TOAST_HEIGHT: f32 = 72.;
+const QUICK_NOTE_TOAST_INSET: f32 = 10.;
+/// The old in-window receipt sat at `right: 18, bottom: 58`; keeping the same
+/// anchor makes the plate stay put while the data window vanishes under it.
+const QUICK_NOTE_TOAST_RIGHT: f32 = 18.;
+const QUICK_NOTE_TOAST_BOTTOM: f32 = 58.;
 
 struct QuickNoteWindow {
     owner: Entity<Workspace>,
     input: Entity<TextInput>,
     draft: String,
     pending_note: Option<NoteId>,
-    /// The save landed: the window holds its receipt for a beat and closes
-    /// itself. Esc/× during that beat close without caching a draft that is
-    /// already written, and a second submit is ignored.
+    /// The save landed: the data window is torn down and the toast window
+    /// carries the receipt. A second submit that lands in the same frame is
+    /// ignored, and close paths must not cache an already-written draft.
     submitted: bool,
     suggestions: Vec<String>,
     selected_suggestion: usize,
@@ -31998,19 +32094,21 @@ impl QuickNoteWindow {
         });
         self.pending_note = pending_note;
         if saved {
-            // Hold the popup just long enough to read its own receipt. The
-            // workspace toast lands on the main window, and 速记 is most often
-            // opened by Alt+N while that window sits in the tray — closing on
-            // the same frame left no visible sign the note had gone in.
             self.submitted = true;
-            cx.notify();
-            cx.spawn_in(window, async move |weak, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(QUICK_NOTE_RECEIPT_MS))
-                    .await;
-                let _ = weak.update_in(cx, |_, window, _| window.remove_window());
-            })
-            .detach();
+            // The data window's job ends with the save. Its receipt moves to a
+            // small window of its own, anchored where the in-window plate sat,
+            // so Alt+N can start a fresh note while the old one still reads
+            // 已发送. The workspace toast alone is not enough here: 速记 is
+            // usually opened while the main window sits in the tray.
+            let anchor = window.bounds();
+            let palette = self.palette.clone();
+            self.owner.update(cx, |workspace, _| {
+                workspace.quick_note_window = None;
+            });
+            window.remove_window();
+            self.owner.update(cx, |workspace, cx| {
+                workspace.open_quick_note_toast(palette, anchor, cx)
+            });
         }
     }
     fn save_action(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
@@ -32197,64 +32295,92 @@ impl Render for QuickNoteWindow {
                             ),
                     ),
             )
-            // The receipt 速记 owns itself, because its toast would otherwise
-            // land on a main window that may be hidden in the tray. Same plate
-            // as the main window's sent toast (green, ✓, two lines) so the two
-            // paths speak one language.
-            .when(self.submitted, |root| {
-                root.child(
-                    div()
-                        .id("quick-note-sent-toast")
-                        .debug_selector(|| "quick-note-toast".to_owned())
-                        .absolute()
-                        .bottom(px(58.))
-                        .right(px(18.))
-                        .flex()
-                        .items_center()
-                        .gap(px(9.))
-                        .px(px(13.))
-                        .py(px(9.))
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(rgb(0x287a57))
-                        .bg(rgb(0x153d2d))
-                        .shadow_lg()
-                        .child(
-                            div()
-                                .w(px(22.))
-                                .h(px(22.))
-                                .rounded(px(11.))
-                                .bg(accent)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(0xffffff))
-                                .child("✓"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(1.))
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(0xffffff))
-                                        .child("已发送"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.))
-                                        .text_color(rgb(0xc8e8d7))
-                                        .child("笔记已保存到列表"),
-                                ),
-                        ),
-                )
-            })
             .on_action(cx.listener(Self::save_action))
+    }
+}
+
+/// The 速记 receipt, living in its own transparent popup so the data window
+/// can be destroyed the instant the note lands. It closes itself after
+/// `QUICK_NOTE_RECEIPT_MS`; the workspace keeps its handle only to replace it
+/// on a second send and to repaint it across a live theme change.
+struct QuickNoteToast {
+    palette: Palette,
+}
+
+impl QuickNoteToast {
+    fn new(palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(QUICK_NOTE_RECEIPT_MS))
+                .await;
+            let _ = this.update_in(cx, |_, window, _| window.remove_window());
+        })
+        .detach();
+        Self { palette }
+    }
+
+    fn apply_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
+        self.palette = palette;
+        cx.notify();
+    }
+}
+
+impl Render for QuickNoteToast {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette.clone();
+        let accent = Palette::color(&palette.accent);
+        div()
+            .id("quick-note-sent-toast")
+            .debug_selector(|| "quick-note-toast".to_owned())
+            .size_full()
+            .p(px(QUICK_NOTE_TOAST_INSET))
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .px(px(13.))
+                    .py(px(9.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(rgb(0x287a57))
+                    .bg(rgb(0x153d2d))
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .w(px(22.))
+                            .h(px(22.))
+                            .rounded(px(11.))
+                            .bg(accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xffffff))
+                            .child("✓"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xffffff))
+                                    .child("已发送"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(0xc8e8d7))
+                                    .child("笔记已保存到列表"),
+                            ),
+                    ),
+            )
     }
 }
 
