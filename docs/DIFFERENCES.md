@@ -417,3 +417,10 @@
 - 理由：用户明确要求去掉速记窗口里的那张小票；同一次保存给两处回执既重复又互相遮挡。回执继续走全局同一个 `show_toast`，文案和停留时长与其它操作一致。
 - 已知代价：主窗口缩在托盘时，这张 toast 看不见（状态栏 `速记已保存` 仍会更新，下次显示主窗可见）。这是本轮按用户要求取舍的结果，不再用第二个窗口补回执。
 - 验收：`view_tests::quick_note_popup_colours_its_field_and_leaves_one_workspace_receipt`（提交后数据窗销毁、无待发草稿、`toast_message`/`toast_detail` 恰好是「已发送 / 笔记已保存到列表」这一张、笔记已落库）；`cargo test --locked --bin quire-gpui` 136 项全绿；`cargo test --locked --lib` 68 项通过、仍只有既有的 `sync_merge_applies_remote_organizer_changes_and_persists_shadow` 失败（与本轮无关，干净树上同样复现）。未启动 GUI、未读写真实用户库；真实窗口里的叠放消失仍需用户桌面确认。
+
+## 页面顶栏去掉撤销/重做箭头（2026-12-19）
+
+- 旧行为：0.1.34 为让鼠标用户也能撤销，在文档顶栏加了 `↶`（撤销，左转箭头）和 `↷`（重做，右转箭头）两个按钮。0.1.36 把它们从窗口标题栏移到页面顶行面包屑右侧，但仍旧可见。用户随后明确要求“标题栏中不应该有左箭头和右转那个符号”，并指出上一轮只是挪位置、没有去掉。
+- 新行为：页面顶行的 `↶`/`↷` 两个按钮一并删除，`page-undo`/`page-redo` 的 id、selector 与调试锚点全部移除；面包屑行现在只有面包屑本身。撤销/重做仍走 `Ctrl+Z` / `Ctrl+Shift+Z` 和 Ctrl+K 命令面板的「撤销 / 重做」，文档历史与快捷键绑定一字未改。
+- 理由：用户要的是这两个箭头从界面消失，不是从标题栏搬到页面顶行；保留键盘与命令面板入口，鼠标用户仍有 discoverable 的发现路径，不必用一个用户明确拒绝的图标来承担。
+- 验收：`view_tests::the_page_top_row_has_no_undo_redo_arrows`——真实窗口读 `page-undo`/`page-redo`/`topbar-undo`/`topbar-redo` 四个 selector 均不存在，并键入 `x` 后按 `Ctrl+Z` 断言正文回到原文，证明去掉图标没有连带砍掉撤销能力。未启动 GUI、未读写真实用户库；真实窗口观感待用户桌面确认。

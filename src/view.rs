@@ -5603,32 +5603,49 @@ mod view_tests {
     }
 
     #[gpui::test]
-    fn the_page_undo_and_redo_buttons_work_the_document_history(cx: &mut TestAppContext) {
-        let scratch = quire_core::testing::ScratchDir::new("gpui-page-undo-redo");
+    fn the_page_top_row_has_no_undo_redo_arrows(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-page-no-undo-redo-arrows");
         let db = scratch.path().join("quire.db");
         let (workspace, window) = mounted_workspace_at(cx, &db, false);
         window.run_until_parked();
-        let rows = seed_paragraphs(&workspace, window, &["alpha"]);
-        let first = rows[0];
+        seed_paragraphs(&workspace, window, &["alpha"]);
+        window.run_until_parked();
+
+        // The user asked for the ↶/↷ arrows to disappear from the top of the
+        // page. Neither the page row nor the window title bar may draw them.
+        assert!(
+            window.debug_bounds("page-undo").is_none(),
+            "the page row must not carry a left-turn undo arrow"
+        );
+        assert!(
+            window.debug_bounds("page-redo").is_none(),
+            "the page row must not carry a right-turn redo arrow"
+        );
+        assert!(
+            window.debug_bounds("topbar-undo").is_none()
+                && window.debug_bounds("topbar-redo").is_none(),
+            "the window title bar must not carry the arrows either"
+        );
+
+        // Undo stays reachable from the keyboard, so removing the arrows did
+        // not take the document history away.
+        let rows = seed_paragraphs(&workspace, window, &["beta"]);
+        let last = *rows.last().unwrap();
         window.update(|window, app| {
-            workspace.update(app, |this, cx| this.focus(first, 5, window, cx))
+            workspace.update(app, |this, cx| this.focus(last, 4, window, cx))
         });
         window.run_until_parked();
         window.simulate_keystrokes("x");
-        let text = read_texts(&workspace, window, &[first]).1[0].clone();
-        assert_eq!(text, "alphax");
-
-        click_selector(window, "page-undo");
-        let text = read_texts(&workspace, window, &[first]).1[0].clone();
+        assert_eq!(read_texts(&workspace, window, &[last]).1[0], "betax");
+        window.simulate_keystrokes("ctrl-z");
         assert_eq!(
-            text, "alpha",
-            "the visible undo button has to undo exactly like Ctrl+Z"
-        );
-        click_selector(window, "page-redo");
-        let text = read_texts(&workspace, window, &[first]).1[0].clone();
-        assert_eq!(
-            text, "alphax",
-            "and the redo button has to put the edit back"
+            read_texts(&workspace, window, &[last]).1[0],
+            "beta",
+            "Ctrl+Z still undoes the edit with no arrow button on screen"
         );
     }
 
@@ -20096,9 +20113,10 @@ impl Workspace {
                 ]
             })
             .collect::<Vec<_>>();
-        // Undo/redo belong to the document, so they ride the page's own top
-        // row rather than the window title bar — the title bar stays the
-        // breadcrumb and window controls the reference shows.
+        // The page's top row carries only the breadcrumb trail. Undo/redo were
+        // once drawn here as ↶/↷ arrows, first in the title bar then on this
+        // row; the user asked for those arrows to go away, so Ctrl+Z / Ctrl+Y
+        // and the command palette are now the only entries.
         // The trail only earns its debug selector when it has rows: the
         // breadcrumb test reads the selector's absence as "nothing to show".
         let breadcrumb_trail = {
@@ -20127,51 +20145,7 @@ impl Workspace {
             .mb(px(10.))
             .flex()
             .items_center()
-            .gap(px(8.))
-            .child(breadcrumb_trail)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(1.))
-                    .child(
-                        div()
-                            .id("page-undo")
-                            .debug_selector(|| "page-undo".to_owned())
-                            .w(px(26.))
-                            .h(px(26.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .text_color(muted)
-                            .hover(|button| button.bg(Palette::color(&p.elevated)))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.undo(&Undo, window, cx);
-                            }))
-                            .child("↶"),
-                    )
-                    .child(
-                        div()
-                            .id("page-redo")
-                            .debug_selector(|| "page-redo".to_owned())
-                            .w(px(26.))
-                            .h(px(26.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .text_color(muted)
-                            .hover(|button| button.bg(Palette::color(&p.elevated)))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.redo(&Redo, window, cx);
-                            }))
-                            .child("↷"),
-                    ),
-            );
+            .child(breadcrumb_trail);
         let cover_path = self
             .session
             .page
