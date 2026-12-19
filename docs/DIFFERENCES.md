@@ -424,3 +424,10 @@
 - 新行为：页面顶行的 `↶`/`↷` 两个按钮一并删除，`page-undo`/`page-redo` 的 id、selector 与调试锚点全部移除；面包屑行现在只有面包屑本身。撤销/重做仍走 `Ctrl+Z` / `Ctrl+Shift+Z` 和 Ctrl+K 命令面板的「撤销 / 重做」，文档历史与快捷键绑定一字未改。
 - 理由：用户要的是这两个箭头从界面消失，不是从标题栏搬到页面顶行；保留键盘与命令面板入口，鼠标用户仍有 discoverable 的发现路径，不必用一个用户明确拒绝的图标来承担。
 - 验收：`view_tests::the_page_top_row_has_no_undo_redo_arrows`——真实窗口读 `page-undo`/`page-redo`/`topbar-undo`/`topbar-redo` 四个 selector 均不存在，并键入 `x` 后按 `Ctrl+Z` 断言正文回到原文，证明去掉图标没有连带砍掉撤销能力。未启动 GUI、未读写真实用户库；真实窗口观感待用户桌面确认。
+
+## 设置页与笔记滚动不再每帧重算整页（2026-12-19，0.1.40 待发）
+
+- 旧行为：`Workspace::render` 每帧无条件构建组织器两个标签页的全部内容：笔记列表用 `.children(note_rows)` 给每一条笔记建卡，任务页的任务行/看板列也照样构建；即使正在文档页或设置页，这些树也都先建出来再用不上。另有多处每帧成本：`Palette::load` 每次调用重新 `serde_json` 解析 `palettes.json`；每帧对每篇笔记做两次 `search_query.to_lowercase()`；每帧做一次 `reference_count` SQL；命令面板的页面/块扫描和设置页的 MCP/同步日志 JSON 解析在覆盖层关闭时也照跑；`visible_document_blocks` 每帧遍历全部块与祖先链。笔记多、块多时这些成本叠加，表现为设置页打开/输入卡顿、笔记页滚动掉帧。
+- 新行为：笔记列表改为 `ListState` 虚拟列表（只构建视口及 overdraw 范围内的卡；过滤/排序变化时重置测量，编辑中的笔记单独 `splice` 重测）；组织器内容按 `organizer_open` 与当前标签页门控，关闭或不在该页时不再构建另一页/整页 DOM；`Palette::load` 结果用 `OnceLock` 缓存；笔记/任务搜索词每次渲染只转小写一次；设置页搜索不再顺带过滤背后的笔记；`backlinks_count` 仅在文档页查询；命令面板数据仅在其打开时扫描；MCP/同步日志仅在设置页打开时解析；文档块遍历仅在文档页执行。
+- 理由：用户 2026-12-19 反馈“点开设置页面很卡、笔记页面滚动不顺畅”。根因不是 GPU，而是每帧做 O(全部笔记/任务/块) 的建树、克隆、JSON 解析和一次 SQLite 查询；笔记卡本身没有变化，只改“什么时候算、算多少”。
+- 验收：新增 `view_tests::organizer_notes_list_only_lays_out_the_rows_near_the_viewport`——200 条笔记时首屏只布局 <60 张卡，滚到第 150 条后只新增视口附近的卡、总数仍 <100，证明没有退回全量建卡；`cargo test --locked --bin quire-gpui` 137 项全绿；`cargo check --locked --all-targets`、`cargo fmt --check` 通过；Release 构建与隔离 smoke（500 blocks + 速记/托盘/MCP）通过。未在用户真实库上跑；真实窗口的卡顿是否消失仍需用户用新构建确认。

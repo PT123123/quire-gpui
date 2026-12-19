@@ -2670,6 +2670,79 @@ mod view_tests {
         assert_eq!(draft_body, body);
     }
 
+    /// The organizer's notes tab used to build every note card on every frame.
+    /// The list is virtualized now: only rows near the viewport may be laid
+    /// out, and scrolling must bring new rows in without building the rest.
+    #[gpui::test]
+    fn organizer_notes_list_only_lays_out_the_rows_near_the_viewport(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-note-list-virtualized");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        let ids = window.update(|_, app| {
+            workspace.update(app, |this, _| {
+                (0..200)
+                    .map(|index| {
+                        this.session.create_note_with_content(
+                            format!("笔记 {index}"),
+                            format!("正文 {index}"),
+                            Vec::new(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.open_organizer_tab(false, true, window, cx);
+            })
+        });
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.update(|_, cx| cx.refresh_windows());
+        window.run_until_parked();
+        let laid_out = |window: &mut gpui::VisualTestContext| {
+            ids.iter()
+                .enumerate()
+                .filter_map(|(index, id)| {
+                    window
+                        .debug_bounds(static_selector(format!("organizer-note-{id:?}")))
+                        .map(|_| index)
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = laid_out(&mut *window);
+        assert!(
+            !before.is_empty(),
+            "the first notes must be laid out for the list to be interactive"
+        );
+        assert!(
+            before.len() < 60,
+            "only the rows near the viewport may be built; {} of 200 cards were laid out",
+            before.len()
+        );
+        window.update(|_, app| {
+            workspace
+                .read(app)
+                .organizer_note_list
+                .scroll_to(gpui::ListOffset {
+                    item_ix: 150,
+                    offset_in_item: px(0.),
+                });
+        });
+        window.update(|_, app| {
+            workspace.update(app, |_, cx| cx.notify());
+        });
+        window.run_until_parked();
+        let after = laid_out(&mut *window);
+        assert!(
+            after.iter().any(|index| !before.contains(index)),
+            "scrolling must build the rows that came into view"
+        );
+        assert!(
+            after.len() < 100,
+            "scrolling one viewport must not lay out the whole list; {} cards were laid out",
+            after.len()
+        );
+    }
+
     #[gpui::test]
     fn the_note_selection_verbs_and_their_toggle_share_one_row(cx: &mut TestAppContext) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-note-toolbar-selection");
@@ -6333,9 +6406,16 @@ struct Palette {
     light: bool,
 }
 impl Palette {
+    /// The checked-in palettes, parsed once. `load` used to re-parse the whole
+    /// JSON on every call, and the render paths call it per row/overlay.
+    fn all() -> &'static [Self] {
+        static PALETTES: std::sync::OnceLock<Vec<Palette>> = std::sync::OnceLock::new();
+        PALETTES.get_or_init(|| {
+            serde_json::from_str(include_str!("palettes.json")).expect("checked-in design palettes")
+        })
+    }
     fn load(id: &str) -> Self {
-        let palettes: Vec<Self> = serde_json::from_str(include_str!("palettes.json"))
-            .expect("checked-in design palettes");
+        let palettes = Self::all();
         let id = if id == "system" {
             system_palette_id()
         } else {
@@ -6629,6 +6709,13 @@ pub struct Workspace {
     inputs: BTreeMap<u64, Entity<TextInput>>,
     input_subscriptions: HashMap<u64, Subscription>,
     document_list: ListState,
+    /// The organizer's note list. Unlike the old eager `.children(note_rows)`
+    /// it only builds the rows in and around the viewport, so scrolling and
+    /// opening an overlay over a page with hundreds of notes stay cheap.
+    organizer_note_list: ListState,
+    /// The ids the note list currently shows, in order. A filter or sort that
+    /// changes them resets the list's cached row measurements.
+    organizer_note_ids: Vec<quire_core::core::organizer::NoteId>,
     document_list_ids: Vec<BlockId>,
     document_visible_range: Range<usize>,
     /// The block whose row the pointer is on, which is the row that gets the
@@ -7196,6 +7283,8 @@ impl Workspace {
             inputs: BTreeMap::new(),
             input_subscriptions: HashMap::new(),
             document_list: ListState::new(2, ListAlignment::Top, px(240.)),
+            organizer_note_list: ListState::new(0, ListAlignment::Top, px(320.)),
+            organizer_note_ids: Vec::new(),
             document_list_ids: Vec::new(),
             document_visible_range: 0..2,
             document_hover: None,
@@ -15016,6 +15105,15 @@ impl Workspace {
             false
         };
         if changed {
+            // The edited note's row may have changed height; let the
+            // virtual list re-measure just that item.
+            if let Some(index) = self
+                .organizer_note_ids
+                .iter()
+                .position(|id| Some(*id) == self.selected_note)
+            {
+                self.organizer_note_list.splice(index..index + 1, 1);
+            }
             self.schedule_save(true, window, cx);
         }
     }
@@ -24969,6 +25067,187 @@ impl Workspace {
                     })
             .into_any_element()
     }
+
+    /// One note row for the virtualized organizer list. The list asks only
+    /// for the rows in and around the viewport, so a page with hundreds of
+    /// notes no longer builds a card for every one of them per frame.
+    fn organizer_note_row(
+        &self,
+        index: usize,
+        note: &quire_core::core::organizer::Note,
+        now: i64,
+        card_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette.clone();
+        let text = Palette::color(&p.fg);
+        let muted = Palette::color(&p.muted);
+        let accent = Palette::color(&p.accent);
+        let id = note.id;
+        let selected = self.selected_note == Some(id);
+        let picked = self.selected_note_ids.contains(&id);
+        let pinned = note.pinned;
+        let note_drop_enabled = !self.organizer_trash && !self.note_multi_select;
+        let age = now.saturating_sub(note.edited).max(0);
+        let when = if age < 60 {
+            "刚刚".to_owned()
+        } else if age < 3600 {
+            format!("{} 分钟前", age / 60)
+        } else if age < 86400 {
+            format!("{} 小时前", age / 3600)
+        } else {
+            format!("{} 天前", age / 86400)
+        };
+        let title = if note.title.trim().is_empty() {
+            note.body
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("空白笔记")
+                .trim()
+                .to_owned()
+        } else {
+            note.title.clone()
+        };
+        // 笔记卡不区分标题/正文：标题字段与正文合并成一段统一文本，超长省略。
+        let content = match (note.title.trim().is_empty(), note.body.trim().is_empty()) {
+            (true, true) => String::new(),
+            (true, false) => note.body.trim().to_owned(),
+            (false, true) => note.title.trim().to_owned(),
+            (false, false) => format!("{}\n{}", note.title.trim(), note.body.trim()),
+        };
+        let tags = note.tags.clone();
+        div()
+            .id(SharedString::from(format!("organizer-note-{id:?}")))
+            .debug_selector(move || format!("organizer-note-{id:?}"))
+            .w_full()
+            .min_w_0()
+            .when(self.organizer_note_board_mode, |card| {
+                card.flex_none()
+                    .w(px(card_width))
+                    .h(px(270.))
+                    .overflow_hidden()
+            })
+            .px(px(24.))
+            .py(px(15.))
+            .border_b_1()
+            .border_color(if selected || picked {
+                accent.opacity(0.7)
+            } else {
+                Palette::color(&p.border).opacity(0.55)
+            })
+            .bg(if selected || picked {
+                accent.opacity(0.08)
+            } else {
+                Hsla::transparent_black()
+            })
+            .cursor_pointer()
+            .hover(|row| row.bg(Palette::color(&p.elevated).opacity(0.42)))
+            .on_click(cx.listener(move |this, _, window, cx| this.select_note(id, window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event, window, cx| {
+                    this.open_organizer_context_from_mouse(0, id.0, event, window, cx)
+                }),
+            )
+            .can_drop(move |value, _, _| {
+                note_drop_enabled && value.downcast_ref::<OrganizerNoteDrag>().is_some()
+            })
+            .on_drop(
+                cx.listener(move |this, drag: &OrganizerNoteDrag, window, cx| {
+                    this.move_note_to_index(drag.note, index, window, cx);
+                }),
+            )
+            .when(note_drop_enabled, |row| {
+                let drag = OrganizerNoteDrag { note: id };
+                let drag_title = title.clone();
+                row.on_drag(drag, move |_, _, _, cx| {
+                    let title = drag_title.clone();
+                    cx.new(|_| OrganizerTaskDragPreview { title, count: 1 })
+                })
+            })
+            .flex()
+            .items_start()
+            .gap(px(16.))
+            .when(self.note_multi_select, |row| {
+                row.child(
+                    div()
+                        .w(px(18.))
+                        .h(px(18.))
+                        .mt(px(3.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(if picked { accent } else { muted })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(accent)
+                        .child(if picked { "✓" } else { "" }),
+                )
+            })
+            .child(
+                div()
+                    .w(px(74.))
+                    .flex_shrink_0()
+                    .pt(px(3.))
+                    .text_size(px(11.))
+                    .text_color(muted)
+                    .child(when),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(8.))
+                            .child(if content.is_empty() {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(12.))
+                                    .text_color(muted)
+                                    .child("空白笔记")
+                            } else {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_size(px(14.))
+                                    .line_height(px(20.))
+                                    .text_color(text)
+                                    .text_ellipsis()
+                                    .line_clamp(3)
+                                    .child(content)
+                            })
+                            .when(pinned && !self.organizer_trash, |row| {
+                                row.child(div().text_size(px(11.)).text_color(accent).child("★"))
+                            }),
+                    )
+                    .when(!tags.is_empty(), |body| {
+                        body.child(div().flex().flex_wrap().gap(px(8.)).children(
+                            tags.into_iter().map(|tag| {
+                                let path = tag.clone();
+                                div()
+                                    .id(SharedString::from(format!("note-tag-{}-{tag}", id.0)))
+                                    .text_size(px(11.))
+                                    .text_color(accent)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_organizer_tag(path.clone(), window, cx)
+                                    }))
+                                    .child(format!("#{tag}"))
+                            }),
+                        ))
+                    }),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for Workspace {
@@ -25017,77 +25296,100 @@ impl Render for Workspace {
         let lan_share_enabled = self.session.setting("lan.share") == Some("1");
         let lan_share_active = self.lan_share_active;
         let lan_share_notice = self.lan_share_notice.clone();
-        let mcp_logs: Vec<serde_json::Value> = self
-            .session
-            .setting("gpui.mcp.log")
-            .and_then(|value| serde_json::from_str(value).ok())
-            .unwrap_or_default();
-        let sync_peers = self.session.sync_peers();
-        let sync_logs = self.session.sync_log();
-        let sync_auto = self.session.sync_auto();
-        let sync_offline_count = sync_peers
-            .iter()
-            .filter(|peer| {
-                quire_core::services::sync::engine::now_unix().saturating_sub(peer.last_seen) > 15
-            })
-            .count();
+        // These feed only the settings sheet; parsing the logs on every frame
+        // of a closed dialog was pure waste.
+        let (mcp_logs, sync_logs, sync_auto, sync_offline_count, sync_peers) = if self
+            .theme_picker_open
+        {
+            let mcp_logs: Vec<serde_json::Value> = self
+                .session
+                .setting("gpui.mcp.log")
+                .and_then(|value| serde_json::from_str(value).ok())
+                .unwrap_or_default();
+            let sync_peers = self.session.sync_peers();
+            let offline_count = sync_peers
+                .iter()
+                .filter(|peer| {
+                    quire_core::services::sync::engine::now_unix().saturating_sub(peer.last_seen)
+                        > 15
+                })
+                .count();
+            (
+                mcp_logs,
+                self.session.sync_log(),
+                self.session.sync_auto(),
+                offline_count,
+                sync_peers,
+            )
+        } else {
+            (Vec::new(), Vec::new(), false, 0, Vec::new())
+        };
         let sync_status = self.sync_status.clone();
         let sync_device_name = self
             .session
             .setting("sync.device-name")
             .unwrap_or("Quire")
             .to_owned();
-        let backlinks_count = self
-            .session
-            .repo
-            .reference_count(self.session.page.id)
-            .unwrap_or(0);
-        let sync_sources = self
-            .session
-            .pages
-            .iter()
-            .filter(|page| !page.template)
-            .flat_map(|page| {
-                let page_id = page.id;
-                let title = page.title.clone();
-                self.session
-                    .document
-                    .page_blocks(page_id)
-                    .iter()
-                    .filter(|block| {
-                        matches!(
-                            block.kind,
-                            BlockKind::Paragraph
-                                | BlockKind::Heading1
-                                | BlockKind::Heading2
-                                | BlockKind::Heading3
-                                | BlockKind::Bullet
-                                | BlockKind::Numbered
-                                | BlockKind::Todo
-                                | BlockKind::Quote
-                                | BlockKind::Code
-                                | BlockKind::Callout
-                                | BlockKind::Toggle
-                        ) && !block.text.trim().is_empty()
-                    })
-                    .map(move |block| (page_id, title.clone(), block.id, block.text.clone()))
-            })
-            .take(20)
-            .collect::<Vec<_>>();
-        let page_candidates = self
-            .session
-            .pages
-            .iter()
-            .filter(|page| page.id != self.session.page.id && !page.template)
-            .map(|page| (page.id, page.title.clone()))
-            .collect::<Vec<_>>();
+        let backlinks_count = if self.organizer_open {
+            0
+        } else {
+            self.session
+                .repo
+                .reference_count(self.session.page.id)
+                .unwrap_or(0)
+        };
+        // The command palette is the only consumer, and the scan walks every
+        // page's blocks; building it on every frame made typing anywhere pay
+        // for a closed overlay.
+        let (sync_sources, page_candidates) = if self.command_palette_open {
+            let sources = self
+                .session
+                .pages
+                .iter()
+                .filter(|page| !page.template)
+                .flat_map(|page| {
+                    let page_id = page.id;
+                    let title = page.title.clone();
+                    self.session
+                        .document
+                        .page_blocks(page_id)
+                        .iter()
+                        .filter(|block| {
+                            matches!(
+                                block.kind,
+                                BlockKind::Paragraph
+                                    | BlockKind::Heading1
+                                    | BlockKind::Heading2
+                                    | BlockKind::Heading3
+                                    | BlockKind::Bullet
+                                    | BlockKind::Numbered
+                                    | BlockKind::Todo
+                                    | BlockKind::Quote
+                                    | BlockKind::Code
+                                    | BlockKind::Callout
+                                    | BlockKind::Toggle
+                            ) && !block.text.trim().is_empty()
+                        })
+                        .map(move |block| (page_id, title.clone(), block.id, block.text.clone()))
+                })
+                .take(20)
+                .collect::<Vec<_>>();
+            let candidates = self
+                .session
+                .pages
+                .iter()
+                .filter(|page| page.id != self.session.page.id && !page.template)
+                .map(|page| (page.id, page.title.clone()))
+                .collect::<Vec<_>>();
+            (sources, candidates)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let theme_options = if self.theme_picker_open {
-            let palettes: Vec<Palette> =
-                serde_json::from_str(include_str!("palettes.json")).expect("checked-in palettes");
             let mut system_palette = Palette::load("system");
             system_palette.id = "system".into();
             let palettes = std::iter::once(system_palette)
-                .chain(palettes)
+                .chain(Palette::all().iter().cloned())
                 .collect::<Vec<_>>();
             palettes
                 .into_iter()
@@ -27189,34 +27491,48 @@ impl Render for Workspace {
             } else {
                 div().id("find-bar-closed")
             };
-        let rows = self.visible_document_blocks();
-        let mut notes = (if self.organizer_trash {
-            self.session.organizer.trashed_notes().collect::<Vec<_>>()
+        // Walking every block and its ancestors is only needed for the
+        // document view; the organizer and its overlays never ask for it.
+        let rows = if self.organizer_open {
+            Vec::new()
         } else {
-            self.session.organizer.live_notes().collect::<Vec<_>>()
-        })
-        .into_iter()
-        .cloned()
-        .filter(|note| {
-            note.ref_note.is_none()
-                && (self.organizer_trash || !self.session.note_delete_is_pending(note.id))
-                && self.organizer_tag.as_ref().is_none_or(|path| {
-                    note.tags
-                        .iter()
-                        .any(|tag| organizer_tag_matches_path(tag, path))
-                })
-                && !organizer_tags_exclude(&note.tags, &self.organizer_excluded_tags)
-                && (self.search_query.trim().is_empty()
-                    || note
-                        .title
-                        .to_lowercase()
-                        .contains(&self.search_query.to_lowercase())
-                    || note
-                        .body
-                        .to_lowercase()
-                        .contains(&self.search_query.to_lowercase()))
-        })
-        .collect::<Vec<_>>();
+            self.visible_document_blocks()
+        };
+        let organizer_notes_active = self.organizer_open && !self.organizer_tasks;
+        let organizer_tasks_active = self.organizer_open && self.organizer_tasks;
+        // The settings dialog borrows the same query field for its own search;
+        // an open settings sheet must not make the notes behind it filter (and
+        // lowercase every body) on each keystroke.
+        let note_query = if self.theme_picker_open {
+            String::new()
+        } else {
+            self.search_query.trim().to_lowercase()
+        };
+        let mut notes = if organizer_notes_active {
+            (if self.organizer_trash {
+                self.session.organizer.trashed_notes().collect::<Vec<_>>()
+            } else {
+                self.session.organizer.live_notes().collect::<Vec<_>>()
+            })
+            .into_iter()
+            .filter(|note| {
+                note.ref_note.is_none()
+                    && (self.organizer_trash || !self.session.note_delete_is_pending(note.id))
+                    && self.organizer_tag.as_ref().is_none_or(|path| {
+                        note.tags
+                            .iter()
+                            .any(|tag| organizer_tag_matches_path(tag, path))
+                    })
+                    && !organizer_tags_exclude(&note.tags, &self.organizer_excluded_tags)
+                    && (note_query.is_empty()
+                        || note.title.to_lowercase().contains(&note_query)
+                        || note.body.to_lowercase().contains(&note_query))
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let note_count = notes.len();
         sort_organizer_notes(&mut notes, self.note_sort_mode);
         if self.note_sort_mode == 3 && !self.note_manual_order.is_empty() {
@@ -27228,25 +27544,36 @@ impl Render for Workspace {
             });
         }
         let visible_note_ids = notes.iter().map(|note| note.id).collect::<Vec<_>>();
+        // Reordering or filtering changes the rows the list holds; the old
+        // measurements belong to different notes then.
+        if organizer_notes_active && self.organizer_note_ids != visible_note_ids {
+            self.organizer_note_list.reset(visible_note_ids.len());
+            self.organizer_note_ids = visible_note_ids.clone();
+        }
         let note_now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-        let note_recent_count = self
-            .session
-            .organizer
-            .live_notes()
-            .filter(|note| note.ref_note.is_none() && !self.session.note_delete_is_pending(note.id))
-            .filter(|note| note_now.saturating_sub(note.edited).max(0) <= 7 * 86400)
-            .count();
+        let note_recent_count = if organizer_notes_active {
+            self.session
+                .organizer
+                .live_notes()
+                .filter(|note| {
+                    note.ref_note.is_none() && !self.session.note_delete_is_pending(note.id)
+                })
+                .filter(|note| note_now.saturating_sub(note.edited).max(0) <= 7 * 86400)
+                .count()
+        } else {
+            0
+        };
         let mut note_tag_counts = BTreeMap::<String, usize>::new();
-        for note in
-            self.session.organizer.live_notes().filter(|note| {
+        if organizer_notes_active {
+            for note in self.session.organizer.live_notes().filter(|note| {
                 note.ref_note.is_none() && !self.session.note_delete_is_pending(note.id)
-            })
-        {
-            for tag in &note.tags {
-                *note_tag_counts.entry(tag.clone()).or_default() += 1;
+            }) {
+                for tag in &note.tags {
+                    *note_tag_counts.entry(tag.clone()).or_default() += 1;
+                }
             }
         }
         let note_tag_total = note_tag_counts.len();
@@ -27283,196 +27610,43 @@ impl Render for Workspace {
         } else {
             ((organizer_width - 40.) / 3. - 8.).clamp(220., 340.)
         };
-        let note_rows = notes
-            .into_iter()
-            .enumerate()
-            .map(|(index, note)| {
-                let id = note.id;
-                let selected = self.selected_note == Some(id);
-                let picked = self.selected_note_ids.contains(&id);
-                let pinned = note.pinned;
-                let note_drop_enabled = !self.organizer_trash && !self.note_multi_select;
-                let age = note_now.saturating_sub(note.edited).max(0);
-                let when = if age < 60 {
-                    "刚刚".to_owned()
-                } else if age < 3600 {
-                    format!("{} 分钟前", age / 60)
-                } else if age < 86400 {
-                    format!("{} 小时前", age / 3600)
-                } else {
-                    format!("{} 天前", age / 86400)
-                };
-                let title = if note.title.trim().is_empty() {
-                    note.body
-                        .lines()
-                        .find(|line| !line.trim().is_empty())
-                        .unwrap_or("空白笔记")
-                        .trim()
-                        .to_owned()
-                } else {
-                    note.title.clone()
-                };
-                // 笔记卡不区分标题/正文：标题字段与正文合并成一段统一文本，超长省略。
-                let content = match (note.title.trim().is_empty(), note.body.trim().is_empty()) {
-                    (true, true) => String::new(),
-                    (true, false) => note.body.trim().to_owned(),
-                    (false, true) => note.title.trim().to_owned(),
-                    (false, false) => format!("{}\n{}", note.title.trim(), note.body.trim()),
-                };
-                let tags = note.tags.clone();
-                div()
-                    .id(SharedString::from(format!("organizer-note-{id:?}")))
-                    .debug_selector(move || format!("organizer-note-{id:?}"))
-                    .w_full()
-                    .min_w_0()
-                    .when(self.organizer_note_board_mode, |card| {
-                        card.flex_none()
-                            .w(px(note_card_width))
-                            .h(px(270.))
-                            .overflow_hidden()
+        let note_rows = if organizer_notes_active {
+            let notes = std::rc::Rc::new(notes);
+            let weak = cx.entity().downgrade();
+            list(
+                self.organizer_note_list.clone(),
+                move |index, _window, app| {
+                    let notes = notes.clone();
+                    weak.update(app, |this, cx| {
+                        this.organizer_note_row(index, &notes[index], note_now, note_card_width, cx)
                     })
-                    .px(px(24.))
-                    .py(px(15.))
-                    .border_b_1()
-                    .border_color(if selected || picked {
-                        accent.opacity(0.7)
-                    } else {
-                        Palette::color(&p.border).opacity(0.55)
+                    .unwrap_or_else(|_| div().into_any_element())
+                },
+            )
+            .flex_1()
+            .min_h_0()
+            .into_any_element()
+        } else {
+            div().flex_1().min_h_0().into_any_element()
+        };
+        let mut note_replies =
+            if organizer_notes_active && self.note_detail_open && self.selected_note.is_some() {
+                self.selected_note
+                    .map(|parent| {
+                        self.session
+                            .organizer
+                            .live_notes()
+                            .filter(|note| {
+                                note.ref_note == Some(parent)
+                                    && !self.session.note_delete_is_pending(note.id)
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>()
                     })
-                    .bg(if selected || picked {
-                        accent.opacity(0.08)
-                    } else {
-                        Hsla::transparent_black()
-                    })
-                    .cursor_pointer()
-                    .hover(|row| row.bg(Palette::color(&p.elevated).opacity(0.42)))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.select_note(id, window, cx)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event, window, cx| {
-                            this.open_organizer_context_from_mouse(0, id.0, event, window, cx)
-                        }),
-                    )
-                    .can_drop(move |value, _, _| {
-                        note_drop_enabled && value.downcast_ref::<OrganizerNoteDrag>().is_some()
-                    })
-                    .on_drop(
-                        cx.listener(move |this, drag: &OrganizerNoteDrag, window, cx| {
-                            this.move_note_to_index(drag.note, index, window, cx);
-                        }),
-                    )
-                    .when(note_drop_enabled, |row| {
-                        let drag = OrganizerNoteDrag { note: id };
-                        let drag_title = title.clone();
-                        row.on_drag(drag, move |_, _, _, cx| {
-                            let title = drag_title.clone();
-                            cx.new(|_| OrganizerTaskDragPreview { title, count: 1 })
-                        })
-                    })
-                    .flex()
-                    .items_start()
-                    .gap(px(16.))
-                    .when(self.note_multi_select, |row| {
-                        row.child(
-                            div()
-                                .w(px(18.))
-                                .h(px(18.))
-                                .mt(px(3.))
-                                .rounded(px(4.))
-                                .border_1()
-                                .border_color(if picked { accent } else { muted })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(accent)
-                                .child(if picked { "✓" } else { "" }),
-                        )
-                    })
-                    .child(
-                        div()
-                            .w(px(74.))
-                            .flex_shrink_0()
-                            .pt(px(3.))
-                            .text_size(px(11.))
-                            .text_color(muted)
-                            .child(when),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(7.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_start()
-                                    .gap(px(8.))
-                                    .child(if content.is_empty() {
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(px(12.))
-                                            .text_color(muted)
-                                            .child("空白笔记")
-                                    } else {
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .text_size(px(14.))
-                                            .line_height(px(20.))
-                                            .text_color(text)
-                                            .text_ellipsis()
-                                            .line_clamp(3)
-                                            .child(content)
-                                    })
-                                    .when(pinned && !self.organizer_trash, |row| {
-                                        row.child(
-                                            div().text_size(px(11.)).text_color(accent).child("★"),
-                                        )
-                                    }),
-                            )
-                            .when(!tags.is_empty(), |body| {
-                                body.child(div().flex().flex_wrap().gap(px(8.)).children(
-                                    tags.into_iter().map(|tag| {
-                                        let path = tag.clone();
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "note-tag-{}-{tag}",
-                                                id.0
-                                            )))
-                                            .text_size(px(11.))
-                                            .text_color(accent)
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                cx.stop_propagation();
-                                                this.toggle_organizer_tag(path.clone(), window, cx)
-                                            }))
-                                            .child(format!("#{tag}"))
-                                    }),
-                                ))
-                            }),
-                    )
-            })
-            .collect::<Vec<_>>();
-        let mut note_replies = self
-            .selected_note
-            .map(|parent| {
-                self.session
-                    .organizer
-                    .live_notes()
-                    .filter(|note| {
-                        note.ref_note == Some(parent)
-                            && !self.session.note_delete_is_pending(note.id)
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
         note_replies.sort_by_key(|reply| (reply.created, reply.id));
         let now_seconds = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -27524,64 +27698,65 @@ impl Render for Workspace {
             })
             .collect::<Vec<_>>();
         let note_reply_count = note_reply_views.len();
-        let mut tasks = (if self.organizer_trash {
-            self.session.organizer.trashed_tasks().collect::<Vec<_>>()
+        // Lowercased once for the same reason as the notes filter, and empty
+        // while settings owns the search field.
+        let task_query = if self.theme_picker_open {
+            String::new()
         } else {
-            self.session.organizer.live_tasks().collect::<Vec<_>>()
-        })
-        .into_iter()
-        .filter(|task| {
-            if !self.organizer_trash && self.session.task_delete_is_pending(task.id) {
-                return false;
-            }
-            if self.organizer_trash {
-                return self.organizer_tag.as_ref().is_none_or(|path| {
-                    task.tags
-                        .iter()
-                        .any(|tag| organizer_tag_matches_path(tag, path))
-                }) && !organizer_tags_exclude(&task.tags, &self.organizer_excluded_tags)
-                    && (self.search_query.trim().is_empty()
-                        || task
-                            .title
-                            .to_lowercase()
-                            .contains(&self.search_query.to_lowercase())
-                        || task
-                            .notes
-                            .to_lowercase()
-                            .contains(&self.search_query.to_lowercase()));
-            }
-            let in_scope = self.organizer_board_mode
-                || self
-                    .selected_task_smart_view
-                    .map_or(task.list == self.selected_task_list, |view| {
-                        self.task_matches_smart_view(task, view)
-                    });
-            in_scope
-                && self.organizer_tag.as_ref().is_none_or(|path| {
-                    task.tags
-                        .iter()
-                        .any(|tag| organizer_tag_matches_path(tag, path))
-                })
-                && !organizer_tags_exclude(&task.tags, &self.organizer_excluded_tags)
-                && (self.search_query.trim().is_empty()
-                    || task
-                        .title
-                        .to_lowercase()
-                        .contains(&self.search_query.to_lowercase())
-                    || task
-                        .notes
-                        .to_lowercase()
-                        .contains(&self.search_query.to_lowercase()))
-                && if self.organizer_board_mode {
-                    !task.done
-                } else {
-                    self.selected_task_smart_view == Some(4) && task.done
-                        || self.selected_task_smart_view != Some(4)
-                            && (!task.done || self.show_task_done)
+            self.search_query.trim().to_lowercase()
+        };
+        let mut tasks = if organizer_tasks_active {
+            (if self.organizer_trash {
+                self.session.organizer.trashed_tasks().collect::<Vec<_>>()
+            } else {
+                self.session.organizer.live_tasks().collect::<Vec<_>>()
+            })
+            .into_iter()
+            .filter(|task| {
+                if !self.organizer_trash && self.session.task_delete_is_pending(task.id) {
+                    return false;
                 }
-        })
-        .cloned()
-        .collect::<Vec<_>>();
+                if self.organizer_trash {
+                    return self.organizer_tag.as_ref().is_none_or(|path| {
+                        task.tags
+                            .iter()
+                            .any(|tag| organizer_tag_matches_path(tag, path))
+                    }) && !organizer_tags_exclude(
+                        &task.tags,
+                        &self.organizer_excluded_tags,
+                    ) && (task_query.is_empty()
+                        || task.title.to_lowercase().contains(&task_query)
+                        || task.notes.to_lowercase().contains(&task_query));
+                }
+                let in_scope = self.organizer_board_mode
+                    || self
+                        .selected_task_smart_view
+                        .map_or(task.list == self.selected_task_list, |view| {
+                            self.task_matches_smart_view(task, view)
+                        });
+                in_scope
+                    && self.organizer_tag.as_ref().is_none_or(|path| {
+                        task.tags
+                            .iter()
+                            .any(|tag| organizer_tag_matches_path(tag, path))
+                    })
+                    && !organizer_tags_exclude(&task.tags, &self.organizer_excluded_tags)
+                    && (task_query.is_empty()
+                        || task.title.to_lowercase().contains(&task_query)
+                        || task.notes.to_lowercase().contains(&task_query))
+                    && if self.organizer_board_mode {
+                        !task.done
+                    } else {
+                        self.selected_task_smart_view == Some(4) && task.done
+                            || self.selected_task_smart_view != Some(4)
+                                && (!task.done || self.show_task_done)
+                    }
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let task_count = tasks.len();
         let task_view_title = if self.organizer_board_mode {
             "任务看板".to_owned()
@@ -27603,265 +27778,281 @@ impl Render for Workspace {
                 .map(|list| list.name.clone())
                 .unwrap_or_else(|| "收集箱".to_owned())
         };
-        let completed_task_count = self
-            .session
-            .organizer
-            .live_tasks()
-            .filter(|task| {
-                !self.session.task_delete_is_pending(task.id)
-                    && task.done
-                    && self.organizer_tag.as_ref().is_none_or(|path| {
-                        task.tags
-                            .iter()
-                            .any(|tag| organizer_tag_matches_path(tag, path))
-                    })
-                    && !organizer_tags_exclude(&task.tags, &self.organizer_excluded_tags)
-            })
-            .count();
+        let completed_task_count = if organizer_tasks_active {
+            self.session
+                .organizer
+                .live_tasks()
+                .filter(|task| {
+                    !self.session.task_delete_is_pending(task.id)
+                        && task.done
+                        && self.organizer_tag.as_ref().is_none_or(|path| {
+                            task.tags
+                                .iter()
+                                .any(|tag| organizer_tag_matches_path(tag, path))
+                        })
+                        && !organizer_tags_exclude(&task.tags, &self.organizer_excluded_tags)
+                })
+                .count()
+        } else {
+            0
+        };
         sort_organizer_tasks(&mut tasks, self.task_sort);
         let board_tasks = tasks.clone();
         let visible_task_ids = tasks.iter().map(|task| task.id).collect::<Vec<_>>();
         let today = quire_core::core::date::today_iso();
-        let task_rows = tasks
-            .into_iter()
-            .map(|task| {
-                let id = task.id;
-                let done = task.done;
-                let selected = self.selected_task == Some(id);
-                let picked = self.selected_task_ids.contains(&id);
-                let task_tags = task.tags.clone();
-                let subtask_total = task.subtasks.len();
-                let subtask_done = task.subtasks.iter().filter(|item| item.done).count();
-                let overdue = !done && task.due.as_deref().is_some_and(|due| due < today.as_str());
-                let due_label = task.due.as_deref().map(|due| {
-                    if due == today {
-                        "今天".to_owned()
-                    } else {
-                        due.to_owned()
-                    }
-                });
-                let priority_color = match task.priority {
-                    Priority::High => Hsla::from(rgb(0xe05b61)),
-                    Priority::Medium => Hsla::from(rgb(0xdba544)),
-                    Priority::Low => Hsla::from(rgb(0x5f91dc)),
-                    Priority::None => muted.opacity(0.75),
-                };
-                let title = if task.title.trim().is_empty() {
-                    "无标题任务".to_owned()
-                } else {
-                    task.title
-                };
-                let drag_title = title.clone();
-                let drag_tasks = if self.task_multi_select && picked {
-                    visible_task_ids
-                        .iter()
-                        .copied()
-                        .filter(|id| self.selected_task_ids.contains(id))
-                        .collect::<Vec<_>>()
-                } else {
-                    vec![id]
-                };
-                let drag_source_lists = drag_tasks
-                    .iter()
-                    .filter_map(|id| self.session.organizer.task(*id).map(|task| task.list))
-                    .collect::<Vec<_>>();
-                let menu_visible = selected || self.hovered_task == Some(id);
-                let mut row = div()
-                    .id(SharedString::from(format!("organizer-task-{id:?}")))
-                    .w_full()
-                    .px(px(12.))
-                    .py(px(11.))
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(Palette::color(&p.border))
-                    .bg(if selected || self.task_multi_select && picked {
-                        accent.opacity(0.10)
-                    } else {
-                        Palette::color(&p.elevated)
-                    })
-                    .cursor_pointer()
-                    .text_color(text)
-                    .hover(|row| row.bg(Palette::color(&p.elevated2)))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.select_task(id, window, cx)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event, window, cx| {
-                            this.open_organizer_context_from_mouse(1, id.0, event, window, cx)
-                        }),
-                    )
-                    .on_hover(cx.listener(move |this, hovered, _, cx| {
-                        if *hovered {
-                            this.hovered_task = Some(id);
-                        } else if this.hovered_task == Some(id) {
-                            this.hovered_task = None;
+        let task_rows = if organizer_tasks_active && !self.organizer_board_mode {
+            tasks
+                .into_iter()
+                .map(|task| {
+                    let id = task.id;
+                    let done = task.done;
+                    let selected = self.selected_task == Some(id);
+                    let picked = self.selected_task_ids.contains(&id);
+                    let task_tags = task.tags.clone();
+                    let subtask_total = task.subtasks.len();
+                    let subtask_done = task.subtasks.iter().filter(|item| item.done).count();
+                    let overdue =
+                        !done && task.due.as_deref().is_some_and(|due| due < today.as_str());
+                    let due_label = task.due.as_deref().map(|due| {
+                        if due == today {
+                            "今天".to_owned()
+                        } else {
+                            due.to_owned()
                         }
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("organizer-task-done-{id:?}")))
-                                    .w(px(18.))
-                                    .h(px(18.))
-                                    .flex_shrink_0()
-                                    .rounded(px(if self.task_multi_select { 4. } else { 9. }))
-                                    .border_1()
-                                    .border_color(if self.task_multi_select {
-                                        accent
-                                    } else {
-                                        priority_color
-                                    })
-                                    .bg(if done || self.task_multi_select && picked {
-                                        accent
-                                    } else {
-                                        Hsla::transparent_black()
-                                    })
-                                    .text_color(rgb(0xffffff))
-                                    .text_size(px(11.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        if this.task_multi_select {
-                                            this.toggle_task_multi_select(id, cx);
-                                        } else if !this.organizer_trash {
-                                            this.toggle_task_done(id, window, cx);
-                                        }
-                                    }))
-                                    .child(if self.task_multi_select {
-                                        if picked { "✓" } else { "" }
-                                    } else if done {
-                                        "✓"
-                                    } else {
-                                        ""
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(14.))
-                                    .text_color(if done { muted } else { text })
-                                    .child(title),
-                            )
-                            .when(self.organizer_trash, |row| {
-                                row.child(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "organizer-task-trash-{id:?}"
-                                        )))
-                                        .text_size(px(11.))
-                                        .text_color(accent)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.restore_task(id, window, cx)
-                                        }))
-                                        .child("恢复"),
-                                )
+                    });
+                    let priority_color = match task.priority {
+                        Priority::High => Hsla::from(rgb(0xe05b61)),
+                        Priority::Medium => Hsla::from(rgb(0xdba544)),
+                        Priority::Low => Hsla::from(rgb(0x5f91dc)),
+                        Priority::None => muted.opacity(0.75),
+                    };
+                    let title = if task.title.trim().is_empty() {
+                        "无标题任务".to_owned()
+                    } else {
+                        task.title
+                    };
+                    let drag_title = title.clone();
+                    let drag_tasks = if self.task_multi_select && picked {
+                        visible_task_ids
+                            .iter()
+                            .copied()
+                            .filter(|id| self.selected_task_ids.contains(id))
+                            .collect::<Vec<_>>()
+                    } else {
+                        vec![id]
+                    };
+                    let drag_source_lists = drag_tasks
+                        .iter()
+                        .filter_map(|id| self.session.organizer.task(*id).map(|task| task.list))
+                        .collect::<Vec<_>>();
+                    let menu_visible = selected || self.hovered_task == Some(id);
+                    let mut row = div()
+                        .id(SharedString::from(format!("organizer-task-{id:?}")))
+                        .w_full()
+                        .px(px(12.))
+                        .py(px(11.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(Palette::color(&p.border))
+                        .bg(if selected || self.task_multi_select && picked {
+                            accent.opacity(0.10)
+                        } else {
+                            Palette::color(&p.elevated)
+                        })
+                        .cursor_pointer()
+                        .text_color(text)
+                        .hover(|row| row.bg(Palette::color(&p.elevated2)))
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.select_task(id, window, cx)
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event, window, cx| {
+                                this.open_organizer_context_from_mouse(1, id.0, event, window, cx)
+                            }),
+                        )
+                        .on_hover(cx.listener(move |this, hovered, _, cx| {
+                            if *hovered {
+                                this.hovered_task = Some(id);
+                            } else if this.hovered_task == Some(id) {
+                                this.hovered_task = None;
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
                                 .child(
                                     div()
                                         .id(SharedString::from(format!(
-                                            "organizer-task-purge-{id:?}"
+                                            "organizer-task-done-{id:?}"
                                         )))
-                                        .text_size(px(11.))
-                                        .text_color(rgb(0xe5534b))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.purge_task(id, window, cx)
-                                        }))
-                                        .child("彻底删除"),
-                                )
-                            })
-                            .when(!self.organizer_trash && !self.task_multi_select, |row| {
-                                row.child(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "organizer-task-menu-{id:?}"
-                                        )))
-                                        .w(px(24.))
-                                        .h(px(24.))
+                                        .w(px(18.))
+                                        .h(px(18.))
                                         .flex_shrink_0()
+                                        .rounded(px(if self.task_multi_select { 4. } else { 9. }))
+                                        .border_1()
+                                        .border_color(if self.task_multi_select {
+                                            accent
+                                        } else {
+                                            priority_color
+                                        })
+                                        .bg(if done || self.task_multi_select && picked {
+                                            accent
+                                        } else {
+                                            Hsla::transparent_black()
+                                        })
+                                        .text_color(rgb(0xffffff))
+                                        .text_size(px(11.))
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .opacity(if menu_visible { 1. } else { 0. })
-                                        .rounded(px(4.))
-                                        .text_color(muted)
-                                        .hover(|button| {
-                                            button.bg(Palette::color(&p.bg).opacity(0.25))
-                                        })
-                                        .on_click(cx.listener(
-                                            move |this, event: &ClickEvent, window, cx| {
-                                                cx.stop_propagation();
-                                                this.open_organizer_context_from_click(
-                                                    1, id.0, event, window, cx,
-                                                )
-                                            },
-                                        ))
-                                        .child("⋯"),
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            if this.task_multi_select {
+                                                this.toggle_task_multi_select(id, cx);
+                                            } else if !this.organizer_trash {
+                                                this.toggle_task_done(id, window, cx);
+                                            }
+                                        }))
+                                        .child(if self.task_multi_select {
+                                            if picked { "✓" } else { "" }
+                                        } else if done {
+                                            "✓"
+                                        } else {
+                                            ""
+                                        }),
                                 )
-                            }),
-                    )
-                    .when(
-                        due_label.is_some() || !task_tags.is_empty() || subtask_total > 0,
-                        |row| {
-                            row.child(
-                                div()
-                                    .pl(px(28.))
-                                    .mt(px(5.))
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .text_size(px(11.))
-                                    .text_color(muted)
-                                    .when_some(due_label, |meta, due| {
-                                        meta.child(
-                                            div()
-                                                .text_color(if overdue {
-                                                    Hsla::from(rgb(0xe05b61))
-                                                } else {
-                                                    muted
-                                                })
-                                                .child(format!("◷ {due}")),
-                                        )
-                                    })
-                                    .children(task_tags.into_iter().map(|tag| {
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(14.))
+                                        .text_color(if done { muted } else { text })
+                                        .child(title),
+                                )
+                                .when(self.organizer_trash, |row| {
+                                    row.child(
                                         div()
-                                            .text_color(accent.opacity(0.85))
-                                            .child(format!("#{tag}"))
-                                    }))
-                                    .when(subtask_total > 0, |meta| {
-                                        meta.child(format!("☑ {subtask_done}/{subtask_total}"))
-                                    }),
-                            )
-                        },
-                    );
-                if !self.organizer_trash {
-                    let drag = OrganizerTaskDrag {
-                        tasks: drag_tasks,
-                        source_lists: drag_source_lists,
-                        title: drag_title,
-                    };
-                    row = row.on_drag(drag, |drag, _, _, cx| {
-                        cx.new(|_| OrganizerTaskDragPreview {
-                            title: drag.title.clone(),
-                            count: drag.tasks.len(),
-                        })
-                    });
-                }
-                row
-            })
-            .collect::<Vec<_>>();
-        let mut task_lists = self.session.organizer.lists.clone();
+                                            .id(SharedString::from(format!(
+                                                "organizer-task-trash-{id:?}"
+                                            )))
+                                            .text_size(px(11.))
+                                            .text_color(accent)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.restore_task(id, window, cx)
+                                            }))
+                                            .child("恢复"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "organizer-task-purge-{id:?}"
+                                            )))
+                                            .text_size(px(11.))
+                                            .text_color(rgb(0xe5534b))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.purge_task(id, window, cx)
+                                            }))
+                                            .child("彻底删除"),
+                                    )
+                                })
+                                .when(!self.organizer_trash && !self.task_multi_select, |row| {
+                                    row.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "organizer-task-menu-{id:?}"
+                                            )))
+                                            .w(px(24.))
+                                            .h(px(24.))
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .opacity(if menu_visible { 1. } else { 0. })
+                                            .rounded(px(4.))
+                                            .text_color(muted)
+                                            .hover(|button| {
+                                                button.bg(Palette::color(&p.bg).opacity(0.25))
+                                            })
+                                            .on_click(cx.listener(
+                                                move |this, event: &ClickEvent, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.open_organizer_context_from_click(
+                                                        1, id.0, event, window, cx,
+                                                    )
+                                                },
+                                            ))
+                                            .child("⋯"),
+                                    )
+                                }),
+                        )
+                        .when(
+                            due_label.is_some() || !task_tags.is_empty() || subtask_total > 0,
+                            |row| {
+                                row.child(
+                                    div()
+                                        .pl(px(28.))
+                                        .mt(px(5.))
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .text_size(px(11.))
+                                        .text_color(muted)
+                                        .when_some(due_label, |meta, due| {
+                                            meta.child(
+                                                div()
+                                                    .text_color(if overdue {
+                                                        Hsla::from(rgb(0xe05b61))
+                                                    } else {
+                                                        muted
+                                                    })
+                                                    .child(format!("◷ {due}")),
+                                            )
+                                        })
+                                        .children(task_tags.into_iter().map(|tag| {
+                                            div()
+                                                .text_color(accent.opacity(0.85))
+                                                .child(format!("#{tag}"))
+                                        }))
+                                        .when(subtask_total > 0, |meta| {
+                                            meta.child(format!("☑ {subtask_done}/{subtask_total}"))
+                                        }),
+                                )
+                            },
+                        );
+                    if !self.organizer_trash {
+                        let drag = OrganizerTaskDrag {
+                            tasks: drag_tasks,
+                            source_lists: drag_source_lists,
+                            title: drag_title,
+                        };
+                        row = row.on_drag(drag, |drag, _, _, cx| {
+                            cx.new(|_| OrganizerTaskDragPreview {
+                                title: drag.title.clone(),
+                                count: drag.tasks.len(),
+                            })
+                        });
+                    }
+                    row
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let mut task_lists = if organizer_tasks_active {
+            self.session.organizer.lists.clone()
+        } else {
+            Vec::new()
+        };
         task_lists.sort_by_key(|list| list.ord);
         let mut board_heads = vec![(
             quire_core::core::organizer::ListId::INBOX,
@@ -27873,319 +28064,336 @@ impl Render for Workspace {
                 .iter()
                 .map(|list| (list.id, list.name.clone(), Some(list.color.slot()))),
         );
-        let board_columns = board_heads
-            .into_iter()
-            .map(|(list_id, list_name, list_color)| {
-                let cards = board_tasks
-                    .iter()
-                    .filter(|task| task.list == list_id && !task.done)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let card_count = cards.len();
-                let card_views = uniform_list(
-                    SharedString::from(format!("organizer-board-cards-{list_id:?}")),
-                    card_count,
-                    cx.processor(move |this, range: Range<usize>, _window, cx| {
-                        let p = Palette::load(&this.theme_choice);
-                        let accent = Palette::color(&p.accent);
-                        let muted = Palette::color(&p.muted);
-                        let border = Palette::color(&p.border);
-                        let elevated = Palette::color(&p.elevated);
-                        let elevated2 = Palette::color(&p.elevated2);
-                        let bg = Palette::color(&p.bg);
-                        let today = quire_core::core::date::today_iso();
-                        cards[range]
-                            .iter()
-                            .map(|task| {
-                                let id = task.id;
-                                let title = if task.title.trim().is_empty() {
-                                    "无标题任务".to_owned()
-                                } else {
-                                    task.title.clone()
-                                };
-                                let selected = this.selected_task == Some(id);
-                                let drag = OrganizerTaskDrag {
-                                    tasks: vec![id],
-                                    source_lists: vec![task.list],
-                                    title: title.clone(),
-                                };
-                                div()
-                                    .id(SharedString::from(format!("organizer-board-task-{id:?}")))
-                                    .w_full()
-                                    .h(px(82.))
-                                    .mb(px(8.))
-                                    .p(px(9.))
-                                    .rounded(px(8.))
-                                    .border_1()
-                                    .border_color(if selected { accent } else { border })
-                                    .bg(if selected {
-                                        accent.opacity(0.12)
+        let board_columns = if organizer_tasks_active && self.organizer_board_mode {
+            board_heads
+                .into_iter()
+                .map(|(list_id, list_name, list_color)| {
+                    let cards = board_tasks
+                        .iter()
+                        .filter(|task| task.list == list_id && !task.done)
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    let card_count = cards.len();
+                    let card_views = uniform_list(
+                        SharedString::from(format!("organizer-board-cards-{list_id:?}")),
+                        card_count,
+                        cx.processor(move |this, range: Range<usize>, _window, cx| {
+                            let p = Palette::load(&this.theme_choice);
+                            let accent = Palette::color(&p.accent);
+                            let muted = Palette::color(&p.muted);
+                            let border = Palette::color(&p.border);
+                            let elevated = Palette::color(&p.elevated);
+                            let elevated2 = Palette::color(&p.elevated2);
+                            let bg = Palette::color(&p.bg);
+                            let today = quire_core::core::date::today_iso();
+                            cards[range]
+                                .iter()
+                                .map(|task| {
+                                    let id = task.id;
+                                    let title = if task.title.trim().is_empty() {
+                                        "无标题任务".to_owned()
                                     } else {
-                                        elevated2
-                                    })
-                                    .cursor_pointer()
-                                    .hover(|card| card.border_color(accent).bg(elevated))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.select_task(id, window, cx)
-                                    }))
-                                    .on_drag(drag, |drag, _, _, cx| {
-                                        cx.new(|_| OrganizerTaskDragPreview {
-                                            title: drag.title.clone(),
-                                            count: drag.tasks.len(),
+                                        task.title.clone()
+                                    };
+                                    let selected = this.selected_task == Some(id);
+                                    let drag = OrganizerTaskDrag {
+                                        tasks: vec![id],
+                                        source_lists: vec![task.list],
+                                        title: title.clone(),
+                                    };
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "organizer-board-task-{id:?}"
+                                        )))
+                                        .w_full()
+                                        .h(px(82.))
+                                        .mb(px(8.))
+                                        .p(px(9.))
+                                        .rounded(px(8.))
+                                        .border_1()
+                                        .border_color(if selected { accent } else { border })
+                                        .bg(if selected {
+                                            accent.opacity(0.12)
+                                        } else {
+                                            elevated2
                                         })
-                                    })
-                                    .flex()
-                                    .flex_col()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .h(px(30.))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(7.))
-                                            .child(
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "organizer-board-done-{id:?}"
-                                                    )))
-                                                    .w(px(18.))
-                                                    .h(px(18.))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .rounded(px(9.))
-                                                    .border_1()
-                                                    .border_color(muted)
-                                                    .cursor_pointer()
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.toggle_task_done(id, window, cx)
-                                                        },
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .max_h(px(30.))
-                                                    .overflow_hidden()
-                                                    .text_size(px(13.))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(title),
-                                            )
-                                            .when(task.priority != Priority::None, |row| {
-                                                row.child(
-                                                    div()
-                                                        .text_size(px(11.))
-                                                        .text_color(accent)
-                                                        .child("◆"),
-                                                )
-                                            }),
-                                    )
-                                    .when(task.due.is_some() || !task.tags.is_empty(), |card| {
-                                        let mut meta = div()
-                                            .h(px(18.))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.))
-                                            .overflow_hidden()
-                                            .text_size(px(10.))
-                                            .text_color(muted);
-                                        if let Some(due) = task.due.as_deref() {
-                                            meta = meta.child(
-                                                div()
-                                                    .px(px(6.))
-                                                    .rounded(px(8.))
-                                                    .border_1()
-                                                    .border_color(border)
-                                                    .child(if due == today {
-                                                        "今天".to_owned()
-                                                    } else {
-                                                        due.to_owned()
-                                                    }),
-                                            );
-                                        }
-                                        meta = meta.children(task.tags.iter().take(2).map(|tag| {
+                                        .cursor_pointer()
+                                        .hover(|card| card.border_color(accent).bg(elevated))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.select_task(id, window, cx)
+                                        }))
+                                        .on_drag(drag, |drag, _, _, cx| {
+                                            cx.new(|_| OrganizerTaskDragPreview {
+                                                title: drag.title.clone(),
+                                                count: drag.tasks.len(),
+                                            })
+                                        })
+                                        .flex()
+                                        .flex_col()
+                                        .justify_between()
+                                        .child(
                                             div()
-                                                .px(px(6.))
-                                                .rounded(px(8.))
-                                                .bg(bg.opacity(0.4))
-                                                .child(format!("#{tag}"))
-                                        }));
-                                        card.child(meta)
-                                    })
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .flex_1()
-                .min_h_0();
-                let target_is_trash = self.organizer_trash;
-                div()
-                    .id(SharedString::from(format!(
-                        "organizer-board-column-{list_id:?}"
-                    )))
-                    .w(px(260.))
-                    .h_full()
-                    .flex_shrink_0()
-                    .p(px(10.))
-                    .rounded(px(9.))
-                    .border_1()
-                    .border_color(Palette::color(&p.border))
-                    // A light-on-dark 3% fill reads as a surface; the old bg
-                    // fill at 20% vanished against the dark page.
-                    .bg(Palette::color(&p.fg).opacity(0.03))
-                    .flex()
-                    .flex_col()
-                    .gap(px(9.))
-                    .can_drop(move |value, _, _| {
-                        value
-                            .downcast_ref::<OrganizerTaskDrag>()
-                            .is_some_and(|drag| {
-                                organizer_task_drop_accepted(drag, list_id, target_is_trash)
-                            })
-                    })
-                    .on_drop(
-                        cx.listener(move |this, drag: &OrganizerTaskDrag, window, cx| {
-                            this.move_tasks_to_list(&drag.tasks, list_id, window, cx)
+                                                .h(px(30.))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(7.))
+                                                .child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "organizer-board-done-{id:?}"
+                                                        )))
+                                                        .w(px(18.))
+                                                        .h(px(18.))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .rounded(px(9.))
+                                                        .border_1()
+                                                        .border_color(muted)
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.toggle_task_done(
+                                                                    id, window, cx,
+                                                                )
+                                                            },
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .max_h(px(30.))
+                                                        .overflow_hidden()
+                                                        .text_size(px(13.))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .child(title),
+                                                )
+                                                .when(task.priority != Priority::None, |row| {
+                                                    row.child(
+                                                        div()
+                                                            .text_size(px(11.))
+                                                            .text_color(accent)
+                                                            .child("◆"),
+                                                    )
+                                                }),
+                                        )
+                                        .when(task.due.is_some() || !task.tags.is_empty(), |card| {
+                                            let mut meta = div()
+                                                .h(px(18.))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(4.))
+                                                .overflow_hidden()
+                                                .text_size(px(10.))
+                                                .text_color(muted);
+                                            if let Some(due) = task.due.as_deref() {
+                                                meta = meta.child(
+                                                    div()
+                                                        .px(px(6.))
+                                                        .rounded(px(8.))
+                                                        .border_1()
+                                                        .border_color(border)
+                                                        .child(if due == today {
+                                                            "今天".to_owned()
+                                                        } else {
+                                                            due.to_owned()
+                                                        }),
+                                                );
+                                            }
+                                            meta = meta.children(task.tags.iter().take(2).map(
+                                                |tag| {
+                                                    div()
+                                                        .px(px(6.))
+                                                        .rounded(px(8.))
+                                                        .bg(bg.opacity(0.4))
+                                                        .child(format!("#{tag}"))
+                                                },
+                                            ));
+                                            card.child(meta)
+                                        })
+                                })
+                                .collect::<Vec<_>>()
                         }),
                     )
-                    .child(
-                        div()
-                            .h(px(28.))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .when_some(list_color, |header, slot| {
-                                header.child(
+                    .flex_1()
+                    .min_h_0();
+                    let target_is_trash = self.organizer_trash;
+                    div()
+                        .id(SharedString::from(format!(
+                            "organizer-board-column-{list_id:?}"
+                        )))
+                        .w(px(260.))
+                        .h_full()
+                        .flex_shrink_0()
+                        .p(px(10.))
+                        .rounded(px(9.))
+                        .border_1()
+                        .border_color(Palette::color(&p.border))
+                        // A light-on-dark 3% fill reads as a surface; the old bg
+                        // fill at 20% vanished against the dark page.
+                        .bg(Palette::color(&p.fg).opacity(0.03))
+                        .flex()
+                        .flex_col()
+                        .gap(px(9.))
+                        .can_drop(move |value, _, _| {
+                            value
+                                .downcast_ref::<OrganizerTaskDrag>()
+                                .is_some_and(|drag| {
+                                    organizer_task_drop_accepted(drag, list_id, target_is_trash)
+                                })
+                        })
+                        .on_drop(
+                            cx.listener(move |this, drag: &OrganizerTaskDrag, window, cx| {
+                                this.move_tasks_to_list(&drag.tasks, list_id, window, cx)
+                            }),
+                        )
+                        .child(
+                            div()
+                                .h(px(28.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .when_some(list_color, |header, slot| {
+                                    header.child(
+                                        div()
+                                            .text_color(
+                                                Palette::load(&self.theme_choice).block_text(slot),
+                                            )
+                                            .child("●"),
+                                    )
+                                })
+                                .child(
                                     div()
-                                        .text_color(
-                                            Palette::load(&self.theme_choice).block_text(slot),
-                                        )
-                                        .child("●"),
+                                        .flex_1()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(list_name.clone()),
                                 )
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(list_name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(muted)
-                                    .child(card_count.to_string()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "organizer-board-cards-{list_id:?}"
-                            )))
-                            .flex_1()
-                            .min_h_0()
-                            .child(card_views),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "organizer-board-add-{list_id:?}"
-                            )))
-                            .h(px(30.))
-                            .px(px(8.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .text_color(muted)
-                            .hover(|button| button.text_color(text).bg(Palette::color(&p.elevated)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let id = this.session.create_task_in(list_id, "新任务".to_owned());
-                                this.selected_task = Some(id);
-                                this.schedule_save(true, window, cx);
-                                cx.notify();
-                            }))
-                            .child("＋ 添加任务"),
-                    )
-            })
-            .collect::<Vec<_>>();
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(muted)
+                                        .child(card_count.to_string()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "organizer-board-cards-{list_id:?}"
+                                )))
+                                .flex_1()
+                                .min_h_0()
+                                .child(card_views),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "organizer-board-add-{list_id:?}"
+                                )))
+                                .h(px(30.))
+                                .px(px(8.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .text_color(muted)
+                                .hover(|button| {
+                                    button.text_color(text).bg(Palette::color(&p.elevated))
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let id =
+                                        this.session.create_task_in(list_id, "新任务".to_owned());
+                                    this.selected_task = Some(id);
+                                    this.schedule_save(true, window, cx);
+                                    cx.notify();
+                                }))
+                                .child("＋ 添加任务"),
+                        )
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let now_days = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64
             / 86_400;
         let week = quire_core::core::date::to_iso(now_days + 7);
-        let task_smart_view_buttons = [
-            (0, "收集箱"),
-            (1, "今天"),
-            (2, "最近 7 天"),
-            (3, "全部"),
-            (4, "已完成"),
-        ]
-        .into_iter()
-        .map(|(view, label)| {
-            let count = self
-                .session
-                .organizer
-                .live_tasks()
-                .filter(|task| !self.session.task_delete_is_pending(task.id))
-                .filter(|task| {
-                    task_matches_smart_view(&self.session.organizer, task, view, &today, &week)
-                        && self.organizer_tag.as_ref().is_none_or(|path| {
-                            task.tags
-                                .iter()
-                                .any(|tag| organizer_tag_matches_path(tag, path))
-                        })
-                        && !organizer_tags_exclude(&task.tags, &self.organizer_excluded_tags)
-                        && (view == 4 && task.done
-                            || view != 4 && (!task.done || self.show_task_done))
-                })
-                .count();
-            let mut chip = div()
-                .id(SharedString::from(format!("organizer-smart-view-{view}")))
-                .px(px(8.))
-                .py(px(5.))
-                .rounded(px(5.))
-                .cursor_pointer()
-                .text_color(if self.selected_task_smart_view == Some(view) {
-                    accent
-                } else {
-                    muted
-                })
-                .when(self.selected_task_smart_view == Some(view), |chip| {
-                    chip.bg(Palette::color(&p.elevated))
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_task_smart_view(view, window, cx)
-                }));
-            if view == 0 {
-                let is_trash = self.organizer_trash;
-                chip = chip
-                    .can_drop(move |value, _, _| {
-                        value
-                            .downcast_ref::<OrganizerTaskDrag>()
-                            .is_some_and(|drag| {
-                                organizer_task_drop_accepted(
-                                    drag,
-                                    quire_core::core::organizer::ListId::INBOX,
-                                    is_trash,
-                                )
+        let task_smart_view_buttons = if organizer_tasks_active {
+            [
+                (0, "收集箱"),
+                (1, "今天"),
+                (2, "最近 7 天"),
+                (3, "全部"),
+                (4, "已完成"),
+            ]
+            .into_iter()
+            .map(|(view, label)| {
+                let count = self
+                    .session
+                    .organizer
+                    .live_tasks()
+                    .filter(|task| !self.session.task_delete_is_pending(task.id))
+                    .filter(|task| {
+                        task_matches_smart_view(&self.session.organizer, task, view, &today, &week)
+                            && self.organizer_tag.as_ref().is_none_or(|path| {
+                                task.tags
+                                    .iter()
+                                    .any(|tag| organizer_tag_matches_path(tag, path))
                             })
+                            && !organizer_tags_exclude(&task.tags, &self.organizer_excluded_tags)
+                            && (view == 4 && task.done
+                                || view != 4 && (!task.done || self.show_task_done))
                     })
-                    .on_drop(cx.listener(|this, drag: &OrganizerTaskDrag, window, cx| {
-                        this.move_tasks_to_list(
-                            &drag.tasks,
-                            quire_core::core::organizer::ListId::INBOX,
-                            window,
-                            cx,
-                        )
+                    .count();
+                let mut chip = div()
+                    .id(SharedString::from(format!("organizer-smart-view-{view}")))
+                    .px(px(8.))
+                    .py(px(5.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .text_color(if self.selected_task_smart_view == Some(view) {
+                        accent
+                    } else {
+                        muted
+                    })
+                    .when(self.selected_task_smart_view == Some(view), |chip| {
+                        chip.bg(Palette::color(&p.elevated))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_task_smart_view(view, window, cx)
                     }));
-            }
-            chip.child(format!("{label} · {count}"))
-        })
-        .collect::<Vec<_>>();
+                if view == 0 {
+                    let is_trash = self.organizer_trash;
+                    chip = chip
+                        .can_drop(move |value, _, _| {
+                            value
+                                .downcast_ref::<OrganizerTaskDrag>()
+                                .is_some_and(|drag| {
+                                    organizer_task_drop_accepted(
+                                        drag,
+                                        quire_core::core::organizer::ListId::INBOX,
+                                        is_trash,
+                                    )
+                                })
+                        })
+                        .on_drop(cx.listener(|this, drag: &OrganizerTaskDrag, window, cx| {
+                            this.move_tasks_to_list(
+                                &drag.tasks,
+                                quire_core::core::organizer::ListId::INBOX,
+                                window,
+                                cx,
+                            )
+                        }));
+                }
+                chip.child(format!("{label} · {count}"))
+            })
+            .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let task_list_buttons = task_lists
             .into_iter()
             .map(|list| {
@@ -28559,7 +28767,7 @@ impl Render for Workspace {
             })
             .collect::<Vec<_>>();
         let mut organizer_item_tags = Vec::<Vec<String>>::new();
-        if self.organizer_tasks {
+        if self.organizer_open && self.organizer_tasks {
             let tasks = if self.organizer_trash {
                 self.session.organizer.trashed_tasks().collect::<Vec<_>>()
             } else {
@@ -28572,7 +28780,7 @@ impl Render for Workspace {
             for task in tasks {
                 organizer_item_tags.push(task.tags.clone());
             }
-        } else {
+        } else if self.organizer_open {
             let notes = if self.organizer_trash {
                 self.session.organizer.trashed_notes().collect::<Vec<_>>()
             } else {
@@ -28696,176 +28904,193 @@ impl Render for Workspace {
                     )
             })
             .collect::<Vec<_>>();
-        let task_detail_view = self.render_task_detail(organizer_single_pane, cx);
-        let note_overview = div()
-            .id("organizer-note-overview")
-            .w(px(250.))
-            .flex_shrink_0()
-            .h_full()
-            .border_l_1()
-            .border_color(Palette::color(&p.border))
-            .px(px(17.))
-            .py(px(18.))
-            .flex()
-            .flex_col()
-            .gap(px(15.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(muted)
-                    .child("概览")
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::NORMAL)
-                            .child(format!("{note_count} 篇")),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .id("organizer-note-overview-recent")
-                            .flex_1()
-                            .h(px(72.))
-                            .px(px(12.))
-                            .py(px(9.))
-                            .rounded(px(7.))
-                            .border_1()
-                            .border_color(Palette::color(&p.border))
-                            .bg(Palette::color(&p.elevated))
-                            .flex()
-                            .flex_col()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(22.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(text)
-                                    .child(note_recent_count.to_string()),
-                            )
-                            .child(div().text_size(px(11.)).text_color(muted).child("近 7 天")),
-                    )
-                    .child(
-                        div()
-                            .id("organizer-note-overview-tag-total")
-                            .flex_1()
-                            .h(px(72.))
-                            .px(px(12.))
-                            .py(px(9.))
-                            .rounded(px(7.))
-                            .border_1()
-                            .border_color(Palette::color(&p.border))
-                            .bg(Palette::color(&p.elevated))
-                            .flex()
-                            .flex_col()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(22.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(text)
-                                    .child(note_tag_total.to_string()),
-                            )
-                            .child(div().text_size(px(11.)).text_color(muted).child("标签")),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .mt(px(5.))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(muted)
-                    .child("标签")
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::NORMAL)
-                            .child(note_tag_total.to_string()),
-                    ),
-            )
-            .children(
-                note_tag_counts
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (tag, count))| {
-                        let picked_tag = tag.clone();
-                        let excluded_tag = tag.clone();
-                        div()
-                            .id(SharedString::from(format!("note-overview-tag-{tag}")))
-                            .w_full()
-                            .h(px(38.))
-                            .flex()
-                            .items_center()
-                            .gap(px(9.))
-                            .child(
-                                div()
-                                    .w(px(9.))
-                                    .h(px(9.))
-                                    .rounded(px(5.))
-                                    .bg(p.block_text((index % 10) as i32)),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("note-overview-tag-pick-{tag}")))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .cursor_pointer()
-                                    .text_color(text)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.toggle_organizer_tag(picked_tag.clone(), window, cx)
-                                    }))
-                                    .child(tag),
-                            )
-                            .child(
-                                div()
-                                    .px(px(6.))
-                                    .py(px(2.))
-                                    .rounded(px(9.))
-                                    .border_1()
-                                    .border_color(Palette::color(&p.border))
-                                    .text_size(px(10.))
-                                    .text_color(muted)
-                                    .child(count.to_string()),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "note-overview-tag-exclude-{index}"
-                                    )))
-                                    .w(px(23.))
-                                    .h(px(23.))
-                                    .rounded(px(12.))
-                                    .border_1()
-                                    .border_color(Palette::color(&p.border))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .text_color(muted)
-                                    .hover(|button| button.border_color(accent).text_color(accent))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.toggle_organizer_tag_exclusion(
-                                            excluded_tag.clone(),
-                                            window,
-                                            cx,
-                                        )
-                                    }))
-                                    .child("−"),
-                            )
-                    }),
-            );
-        let organizer_view = div()
+        let task_detail_view = if organizer_tasks_active {
+            self.render_task_detail(organizer_single_pane, cx)
+        } else {
+            None
+        };
+        let note_overview = if organizer_notes_active {
+            div()
+                .id("organizer-note-overview")
+                .w(px(250.))
+                .flex_shrink_0()
+                .h_full()
+                .border_l_1()
+                .border_color(Palette::color(&p.border))
+                .px(px(17.))
+                .py(px(18.))
+                .flex()
+                .flex_col()
+                .gap(px(15.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(muted)
+                        .child("概览")
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::NORMAL)
+                                .child(format!("{note_count} 篇")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .id("organizer-note-overview-recent")
+                                .flex_1()
+                                .h(px(72.))
+                                .px(px(12.))
+                                .py(px(9.))
+                                .rounded(px(7.))
+                                .border_1()
+                                .border_color(Palette::color(&p.border))
+                                .bg(Palette::color(&p.elevated))
+                                .flex()
+                                .flex_col()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(22.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(text)
+                                        .child(note_recent_count.to_string()),
+                                )
+                                .child(div().text_size(px(11.)).text_color(muted).child("近 7 天")),
+                        )
+                        .child(
+                            div()
+                                .id("organizer-note-overview-tag-total")
+                                .flex_1()
+                                .h(px(72.))
+                                .px(px(12.))
+                                .py(px(9.))
+                                .rounded(px(7.))
+                                .border_1()
+                                .border_color(Palette::color(&p.border))
+                                .bg(Palette::color(&p.elevated))
+                                .flex()
+                                .flex_col()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(22.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(text)
+                                        .child(note_tag_total.to_string()),
+                                )
+                                .child(div().text_size(px(11.)).text_color(muted).child("标签")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .mt(px(5.))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(muted)
+                        .child("标签")
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::NORMAL)
+                                .child(note_tag_total.to_string()),
+                        ),
+                )
+                .children(
+                    note_tag_counts
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (tag, count))| {
+                            let picked_tag = tag.clone();
+                            let excluded_tag = tag.clone();
+                            div()
+                                .id(SharedString::from(format!("note-overview-tag-{tag}")))
+                                .w_full()
+                                .h(px(38.))
+                                .flex()
+                                .items_center()
+                                .gap(px(9.))
+                                .child(
+                                    div()
+                                        .w(px(9.))
+                                        .h(px(9.))
+                                        .rounded(px(5.))
+                                        .bg(p.block_text((index % 10) as i32)),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "note-overview-tag-pick-{tag}"
+                                        )))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .cursor_pointer()
+                                        .text_color(text)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.toggle_organizer_tag(
+                                                picked_tag.clone(),
+                                                window,
+                                                cx,
+                                            )
+                                        }))
+                                        .child(tag),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(px(9.))
+                                        .border_1()
+                                        .border_color(Palette::color(&p.border))
+                                        .text_size(px(10.))
+                                        .text_color(muted)
+                                        .child(count.to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "note-overview-tag-exclude-{index}"
+                                        )))
+                                        .w(px(23.))
+                                        .h(px(23.))
+                                        .rounded(px(12.))
+                                        .border_1()
+                                        .border_color(Palette::color(&p.border))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_color(muted)
+                                        .hover(|button| {
+                                            button.border_color(accent).text_color(accent)
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.toggle_organizer_tag_exclusion(
+                                                excluded_tag.clone(),
+                                                window,
+                                                cx,
+                                            )
+                                        }))
+                                        .child("−"),
+                                )
+                        }),
+                )
+        } else {
+            div().id("organizer-note-overview-inactive")
+        };
+        let organizer_view = if self.organizer_open {
+            div()
             .id("organizer-main")
             .flex()
             .flex_1()
@@ -29558,7 +29783,11 @@ impl Render for Workspace {
                             .flex_1()
                             .min_h_0()
                             .relative()
-                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            // The notes tab scrolls through its ListState; the
+                            // tasks tab still uses a plain scroller.
+                            .when(self.organizer_tasks, |scroll| scroll.overflow_y_scroll())
                             .when((self.organizer_tasks && visible_task_ids.is_empty()) || (!self.organizer_tasks && note_count == 0), |empty| {
                                 empty.child(
                                     div().w_full().py(px(48.)).flex().flex_col().items_center().gap(px(12.))
@@ -29585,7 +29814,7 @@ impl Render for Workspace {
                             })
                             .when(self.organizer_tasks && !self.organizer_board_mode, |list| list.children(task_rows))
                             .when(!self.organizer_tasks, |list| {
-                                list.children(note_rows)
+                                list.child(note_rows)
                             })
                             .when(!self.organizer_tasks && !self.organizer_trash, |list| {
                                 list.child(
@@ -29972,14 +30201,19 @@ impl Render for Workspace {
                             && organizer_width >= 980.,
                         |card| card.child(note_overview),
                     )
-                );
+                )
+        } else {
+            div().id("organizer-main-inactive")
+        };
         let document_blocks = rows;
         let document_ids = document_blocks
             .iter()
             .map(|(_, id)| *id)
             .collect::<Vec<_>>();
         let empty_page = document_ids.is_empty();
-        self.sync_document_list_ids(&document_ids);
+        if !self.organizer_open {
+            self.sync_document_list_ids(&document_ids);
+        }
         let scroll_weak = cx.entity().downgrade();
         self.document_list.set_scroll_handler(move |event, _, app| {
             let visible_range = event.visible_range.clone();
