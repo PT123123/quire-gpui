@@ -6557,37 +6557,56 @@ fn readable_hint(p: &Palette) -> Hsla {
 }
 
 fn system_palette_id() -> &'static str {
-    #[cfg(target_os = "windows")]
-    {
-        let output = std::process::Command::new("reg")
-            .args([
-                "query",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-                "/v",
-                "AppsUseLightTheme",
-            ])
-            .output();
-        if output.is_ok_and(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .split_whitespace()
-                .last()
-                .is_some_and(|value| value == "0x1")
-        }) {
-            return "light";
+    match SYSTEM_PALETTE_ID.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => "light",
+        2 => "midnight",
+        _ => {
+            // Nothing has told us the window's appearance yet (CLI paths and
+            // tests). Ask Windows once; every later caller reads the cache.
+            #[cfg(target_os = "windows")]
+            let light = {
+                let output = std::process::Command::new("reg")
+                    .args([
+                        "query",
+                        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                        "/v",
+                        "AppsUseLightTheme",
+                    ])
+                    .output();
+                output.is_ok_and(|output| {
+                    String::from_utf8_lossy(&output.stdout)
+                        .split_whitespace()
+                        .last()
+                        .is_some_and(|value| value == "0x1")
+                })
+            };
+            #[cfg(not(target_os = "windows"))]
+            let light = false;
+            SYSTEM_PALETTE_ID.store(
+                if light { 1 } else { 2 },
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            if light { "light" } else { "midnight" }
         }
-        "midnight"
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        "midnight"
     }
 }
 
+/// The last appearance GPUI reported, mirrored for callers without a window.
+/// 0 = unresolved, 1 = light, 2 = dark. `Palette::load("system")` used to
+/// spawn `reg.exe` on every call; that is ~0.4s on this machine, so any frame
+/// that resolved the system palette froze the settings sheet.
+static SYSTEM_PALETTE_ID: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 fn system_palette_id_for_appearance(appearance: WindowAppearance) -> &'static str {
-    match appearance {
-        WindowAppearance::Light | WindowAppearance::VibrantLight => "light",
-        WindowAppearance::Dark | WindowAppearance::VibrantDark => "midnight",
-    }
+    let light = matches!(
+        appearance,
+        WindowAppearance::Light | WindowAppearance::VibrantLight
+    );
+    SYSTEM_PALETTE_ID.store(
+        if light { 1 } else { 2 },
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    if light { "light" } else { "midnight" }
 }
 
 /// One end of a text selection: which block, and the byte in its text. Byte
@@ -7181,6 +7200,10 @@ impl Workspace {
             .setting("gpui.organizer.note-detail-width")
             .and_then(|value| value.parse::<f32>().ok())
             .filter(|value| value.is_finite());
+        // Seed the cached system appearance from the window GPUI already
+        // resolved, so no render path ever shells out to `reg` to pick a
+        // palette.
+        let _ = system_palette_id_for_appearance(window.appearance());
         let mut this = Self {
             session,
             version_name_input,
