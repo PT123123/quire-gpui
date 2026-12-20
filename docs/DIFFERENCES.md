@@ -431,3 +431,10 @@
 - 新行为：笔记列表改为 `ListState` 虚拟列表（只构建视口及 overdraw 范围内的卡；过滤/排序变化时重置测量，编辑中的笔记单独 `splice` 重测）；组织器内容按 `organizer_open` 与当前标签页门控，关闭或不在该页时不再构建另一页/整页 DOM；`Palette::load` 的 JSON 解析结果用 `OnceLock` 缓存；系统主题结果缓存到 `SYSTEM_PALETTE_ID`，由 `Workspace::new` 的 `window.appearance()` 和已有的 appearance 变更订阅更新；渲染路径不再启动任何外部进程。另：笔记/任务搜索词每次渲染只转小写一次；设置页搜索不再顺带过滤背后的笔记；`backlinks_count` 仅在文档页查询；命令面板数据仅在其打开时扫描；MCP/同步日志仅在设置页打开时解析；文档块遍历仅在文档页执行。
 - 理由：用户 2026-12-19 反馈“点开设置页面很卡、笔记页面滚动不顺畅”，0.1.40 的 DOM/扫描优化后 2026-12-20 仍反馈“点开设置界面就卡住，切换 tab 响应特别慢”。临时帧耗时探针复现：设置页打开 4.38s、各 tab 1.2–3.1s；去掉每帧的 `reg.exe` 后同一探针为打开 25ms、tab 21–25ms（都在 debug 测试构建里，release 更快）。根因不是 GPU，是每帧做 O(全部笔记/任务/块) 的建树/克隆/解析，外加一次进程启动。
 - 验收：新增 `view_tests::organizer_notes_list_only_lays_out_the_rows_near_the_viewport`——200 条笔记时首屏只布局 <60 张卡，滚到第 150 条后只新增视口附近的卡、总数仍 <100，证明没有退回全量建卡；`cargo test --locked --bin quire-gpui` 137 项全绿；`cargo check --locked --all-targets`、`cargo fmt --check` 通过；Release 构建与隔离 smoke（500 blocks + 速记/托盘/MCP）通过。未在用户真实库上跑；真实窗口的卡顿是否消失仍需用户用 0.1.41 确认。
+
+## 设置从弹窗改为窗口内整页（2026-12-20，0.1.42）
+
+- 旧行为：设置是 `settings-overlay` 模态层：全窗半透明黑底，中间一张 560×612 的圆角卡片，卡片自己滚动，点卡片外关闭；打开时背后的页面仍然完整渲染。
+- 新行为：沿用同一套标题、搜索框、六个 tab 和分节内容，但改为 `page_content` 里的整页 `settings-page`：占满主窗内容区、跟随窗口尺寸，页面自身滚动；不再有遮罩、居中固定卡片、圆角/阴影，也没有“点外面关闭”。侧栏保留，打开设置时「设置」行高亮、笔记/任务行不再高亮；再次点侧栏设置或 Esc 关闭并回到之前的页面/焦点。设置页打开期间不再构建笔记/任务/文档页内容，之前的按页门控继续生效。
+- 理由：用户 2026-12-20 明确要求“设置界面不要用弹窗的形式，而是复用它这个页面内的，也做到窗口内占满的设置页”。弹窗形式在设置内容变多时只能挤在 560px 里滚动，和主界面的页面导航也不是同一套空间模型。
+- 验收：`view_tests::settings_opens_as_a_full_page_instead_of_a_dialog`——1200×800 窗口打开设置后 `settings-page` 宽高均大于 600px，`settings-overlay`/`settings-dialog` selector 均不存在，搜索框存在且持有焦点，关闭后 `settings-page` 消失、`theme_picker_open` 为 false；`cargo test --locked --bin quire-gpui` 138 项全绿；`cargo check --locked --all-targets`、`cargo fmt --check` 通过。未在用户真实库上跑；整页观感与真实点击仍需用户桌面确认。

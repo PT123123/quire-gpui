@@ -2743,6 +2743,70 @@ mod view_tests {
         );
     }
 
+    /// Settings is a page inside the main window now, not a centered modal
+    /// card: it must fill the content area and leave no dim backdrop behind.
+    #[gpui::test]
+    fn settings_opens_as_a_full_page_instead_of_a_dialog(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-settings-page");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.update(|_, cx| cx.refresh_windows());
+        window.run_until_parked();
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.toggle_theme_picker(window, cx));
+        });
+        window.run_until_parked();
+        let page = window
+            .debug_bounds("settings-page")
+            .expect("the settings page must be laid out");
+        let viewport = window.update(|window, _| window.viewport_size());
+        assert!(
+            page.size.width > px(600.) && page.size.height > px(600.),
+            "the settings page must fill the content area, got {:?}",
+            page.size
+        );
+        assert!(
+            page.origin.x + page.size.width <= viewport.width + px(1.),
+            "the settings page must fit inside the window, got origin {:?} size {:?} viewport {:?}",
+            page.origin,
+            page.size,
+            viewport
+        );
+        assert!(
+            window.debug_bounds("settings-overlay").is_none(),
+            "settings must not draw a modal backdrop"
+        );
+        assert!(
+            window.debug_bounds("settings-dialog").is_none(),
+            "settings must not draw a fixed-size dialog card"
+        );
+        assert!(
+            window.debug_bounds("settings-search").is_some(),
+            "the in-page settings search must still be there"
+        );
+        let search_focused = window.update(|window, app| {
+            workspace
+                .read(app)
+                .search_input
+                .read(app)
+                .focus
+                .is_focused(window)
+        });
+        assert!(search_focused, "opening settings focuses its search field");
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.close_settings(window, cx));
+        });
+        window.run_until_parked();
+        assert!(
+            !window.read(|app| workspace.read(app).theme_picker_open),
+            "closing settings leaves the page"
+        );
+        assert!(
+            window.debug_bounds("settings-page").is_none(),
+            "the settings page must be gone after closing"
+        );
+    }
+
     #[gpui::test]
     fn the_note_selection_verbs_and_their_toggle_share_one_row(cx: &mut TestAppContext) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-note-toolbar-selection");
@@ -25279,6 +25343,7 @@ impl Render for Workspace {
         let p = self.palette.clone();
         let maximized = window.is_maximized();
         let organizer_selection_visible = self.organizer_open
+            && !self.theme_picker_open
             && !self
                 .inputs
                 .values()
@@ -25353,7 +25418,7 @@ impl Render for Workspace {
             .setting("sync.device-name")
             .unwrap_or("Quire")
             .to_owned();
-        let backlinks_count = if self.organizer_open {
+        let backlinks_count = if self.organizer_open || self.theme_picker_open {
             0
         } else {
             self.session
@@ -25497,53 +25562,37 @@ impl Render for Workspace {
         } else {
             Vec::new()
         };
-        let settings_overlay = self.theme_picker_open.then(|| {
+        let settings_page = self.theme_picker_open.then(|| {
             div()
-                .id("settings-overlay")
-                .absolute()
-                .top(px(0.))
-                .right(px(0.))
-                .bottom(px(0.))
-                .left(px(0.))
+                .id("settings-page")
+                .debug_selector(|| "settings-page".to_owned())
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(32.))
+                .py(px(24.))
                 .flex()
-                .items_center()
-                .justify_center()
-                .bg(Hsla::from(rgb(0x000000)).opacity(0x59 as f32 / 255.))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_settings(window, cx)
-                }))
+                .flex_col()
+                .gap(px(12.))
                 .child(
                     div()
-                        .id("settings-dialog")
-                        .w(px(560.))
-                        .max_w(window.bounds().size.width - px(24.))
-                        .h(px(612.))
-                        .max_h(window.bounds().size.height - px(24.))
-                        .overflow_y_scroll()
-                        .p(px(16.))
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(Palette::color(&p.border))
-                        .bg(Palette::color(&p.elevated2))
-                        .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
-                        .shadow(vec![BoxShadow {
-                            color: Hsla::from(rgb(0x000000)).opacity(0xa0 as f32 / 255.),
-                            offset: point(px(2.), px(3.)),
-                            blur_radius: px(0.),
-                            spread_radius: px(-2.),
-                        }])
+                        .id("settings-page-content")
+                        .w_full()
                         .flex()
                         .flex_col()
                         .gap(px(10.))
                         .child(
                             div()
-                                .text_size(px(18.))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(24.))
+                                .font_weight(FontWeight::BOLD)
                                 .child("设置"),
                         )
                         .child(
                             div()
                                 .id("settings-search")
+                                .debug_selector(|| "settings-search".to_owned())
                                 .w_full()
                                 .h(px(32.))
                                 .px(px(8.))
@@ -27516,13 +27565,15 @@ impl Render for Workspace {
             };
         // Walking every block and its ancestors is only needed for the
         // document view; the organizer and its overlays never ask for it.
-        let rows = if self.organizer_open {
+        let rows = if self.organizer_open || self.theme_picker_open {
             Vec::new()
         } else {
             self.visible_document_blocks()
         };
-        let organizer_notes_active = self.organizer_open && !self.organizer_tasks;
-        let organizer_tasks_active = self.organizer_open && self.organizer_tasks;
+        let organizer_notes_active =
+            self.organizer_open && !self.organizer_tasks && !self.theme_picker_open;
+        let organizer_tasks_active =
+            self.organizer_open && self.organizer_tasks && !self.theme_picker_open;
         // The settings dialog borrows the same query field for its own search;
         // an open settings sheet must not make the notes behind it filter (and
         // lowercase every body) on each keystroke.
@@ -29112,7 +29163,7 @@ impl Render for Workspace {
         } else {
             div().id("organizer-note-overview-inactive")
         };
-        let organizer_view = if self.organizer_open {
+        let organizer_view = if self.organizer_open && !self.theme_picker_open {
             div()
             .id("organizer-main")
             .flex()
@@ -30234,7 +30285,7 @@ impl Render for Workspace {
             .map(|(_, id)| *id)
             .collect::<Vec<_>>();
         let empty_page = document_ids.is_empty();
-        if !self.organizer_open {
+        if !self.organizer_open && !self.theme_picker_open {
             self.sync_document_list_ids(&document_ids);
         }
         let scroll_weak = cx.entity().downgrade();
@@ -30386,8 +30437,12 @@ impl Render for Workspace {
                 .unwrap_or_else(|_| div().into_any_element())
             },
         );
-        let page_content = if self.organizer_open {
-            organizer_view
+        let page_content: AnyElement = if self.theme_picker_open {
+            settings_page
+                .unwrap_or_else(|| div().id("settings-page-inactive"))
+                .into_any_element()
+        } else if self.organizer_open {
+            organizer_view.into_any_element()
         } else {
             div()
                 .id("document-scroll")
@@ -30408,6 +30463,7 @@ impl Render for Workspace {
                         .flex_col()
                         .child(document_rows.flex_1().min_h_0()),
                 )
+                .into_any_element()
         };
         div()
             .key_context("Quire")
@@ -31368,7 +31424,14 @@ impl Render for Workspace {
                                     .items_center()
                                     .rounded(px(5.))
                                     .cursor_pointer()
-                                    .text_color(muted)
+                                    .text_color(if self.theme_picker_open {
+                                        text
+                                    } else {
+                                        muted
+                                    })
+                                    .when(self.theme_picker_open, |row| {
+                                        row.bg(Palette::color(&p.elevated2).opacity(0.55))
+                                    })
                                     .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.3)))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_theme_picker(window, cx);
@@ -31527,7 +31590,6 @@ impl Render for Workspace {
             .when(self.command_palette_open, |root| {
                 root.child(command_overlay)
             })
-            .when_some(settings_overlay, |root, overlay| root.child(overlay))
             .when_some(linked_database_overlay, |root, overlay| root.child(overlay))
             .when_some(organizer_command_overlay, |root, overlay| root.child(overlay))
             .when_some(organizer_context_overlay, |root, overlay| root.child(overlay))
