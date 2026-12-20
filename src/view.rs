@@ -30636,7 +30636,9 @@ impl Render for Workspace {
                             // OS window title, tray and installer only.
                             .child("工作区")
                             .child("›")
-                            .child(if self.organizer_open {
+                            .child(if self.theme_picker_open {
+                                "设置".to_owned()
+                            } else if self.organizer_open {
                                 if self.organizer_tasks { "任务".to_owned() } else { "笔记".to_owned() }
                             } else { self.session.page.title.clone() }),
                     )
