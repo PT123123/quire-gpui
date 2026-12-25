@@ -7212,6 +7212,10 @@ impl Workspace {
         let database_property_name_input =
             cx.new(|cx| TextInput::new(String::new(), Vec::new(), 11., window, cx));
         let sync_self = session.sync_self_info();
+        // The book can carry this machine's own id from an older build or an
+        // import; drop it (and the rows the TTLs have already killed) before
+        // the engine starts, so the first round cannot dial ourselves.
+        session.sync_repair_book(&sync_self.id);
         let sync_name_input =
             cx.new(|cx| TextInput::new(sync_self.name.clone(), Vec::new(), 11., window, cx));
         sync_name_input.update(cx, |input, _| {

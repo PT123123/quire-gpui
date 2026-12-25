@@ -8,11 +8,11 @@ default-run = "quire-gpui"
 [dependencies]
 gpui = "=0.2.2"
 unicode-segmentation = "1.12"
-# Sync pins move with the other shells: dcfc2bf carries the discovery answers
-# (unicast hello on every beat, multicast road, bounded request reader) and
-# one_address_one_row — the manual round dials one row per address, freshest
-# first, and the info handshake gives up on silence in two seconds.
-quire-core = { git = "https://github.com/PT123123/quire-core.git", rev = "05da6a9841878cb76f75b8ddb59986d39de0f2b1" }
+# Sync pins move with the other shells: c861813 fixes the inbound firewall
+# scope (Windows calls a home Wi-Fi "public", and the old private-only rules
+# matched nothing there), names WSAEACCES as a local firewall refusal, and
+# adds engine::drop_self so a book can never dial this device as a peer.
+quire-core = { git = "https://github.com/PT123123/quire-core.git", rev = "c861813a3eabbadf47076d2669499720826718ee" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

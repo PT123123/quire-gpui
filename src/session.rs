@@ -3622,9 +3622,41 @@ impl Session {
     }
 
     pub fn sync_peers(&self) -> Vec<quire_core::services::sync::engine::PeerRecord> {
-        self.setting("sync.peers")
+        let peers = self
+            .setting("sync.peers")
             .and_then(|value| serde_json::from_str(value).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // A book can carry this machine's own id (a QR read from itself, an
+        // imported settings row, an older build that paired before the
+        // listener compared ids). Dialling it merges the workspace with
+        // itself, and its ApplyRemote refreshes last_seen, so the self-loop
+        // feeds itself once a minute forever. Every read of the book goes
+        // through this filter; the row on disk disappears on the next save.
+        let self_id = self.setting("sync.device-id").unwrap_or_default();
+        quire_core::services::sync::engine::drop_self(peers, self_id)
+    }
+
+    /// The book after this device's own row and the dead rows are gone — the
+    /// startup repair. Reads the raw setting, because [`sync_peers`] already
+    /// filters the self row and a save is only needed when the stored list
+    /// itself actually shrinks.
+    pub fn sync_repair_book(&mut self, self_id: &str) {
+        let raw: Vec<quire_core::services::sync::engine::PeerRecord> = match self
+            .setting("sync.peers")
+            .and_then(|value| serde_json::from_str(value).ok())
+        {
+            Some(peers) => peers,
+            None => return,
+        };
+        let raw_len = raw.len();
+        let now = quire_core::services::sync::engine::now_unix();
+        let kept = quire_core::services::sync::engine::prune_peers(
+            quire_core::services::sync::engine::drop_self(raw, self_id),
+            now,
+        );
+        if kept.len() != raw_len {
+            self.sync_peers_save(kept);
+        }
     }
 
     /// Replace the whole book — the prune's write path (the pump drops dead
@@ -3651,6 +3683,13 @@ impl Session {
         port: u16,
         paired: Option<bool>,
     ) {
+        // This device is not a peer. The discovery listener already drops its
+        // own beat, but a hello, a pair request or a QR read can still arrive
+        // carrying our id; recording it is exactly how the self-loop starts.
+        let self_id = self.setting("sync.device-id").unwrap_or_default();
+        if !self_id.is_empty() && id == self_id {
+            return;
+        }
         let now = quire_core::services::sync::engine::now_unix();
         let mut peers = self.sync_peers();
         if let Some(peer) = peers.iter_mut().find(|peer| peer.id == id) {
@@ -7675,6 +7714,43 @@ mod tests {
         Ok(())
     }
 
+    /// This machine is not a peer. A `Discovered`/`Paired` job carrying our
+    /// own id must not enter the book; a row an older build already wrote is
+    /// filtered on every read and removed by the startup repair. Without
+    /// this the desktop dialled itself once a minute — a successful round
+    /// that refreshed its own `last_seen` through ApplyRemote, forever.
+    #[test]
+    fn the_book_never_holds_this_device() -> Result<()> {
+        use quire_core::services::sync::engine::PeerRecord;
+
+        let scratch = quire_core::testing::ScratchDir::new("gpui-sync-self");
+        let mut session = Session::open(&scratch.path().join("sync.db"))?;
+        let me = session.sync_self_info();
+        session.sync_note_device(&me.id, &me.name, &me.kind, "127.0.0.1", 5878, Some(true));
+        assert!(session.sync_peers().is_empty(), "our own sighting is not a row");
+
+        let row = |id: &str, ip: &str| PeerRecord {
+            id: id.into(),
+            name: id.into(),
+            kind: "windows".into(),
+            ip: ip.into(),
+            port: 5878,
+            paired: true,
+            last_seen: quire_core::services::sync::engine::now_unix(),
+            last_sync: String::new(),
+        };
+        let book = vec![row(&me.id, "127.0.0.1"), row("phone", "127.0.0.2")];
+        session.set_setting("sync.peers", serde_json::to_string(&book)?);
+        assert_eq!(session.sync_peers().len(), 1, "reads filter the self row");
+
+        session.sync_repair_book(&me.id);
+        let raw: Vec<PeerRecord> =
+            serde_json::from_str(session.setting("sync.peers").unwrap_or_default())?;
+        assert_eq!(raw.len(), 1);
+        assert_eq!(raw[0].id, "phone");
+        Ok(())
+    }
+
     #[test]
     fn sync_export_carries_pages_blocks_database_rows_and_organizer() -> Result<()> {
         use quire_core::core::database::{CellValue, PropertyKind};
@@ -7845,7 +7921,7 @@ mod tests {
             .unwrap();
         remote_note.title = "Remote title".into();
         remote_note.edited += 1;
-        remote_note.rev = "***REMOVED***9999-remote-device".into();
+        remote_note.rev = "9999999999999-remote-device".into();
         let mut extra_page = remote.pages[0].clone();
         extra_page.id = 999;
         extra_page.title = "Remote page".into();
