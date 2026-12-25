@@ -794,6 +794,10 @@ impl Session {
             }
         }
         session.seed_builtin_templates();
+        // The first open after the subpage-row fix repairs the hierarchy a
+        // pre-fix library has: children that only exist in the tree get the
+        // body row Notion would have drawn. The marker inside makes it once.
+        session.backfill_page_body_blocks();
         // Startup runs before the event loop, not in render or a keystroke handler.
         session.persistence.force_flush()?;
         Ok(session)
@@ -2826,8 +2830,14 @@ impl Session {
             .record(vec![Change::PageCreated(page.clone())]);
         self.document.set_page_blocks(id, Vec::new());
         self.pages.push(page.clone());
+        let parent_id = page.parent;
         self.page = page;
         self.ensure_page_has_block();
+        if let Some(parent_id) = parent_id {
+            // A child page is content of its parent: the sidebar flow, the
+            // body row and the database record all agree it belongs there.
+            self.ensure_child_page_block(parent_id, id);
+        }
         id
     }
     pub fn import_markdown(&mut self, title: String, source: &str) -> PageId {
@@ -2875,8 +2885,12 @@ impl Session {
         self.persistence.record(changes);
         self.pages.push(page.clone());
         self.pages.sort_by_key(|page| (page.parent, page.order));
+        let parent_id = page.parent;
         self.page = page;
         self.ensure_page_has_block();
+        if let Some(parent_id) = parent_id {
+            self.ensure_child_page_block(parent_id, id);
+        }
         id
     }
     pub fn replace_page_markdown(&mut self, id: PageId, source: &str) -> Result<()> {
@@ -3091,8 +3105,12 @@ impl Session {
         self.persistence.record(changes);
         self.pages.push(duplicate.clone());
         self.pages.sort_by_key(|page| (page.parent, page.order));
+        let parent_id = duplicate.parent;
         self.page = duplicate;
         self.ensure_page_has_block();
+        if let Some(parent_id) = parent_id {
+            self.ensure_child_page_block(parent_id, new_id);
+        }
         Some(new_id)
     }
 
@@ -6247,12 +6265,7 @@ impl Session {
         if locked {
             return;
         }
-        if self
-            .document
-            .page_blocks(parent)
-            .iter()
-            .any(|block| block.kind == BlockKind::Page && block.page_ref == Some(child))
-        {
+        if self.parent_body_has_card(parent, child) {
             return;
         }
         let existing = self
@@ -6275,6 +6288,50 @@ impl Session {
             }
             return;
         }
+        // An unresolved "选择目标页面" row in this body is exactly a child-page
+        // slot waiting for a target: adopt it instead of leaving a dead picker
+        // above a second card for the same child.
+        if let Some(placeholder) = self.page_placeholder(parent) {
+            self.adopt_page_placeholder(placeholder, child);
+            return;
+        }
+        self.append_child_page_block(parent, child);
+    }
+
+    /// The first top-level, untargeted `Page` row in `parent`'s body, if any.
+    fn page_placeholder(&self, parent: PageId) -> Option<BlockId> {
+        self.document
+            .page_blocks(parent)
+            .iter()
+            .find(|block| {
+                block.parent.is_none() && block.kind == BlockKind::Page && block.page_ref.is_none()
+            })
+            .map(|block| block.id)
+    }
+
+    /// Point an unresolved page row at `child`. The row keeps its place in the
+    /// body, which is why an old picker is filled rather than duplicated.
+    fn adopt_page_placeholder(&mut self, placeholder: BlockId, child: PageId) {
+        let changes = vec![
+            Change::BlockRefSet {
+                id: placeholder,
+                page: Some(child),
+            },
+            Change::BlockTextSet {
+                id: placeholder,
+                text: String::new(),
+            },
+            Change::BlockMarksSet {
+                id: placeholder,
+                marks: Vec::new(),
+            },
+        ];
+        self.document.apply(&changes);
+        self.persistence.record(changes);
+    }
+
+    /// Put a fresh `Page` row for `child` at the end of `parent`'s body.
+    fn append_child_page_block(&mut self, parent: PageId, child: PageId) {
         // Append after the page's *last* block in display order, children
         // included: a toggle's children carry larger keys than the toggle
         // itself, and landing between them would split its subtree.
@@ -6323,11 +6380,120 @@ impl Session {
         self.persistence.record(vec![change]);
     }
 
-    /// The sidebar's "新建子页面" creates a page outside the body; give it the
-    /// same body row a tree drag gives a reparented page.
-    pub fn attach_child_page_block(&mut self, parent: PageId, child: PageId) {
-        self.ensure_child_page_block(parent, child);
+    /// Whether `parent`'s body already draws `child` as a subpage row.
+    fn parent_body_has_card(&self, parent: PageId, child: PageId) -> bool {
+        self.document
+            .page_blocks(parent)
+            .iter()
+            .any(|block| block.kind == BlockKind::Page && block.page_ref == Some(child))
     }
+
+    /// One-time repair for libraries written before a subpage was drawn in
+    /// its parent's body: every child page the parent has no `Page` block for
+    /// gets one (an unresolved placeholder is adopted, never duplicated), so
+    /// old drags and sidebar children show up like new ones.
+    ///
+    /// A page that is the face of a database record is not a subpage — the
+    /// record row is its home — so those stay out of the body. A locked parent
+    /// is left alone and the marker is not written, so the next open retries
+    /// once the writer unlocks it.
+    fn backfill_page_body_blocks(&mut self) {
+        const KEY: &str = "gpui.page-body-blocks-v1";
+        if self.setting(KEY) == Some("true") {
+            return;
+        }
+        let mut record_pages = HashSet::new();
+        for database in &self.databases.databases {
+            let Ok(records) = self.repo.records_of(database.id) else {
+                // A catalog this build cannot read is no reason to guess which
+                // children are record faces: retry on the next open.
+                return;
+            };
+            record_pages.extend(records.into_iter().filter_map(|record| record.page));
+        }
+        let mut children = self
+            .pages
+            .iter()
+            .filter(|page| {
+                !page.template && page.parent.is_some() && !record_pages.contains(&page.id)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        children.sort_by_key(|page| (page.parent, page.order));
+        // One pass over the document instead of a scan per child: a large
+        // library repairs at open time in O(pages + blocks).
+        let parents = self
+            .pages
+            .iter()
+            .filter(|page| !page.template)
+            .map(|page| page.id)
+            .collect::<HashSet<_>>();
+        let locked = self
+            .pages
+            .iter()
+            .filter(|page| page.locked)
+            .map(|page| page.id)
+            .collect::<HashSet<_>>();
+        let mut cards: HashMap<PageId, (PageId, BlockId)> = HashMap::new();
+        let mut placeholders: HashMap<PageId, Vec<BlockId>> = HashMap::new();
+        for block in self.document.all_blocks() {
+            if block.kind != BlockKind::Page {
+                continue;
+            }
+            match block.page_ref {
+                Some(child) => {
+                    cards.entry(child).or_insert((block.page, block.id));
+                }
+                None if block.parent.is_none() => {
+                    placeholders.entry(block.page).or_default().push(block.id);
+                }
+                None => {}
+            }
+        }
+        placeholders
+            .values_mut()
+            .for_each(|rows| rows.sort_unstable());
+        let mut deferred = false;
+        for child in children {
+            let Some(parent) = child.parent else {
+                continue;
+            };
+            if !parents.contains(&parent) {
+                continue;
+            }
+            if locked.contains(&parent) {
+                if !cards
+                    .get(&child.id)
+                    .is_some_and(|(host, _)| *host == parent)
+                {
+                    deferred = true;
+                }
+                continue;
+            }
+            if let Some((host, card)) = cards.get(&child.id).copied() {
+                if host != parent && !locked.contains(&host) {
+                    self.move_block_subtree_to_page(host, card, parent, false);
+                }
+                continue;
+            }
+            let placeholder = placeholders.get_mut(&parent).and_then(|rows| {
+                if rows.is_empty() {
+                    None
+                } else {
+                    Some(rows.remove(0))
+                }
+            });
+            if let Some(placeholder) = placeholder {
+                self.adopt_page_placeholder(placeholder, child.id);
+                continue;
+            }
+            self.append_child_page_block(parent, child.id);
+        }
+        if !deferred {
+            self.set_setting(KEY, "true");
+        }
+    }
+
     /// Move several top-most selected blocks (with their subtrees) to another
     /// page as ONE history entry. Descendants of an already-moving block are
     /// skipped — they ride along with their ancestor. Any planning failure
@@ -10294,6 +10460,145 @@ mod tests {
         assert!(
             session.create_page_block(list_id, String::new()).is_none(),
             "a row with children cannot silently hide them behind a page card"
+        );
+        Ok(())
+    }
+
+    /// Pretend the file was written before the body-row repair existed.
+    fn forget_page_body_backfill(session: &mut Session) {
+        const KEY: &str = "gpui.page-body-blocks-v1";
+        session.settings.remove(KEY);
+        session
+            .persistence
+            .record(vec![Change::SettingDelete { key: KEY.into() }]);
+    }
+
+    #[test]
+    fn opening_a_pre_fix_library_backfills_page_body_rows_once() -> Result<()> {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-page-body-backfill");
+        let path = scratch.path().join("test.db");
+        let (parent, child, record_page);
+        {
+            let mut session = Session::open(&path)?;
+            parent = session.page.id;
+            child = session.create_page(Some(parent));
+            let card = session
+                .document
+                .page_blocks(parent)
+                .iter()
+                .find(|block| block.kind == BlockKind::Page && block.page_ref == Some(child))
+                .map(|block| block.id)
+                .expect("the new build draws the row");
+            // A pre-fix library: the child is in the tree, the body has no row.
+            assert!(session.select_page(parent));
+            session.execute(Command::DeleteBlock { id: card });
+
+            // A database record's page is a child in the tree but not a
+            // subpage: its record row is its home, not the parent's body.
+            let anchor = session.blocks().last().unwrap().id;
+            session.make_database(anchor, "库".into());
+            let record = session
+                .add_database_record(anchor)
+                .expect("a bare record is created");
+            record_page = session
+                .open_database_record(anchor, record)?
+                .expect("opening the record makes its page");
+            assert_eq!(
+                session
+                    .pages
+                    .iter()
+                    .find(|page| page.id == record_page)
+                    .and_then(|page| page.parent),
+                Some(parent)
+            );
+
+            forget_page_body_backfill(&mut session);
+            session.persistence.force_flush()?;
+        }
+
+        let reopened = Session::open(&path)?;
+        let cards = reopened
+            .document
+            .page_blocks(parent)
+            .iter()
+            .filter(|block| block.kind == BlockKind::Page && block.page_ref == Some(child))
+            .collect::<Vec<_>>();
+        assert_eq!(cards.len(), 1, "the old child gets its body row");
+        assert!(
+            reopened
+                .document
+                .page_blocks(parent)
+                .iter()
+                .all(|block| block.page_ref != Some(record_page)),
+            "a record face stays out of the body"
+        );
+        assert_eq!(
+            reopened.setting("gpui.page-body-blocks-v1"),
+            Some("true"),
+            "the repair is marked done"
+        );
+        let card = cards[0].id;
+        reopened.persistence.force_flush()?;
+        drop(reopened);
+
+        let again = Session::open(&path)?;
+        let cards = again
+            .document
+            .page_blocks(parent)
+            .iter()
+            .filter(|block| block.kind == BlockKind::Page && block.page_ref == Some(child))
+            .collect::<Vec<_>>();
+        assert_eq!(cards.len(), 1, "the second open adds nothing");
+        assert_eq!(cards[0].id, card, "and keeps the row it made");
+        Ok(())
+    }
+
+    #[test]
+    fn page_body_repair_adopts_an_unresolved_row_instead_of_duplicating() -> Result<()> {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-page-body-adopt");
+        let path = scratch.path().join("test.db");
+        let (parent, child, placeholder);
+        {
+            let mut session = Session::open(&path)?;
+            parent = session.page.id;
+            child = session.create_page(Some(parent));
+            let card = session
+                .document
+                .page_blocks(parent)
+                .iter()
+                .find(|block| block.kind == BlockKind::Page && block.page_ref == Some(child))
+                .map(|block| block.id)
+                .expect("the new build draws the row");
+            assert!(session.select_page(parent));
+            session.execute(Command::DeleteBlock { id: card });
+            // The old "页面" conversion left a page row with no target; it is
+            // exactly the slot the repair should fill.
+            placeholder = session.blocks()[0].id;
+            session.execute(Command::SetBlockType {
+                id: placeholder,
+                kind: BlockKind::Page,
+            });
+            assert_eq!(session.document.block(placeholder).unwrap().page_ref, None);
+            forget_page_body_backfill(&mut session);
+            session.persistence.force_flush()?;
+        }
+
+        let reopened = Session::open(&path)?;
+        let block = reopened
+            .document
+            .block(placeholder)
+            .expect("the placeholder row survives");
+        assert_eq!(block.kind, BlockKind::Page);
+        assert_eq!(block.page_ref, Some(child));
+        assert_eq!(
+            reopened
+                .document
+                .page_blocks(parent)
+                .iter()
+                .filter(|block| block.kind == BlockKind::Page)
+                .count(),
+            1,
+            "the repair fills the placeholder instead of adding a second row"
         );
         Ok(())
     }

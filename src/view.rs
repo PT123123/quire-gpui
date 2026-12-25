@@ -3420,6 +3420,119 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn a_page_row_is_one_clickable_line(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-page-row-line");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        window.run_until_parked();
+        let block = seed_paragraphs(&workspace, window, &["父页面"])[0];
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.session.replace(block, "/页面".into(), true);
+                this.sync_inputs(window, cx);
+                this.select_slash_kind(block, BlockKind::Page, window, cx);
+            })
+        });
+        window.run_until_parked();
+
+        let child = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .document
+                .block(block)
+                .and_then(|block| block.page_ref)
+                .expect("the page row points at its child")
+        });
+        let line = window
+            .debug_bounds(static_selector(format!("open-page-reference-{block:?}")))
+            .expect("the page row is laid out");
+        assert!(
+            f32::from(line.size.height) <= 32.,
+            "a subpage is one line, not the old card: height {}",
+            f32::from(line.size.height)
+        );
+        assert!(
+            window
+                .debug_bounds(static_selector(format!("replace-page-reference-{block:?}")))
+                .is_none(),
+            "an owned subpage has no retarget control"
+        );
+
+        window.simulate_click(center(line), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).session.page.id),
+            child,
+            "clicking the title line opens the page"
+        );
+    }
+
+    #[gpui::test]
+    fn a_link_row_keeps_its_page_picker_collapsed_until_asked(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-link-row-picker");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        window.run_until_parked();
+        let block = seed_paragraphs(&workspace, window, &["目标行"])[0];
+        let original = window.read(|app| workspace.read(app).session.page.id);
+        let candidate =
+            window.update(|_, app| workspace.update(app, |this, _| this.session.create_page(None)));
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.activate_page(original, window, cx))
+        });
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.session.execute(super::Command::SetBlockType {
+                    id: block,
+                    kind: BlockKind::Link,
+                });
+                this.sync_inputs(window, cx);
+            })
+        });
+        window.run_until_parked();
+
+        let choose = window
+            .debug_bounds(static_selector(format!("choose-page-reference-{block:?}")))
+            .expect("an untargeted link shows its one-line chooser");
+        assert!(
+            window
+                .debug_bounds(static_selector(format!(
+                    "page-reference-target-{block:?}-{candidate:?}"
+                )))
+                .is_none(),
+            "the picker list stays collapsed until the row is clicked"
+        );
+
+        window.simulate_click(center(choose), gpui::Modifiers::none());
+        window.run_until_parked();
+        let target = window
+            .debug_bounds(static_selector(format!(
+                "page-reference-target-{block:?}-{candidate:?}"
+            )))
+            .expect("the expanded picker lists another page");
+        window.simulate_click(center(target), gpui::Modifiers::none());
+        window.run_until_parked();
+
+        let (page_ref, picker) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.session
+                    .document
+                    .block(block)
+                    .and_then(|block| block.page_ref),
+                this.page_reference_picker,
+            )
+        });
+        assert_eq!(page_ref, Some(candidate), "the pick becomes the target");
+        assert_eq!(picker, None, "picking closes the picker");
+        assert!(
+            window
+                .debug_bounds(static_selector(format!("open-page-reference-{block:?}")))
+                .is_some(),
+            "the row goes back to its single-line form"
+        );
+    }
+
+    #[gpui::test]
     fn the_rail_handle_button_opens_the_block_menu_for_its_row(cx: &mut TestAppContext) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-block-rail-menu");
         let db = scratch.path().join("quire.db");
@@ -6931,6 +7044,9 @@ pub struct Workspace {
     page_options_focus_return: Option<FocusHandle>,
     link_editor_open: bool,
     color_picker: Option<(BlockId, bool)>,
+    /// The `Page`/`Link` row whose target picker is expanded. One at a time;
+    /// `None` keeps every page reference to its single-line form.
+    page_reference_picker: Option<u64>,
     block_color_focus: FocusHandle,
     block_color_focus_return: Option<FocusHandle>,
     block_color_selection: usize,
@@ -7497,6 +7613,7 @@ impl Workspace {
             page_options_focus_return: None,
             link_editor_open: false,
             color_picker: None,
+            page_reference_picker: None,
             block_color_focus,
             block_color_focus_return: None,
             block_color_selection: 0,
@@ -11564,6 +11681,12 @@ impl Workspace {
                 return;
             }
             self.session.execute(Command::SetBlockType { id, kind });
+            if kind == BlockKind::Link {
+                // A link with no target is not finished: open its picker.
+                self.page_reference_picker = Some(id.0);
+            } else if self.page_reference_picker == Some(id.0) {
+                self.page_reference_picker = None;
+            }
             self.sync_inputs(window, cx);
             self.active = Some(self.first_child_editor(id, kind).unwrap_or(id));
             self.restore_focus(window, cx);
@@ -11586,6 +11709,7 @@ impl Workspace {
         if self.composing(cx) || self.closing || self.session.page.locked {
             return;
         }
+        self.page_reference_picker = None;
         if self.session.create_page_block(id, title).is_none() {
             return;
         }
@@ -11983,6 +12107,7 @@ impl Workspace {
         self.find_index = None;
         self.refresh_find_matches();
         self.active = None;
+        self.page_reference_picker = None;
         self.title_edit_original = None;
         let page_title = self.session.page.title.clone();
         self.title_input.update(cx, |input, cx| {
@@ -12349,6 +12474,11 @@ impl Workspace {
         } else {
             self.session.convert_prefix(id, String::new(), kind);
         }
+        // "链接到页面" has no target yet: show the picker the writer just
+        // asked for, without the extra click through the collapsed row.
+        if kind == BlockKind::Link {
+            self.page_reference_picker = Some(id.0);
+        }
         self.sync_inputs(window, cx);
         self.active = Some(self.first_child_editor(id, kind).unwrap_or(id));
         self.restore_focus(window, cx);
@@ -12479,6 +12609,9 @@ impl Workspace {
     fn delete_block(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing || self.session.page.locked {
             return;
+        }
+        if self.page_reference_picker == Some(id.0) {
+            self.page_reference_picker = None;
         }
         let Some(index) = self.session.document.index_of(self.session.page.id, id) else {
             return;
@@ -17507,6 +17640,7 @@ impl Workspace {
             self.block_sort_mode = false;
             self.selected_block_ids.clear();
             self.block_menu_open = None;
+            self.page_reference_picker = None;
             let title = self.session.page.title.clone();
             self.title_input.update(cx, |input, cx| {
                 let len = title.len();
@@ -17935,6 +18069,7 @@ impl Workspace {
                     self.find_index = None;
                     self.refresh_find_matches();
                     self.active = None;
+                    self.page_reference_picker = None;
                     let title = self.session.page.title.clone();
                     self.title_input.update(cx, |input, cx| {
                         let len = title.len();
@@ -18601,6 +18736,7 @@ impl Workspace {
         self.find_index = None;
         self.refresh_find_matches();
         self.active = None;
+        self.page_reference_picker = None;
         self.title_edit_original = None;
         let title = self.session.page.title.clone();
         self.title_input.update(cx, |input, cx| {
@@ -18832,6 +18968,7 @@ impl Workspace {
         self.find_index = None;
         self.refresh_find_matches();
         self.active = None;
+        self.page_reference_picker = None;
         self.sync_inputs(window, cx);
         self.focus_first(window, cx);
         self.schedule_save(false, window, cx);
@@ -18848,7 +18985,6 @@ impl Workspace {
         let from = self.current_navigation_stop();
         self.session.create_page(Some(parent));
         let id = self.session.page.id;
-        self.session.attach_child_page_block(parent, id);
         self.record_navigation(from, NavigationStop::Page(id));
         self.organizer_open = false;
         self.mark_current_area("docs", window, cx);
@@ -18856,6 +18992,7 @@ impl Workspace {
         self.find_index = None;
         self.refresh_find_matches();
         self.active = None;
+        self.page_reference_picker = None;
         self.sync_inputs(window, cx);
         self.focus_first(window, cx);
         self.schedule_save(false, window, cx);
@@ -21054,35 +21191,40 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        let page_reference_candidates =
-            if matches!(kind, BlockKind::Page | BlockKind::Link) && block.page_ref.is_none() {
-                page_candidates
-                    .iter()
-                    .map(|(target_page, title)| {
-                        let target_page = *target_page;
-                        div()
-                            .id(SharedString::from(format!(
-                                "page-reference-target-{block_id:?}-{target_page:?}"
-                            )))
-                            .w_full()
-                            .px(px(8.))
-                            .py(px(5.))
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .text_color(muted)
-                            .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.3)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.session.set_page_reference(block_id, Some(target_page)) {
-                                    this.sync_inputs(window, cx);
-                                    this.schedule_save(false, window, cx);
-                                }
-                            }))
-                            .child(title.clone())
-                    })
-                    .collect::<Vec<_>>()
-            } else {
-                Vec::new()
-            };
+        let page_reference_candidates = if matches!(kind, BlockKind::Page | BlockKind::Link)
+            && (block.page_ref.is_none() || self.page_reference_picker == Some(block_id.0))
+        {
+            page_candidates
+                .iter()
+                .map(|(target_page, title)| {
+                    let target_page = *target_page;
+                    div()
+                        .id(SharedString::from(format!(
+                            "page-reference-target-{block_id:?}-{target_page:?}"
+                        )))
+                        .debug_selector(move || {
+                            format!("page-reference-target-{block_id:?}-{target_page:?}")
+                        })
+                        .w_full()
+                        .px(px(8.))
+                        .py(px(5.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_color(muted)
+                        .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.3)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if this.session.set_page_reference(block_id, Some(target_page)) {
+                                this.page_reference_picker = None;
+                                this.sync_inputs(window, cx);
+                                this.schedule_save(false, window, cx);
+                            }
+                        }))
+                        .child(title.clone())
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let image_path = if kind == BlockKind::Image {
             block
                 .attachment
@@ -24905,102 +25047,200 @@ impl Workspace {
                                 }
                             })
                             .when(matches!(kind, BlockKind::Page | BlockKind::Link), |view| {
-                                if let Some(target_id) = block.page_ref {
-                                    let target_title = self
-                                        .session
+                                let picker_open =
+                                    self.page_reference_picker == Some(block_id.0);
+                                let target = block.page_ref.and_then(|target_id| {
+                                    self.session
                                         .pages
                                         .iter()
                                         .find(|page| page.id == target_id)
-                                        .map(|page| page.title.clone())
-                                        .unwrap_or_else(|| "目标页面已删除".into());
-                                    view.flex_col()
-                                        .gap(px(5.))
-                                        .rounded(px(6.))
-                                        .border_1()
-                                        .border_color(Palette::color(&p.border))
-                                        .px(px(10.))
-                                        .py(px(8.))
-                                        .bg(Palette::color(&p.elevated))
-                                        .child(
-                                            div()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(target_title),
-                                        )
-                                        .when(
-                                            self.session
-                                                .pages
-                                                .iter()
-                                                .any(|page| page.id == target_id),
-                                            |card| {
-                                                card.child(
-                                                    div()
-                                                        .id(SharedString::from(format!(
-                                                            "open-page-reference-{block_id:?}"
-                                                        )))
-                                                        .w(px(92.))
-                                                        .px(px(8.))
-                                                        .py(px(4.))
-                                                        .rounded(px(4.))
-                                                        .cursor_pointer()
-                                                        .text_color(accent)
-                                                        .hover(|button| {
-                                                            button.bg(Palette::color(&p.border))
-                                                        })
-                                                        .on_click(cx.listener(
-                                                            move |this, _, window, cx| {
-                                                                this.activate_page(
-                                                                    target_id, window, cx,
-                                                                );
-                                                            },
-                                                        ))
-                                                        .child("打开页面"),
-                                                )
-                                            },
-                                        )
-                                        .child(
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "replace-page-reference-{block_id:?}"
-                                                )))
-                                                .w(px(92.))
-                                                .px(px(8.))
-                                                .py(px(4.))
-                                                .rounded(px(4.))
-                                                .cursor_pointer()
-                                                .text_size(px(11.))
-                                                .text_color(muted)
-                                                .hover(|button| {
-                                                    button.bg(Palette::color(&p.border))
-                                                })
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        if this
-                                                            .session
-                                                            .set_page_reference(block_id, None)
-                                                        {
-                                                            this.sync_inputs(window, cx);
-                                                            this.schedule_save(false, window, cx);
-                                                        }
-                                                    },
-                                                ))
-                                                .child("更改目标"),
-                                        )
-                                } else {
-                                    view.flex_col()
-                                        .gap(px(2.))
+                                        .map(|page| (target_id, page))
+                                });
+                                let line: gpui::AnyElement = if let Some((target_id, target)) = target {
+                                    let icon = if target.icon.is_empty() {
+                                        "▤"
+                                    } else {
+                                        target.icon.as_str()
+                                    };
+                                    let title = if target.title.trim().is_empty() {
+                                        "未命名"
+                                    } else {
+                                        target.title.as_str()
+                                    };
+                                    let open = div()
+                                        .id(SharedString::from(format!(
+                                            "open-page-reference-{block_id:?}"
+                                        )))
+                                        .debug_selector(move || {
+                                            format!("open-page-reference-{block_id:?}")
+                                        })
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .h(px(30.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(7.))
                                         .rounded(px(5.))
-                                        .px(px(8.))
-                                        .py(px(7.))
-                                        .bg(Palette::color(&p.elevated))
+                                        .px(px(7.))
+                                        .cursor_pointer()
+                                        .text_color(text)
+                                        .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.32)))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.activate_page(target_id, window, cx);
+                                        }))
+                                        .child(div().text_color(muted).child(icon.to_owned()))
                                         .child(
                                             div()
-                                                .text_size(px(11.))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(muted)
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .truncate()
+                                                .child(title.to_owned()),
+                                        );
+                                    // A link's target is a reference the writer
+                                    // may repoint; a Page block owns its page,
+                                    // so it has no retarget control at all.
+                                    if kind == BlockKind::Link {
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(2.))
+                                            .child(open)
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "replace-page-reference-{block_id:?}"
+                                                    )))
+                                                    .debug_selector(move || {
+                                                        format!(
+                                                            "replace-page-reference-{block_id:?}"
+                                                        )
+                                                    })
+                                                    .w(px(24.))
+                                                    .h(px(24.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .rounded(px(4.))
+                                                    .cursor_pointer()
+                                                    .text_size(px(11.))
+                                                    .text_color(muted)
+                                                    .hover(|button| {
+                                                        button
+                                                            .bg(Palette::color(&p.border))
+                                                            .text_color(accent)
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.page_reference_picker =
+                                                                if this
+                                                                    .page_reference_picker
+                                                                    == Some(block_id.0)
+                                                                {
+                                                                    None
+                                                                } else {
+                                                                    Some(block_id.0)
+                                                                };
+                                                            cx.notify();
+                                                        },
+                                                    ))
+                                                    .child("⇄"),
+                                            )
+                                            .into_any_element()
+                                    } else {
+                                        open.into_any_element()
+                                    }
+                                } else if block.page_ref.is_some() {
+                                    div()
+                                        .w_full()
+                                        .h(px(30.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(7.))
+                                        .rounded(px(5.))
+                                        .px(px(7.))
+                                        .text_color(muted)
+                                        .child(
+                                            div().text_color(muted).child("▤"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .truncate()
+                                                .child("目标页面已删除"),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "choose-page-reference-{block_id:?}"
+                                        )))
+                                        .debug_selector(move || {
+                                            format!("choose-page-reference-{block_id:?}")
+                                        })
+                                        .w_full()
+                                        .h(px(30.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(7.))
+                                        .rounded(px(5.))
+                                        .px(px(7.))
+                                        .cursor_pointer()
+                                        .text_color(muted)
+                                        .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.32)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.page_reference_picker =
+                                                if this.page_reference_picker
+                                                    == Some(block_id.0)
+                                                {
+                                                    None
+                                                } else {
+                                                    Some(block_id.0)
+                                                };
+                                            cx.notify();
+                                        }))
+                                        .child(div().text_color(muted).child("▤"))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .truncate()
                                                 .child("选择目标页面"),
                                         )
-                                        .children(page_reference_candidates)
-                                }
+                                        .into_any_element()
+                                };
+                                view.flex_col().w_full().child(line).when(
+                                    picker_open,
+                                    |view| {
+                                        view.child(
+                                            div()
+                                                .w_full()
+                                                .mt(px(2.))
+                                                .rounded(px(5.))
+                                                .px(px(6.))
+                                                .py(px(5.))
+                                                .bg(Palette::color(&p.elevated))
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(1.))
+                                                .when(
+                                                    page_reference_candidates.is_empty(),
+                                                    |panel| {
+                                                        panel.child(
+                                                            div()
+                                                                .px(px(8.))
+                                                                .py(px(5.))
+                                                                .text_size(px(11.))
+                                                                .text_color(muted)
+                                                                .child("没有其他页面"),
+                                                        )
+                                                    },
+                                                )
+                                                .children(page_reference_candidates),
+                                        )
+                                    },
+                                )
                             })
                             .when(kind == BlockKind::Embed, |view| {
                                 let url = block.text.clone();
@@ -25581,12 +25821,11 @@ impl Render for Workspace {
                 .reference_count(self.session.page.id)
                 .unwrap_or(0)
         };
-        // The command palette is the only consumer, and the scan walks every
-        // page's blocks; building it on every frame made typing anywhere pay
-        // for a closed overlay.
-        let (sync_sources, page_candidates) = if self.command_palette_open {
-            let sources = self
-                .session
+        // Both scans walk the library, so they run only for the overlay that
+        // reads them: the palette's block search, and a page-reference row
+        // whose target picker is actually expanded.
+        let sync_sources = if self.command_palette_open {
+            self.session
                 .pages
                 .iter()
                 .filter(|page| !page.template)
@@ -25616,17 +25855,19 @@ impl Render for Workspace {
                         .map(move |block| (page_id, title.clone(), block.id, block.text.clone()))
                 })
                 .take(20)
-                .collect::<Vec<_>>();
-            let candidates = self
-                .session
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let page_candidates = if self.command_palette_open || self.page_reference_picker.is_some() {
+            self.session
                 .pages
                 .iter()
                 .filter(|page| page.id != self.session.page.id && !page.template)
                 .map(|page| (page.id, page.title.clone()))
-                .collect::<Vec<_>>();
-            (sources, candidates)
+                .collect::<Vec<_>>()
         } else {
-            (Vec::new(), Vec::new())
+            Vec::new()
         };
         let theme_options = if self.theme_picker_open {
             let mut system_palette = Palette::load("system");
