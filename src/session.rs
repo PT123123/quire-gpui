@@ -15,7 +15,7 @@ use quire_core::{
         },
         persistence::{Change, Repository},
         types::{
-            Attachment, AttachmentId, Block, BlockId, BlockKind, ColorKind, Mark, MarkKind,
+            Attachment, AttachmentId, Block, BlockId, BlockKind, ColorKind, Lang, Mark, MarkKind,
             ORGANIZER_STACK, OrderKey, Page, PageFont, PageId,
         },
     },
@@ -6006,6 +6006,21 @@ impl Session {
         }
         self.end_typing();
         let source = self.page.id;
+        self.move_block_subtree_to_page(source, id, target, true)
+    }
+
+    /// The shared tail of every cross-page block move: plan against the source
+    /// page, rebase the moved subtree after the destination's last block, then
+    /// apply. `undoable` decides whether the move joins the source page's
+    /// history: an explicit block move does, while a block that rides along
+    /// with a page-tree move does not (page moves are not undoable).
+    fn move_block_subtree_to_page(
+        &mut self,
+        source: PageId,
+        id: BlockId,
+        target: PageId,
+        undoable: bool,
+    ) -> bool {
         let Some(mut entry) = command::plan(
             &mut self.document,
             source,
@@ -6050,8 +6065,229 @@ impl Session {
         }
         self.document.apply(&entry.apply);
         self.persistence.record(entry.apply.clone());
-        self.history.push(source, entry);
+        if undoable {
+            self.history.push(source, entry);
+        }
         true
+    }
+
+    /// Turn `block` into a `Page` block pointed at a brand-new child page of
+    /// the open page — what the "+" menu and the "/页面" row mean (the old
+    /// Slint app's `create_page_block`), matching Notion: the subpage appears
+    /// at the row instead of asking the writer to pick an existing page.
+    ///
+    /// The child page and the converted row are one recorded batch. Undo only
+    /// restores the row (kind, text, ref): creating a page is not an undoable
+    /// block edit, exactly like the sidebar's new-page flow, so the page stays
+    /// in the tree after Ctrl+Z.
+    ///
+    /// `title` names the child page; an empty one means 未命名. The caller
+    /// hands in the line's words, so turning a written line into a page keeps
+    /// them as the new page's title rather than dropping them.
+    pub fn create_page_block(&mut self, id: BlockId, title: String) -> Option<PageId> {
+        let block = self.document.block(id)?.clone();
+        if self.page.locked
+            || block.page != self.page.id
+            || matches!(
+                block.kind,
+                BlockKind::Page | BlockKind::TableCell | BlockKind::Column | BlockKind::Database
+            )
+            || self
+                .document
+                .page_blocks(self.page.id)
+                .iter()
+                .any(|candidate| candidate.parent == Some(id))
+            || block.parent.is_some_and(|parent| {
+                self.document.block(parent).is_some_and(|parent| {
+                    matches!(
+                        parent.kind,
+                        BlockKind::Column | BlockKind::TableCell | BlockKind::Table
+                    )
+                })
+            })
+        {
+            return None;
+        }
+        self.end_typing();
+        let parent = self.page.id;
+        let child_id = PageId(self.pages.iter().map(|page| page.id.0).max().unwrap_or(0) + 1);
+        let last_order = self
+            .pages
+            .iter()
+            .filter(|page| page.parent == Some(parent) && !page.template)
+            .map(|page| page.order)
+            .max();
+        let child = Page {
+            id: child_id,
+            title: if title.trim().is_empty() {
+                "未命名".into()
+            } else {
+                title.trim().to_owned()
+            },
+            parent: Some(parent),
+            order: OrderKey::between(last_order, None).unwrap_or(OrderKey::FIRST),
+            favorite: false,
+            expanded: true,
+            font: PageFont::Default,
+            full_width: false,
+            small_text: false,
+            icon: String::new(),
+            cover: None,
+            locked: false,
+            template: false,
+        };
+        let block_apply = vec![
+            Change::BlockTextSet {
+                id,
+                text: String::new(),
+            },
+            Change::BlockMarksSet {
+                id,
+                marks: Vec::new(),
+            },
+            Change::BlockKindSet {
+                id,
+                kind: BlockKind::Page,
+            },
+            Change::BlockRefSet {
+                id,
+                page: Some(child_id),
+            },
+        ];
+        let block_revert = vec![
+            Change::BlockRefSet { id, page: None },
+            Change::BlockKindSet {
+                id,
+                kind: block.kind,
+            },
+            Change::BlockMarksSet {
+                id,
+                marks: block.marks.clone(),
+            },
+            Change::BlockTextSet {
+                id,
+                text: block.text.clone(),
+            },
+        ];
+        let mut changes = vec![Change::PageCreated(child.clone())];
+        changes.extend(block_apply.iter().cloned());
+        self.document.apply(&changes);
+        self.persistence.record(changes);
+        self.history.push(
+            self.page.id,
+            Entry {
+                apply: block_apply,
+                revert: block_revert,
+            },
+        );
+        self.document.set_page_blocks(child_id, Vec::new());
+        self.pages.push(child);
+        self.pages.sort_by_key(|page| (page.parent, page.order));
+        Some(child_id)
+    }
+
+    /// Put `child` into `parent`'s body as a `Page` block. A tree move only
+    /// rewrites `Page::parent`; without this the child exists in the sidebar
+    /// but nowhere in the page the writer is looking at. Notion draws a
+    /// subpage in both places, and so does the rest of this app once the row
+    /// is a `Page` block.
+    ///
+    /// If the page already owns a body block in another page, that block is
+    /// brought along instead of minting a second one; a page can then never
+    /// show up twice. Page-tree edits are not undoable, so neither is the
+    /// block that rides with them.
+    fn ensure_child_page_block(&mut self, parent: PageId, child: PageId) {
+        let Some(locked) = self
+            .pages
+            .iter()
+            .find(|page| page.id == parent && !page.template)
+            .map(|page| page.locked)
+        else {
+            return;
+        };
+        if locked {
+            return;
+        }
+        if self
+            .document
+            .page_blocks(parent)
+            .iter()
+            .any(|block| block.kind == BlockKind::Page && block.page_ref == Some(child))
+        {
+            return;
+        }
+        let existing = self
+            .document
+            .all_blocks()
+            .find(|block| block.kind == BlockKind::Page && block.page_ref == Some(child))
+            .cloned();
+        if let Some(existing) = existing {
+            let source = existing.page;
+            let Some(source_locked) = self
+                .pages
+                .iter()
+                .find(|page| page.id == source)
+                .map(|page| page.locked)
+            else {
+                return;
+            };
+            if !source_locked && source != parent {
+                self.move_block_subtree_to_page(source, existing.id, parent, false);
+            }
+            return;
+        }
+        // Append after the page's *last* block in display order, children
+        // included: a toggle's children carry larger keys than the toggle
+        // itself, and landing between them would split its subtree.
+        let max = self
+            .document
+            .page_blocks(parent)
+            .iter()
+            .map(|block| block.order)
+            .max();
+        let mut order = OrderKey::between(max, None);
+        if order.is_none() {
+            self.document.renumber_page(parent);
+            let max = self
+                .document
+                .page_blocks(parent)
+                .iter()
+                .map(|block| block.order)
+                .max();
+            order = OrderKey::between(max, None);
+        }
+        let Some(order) = order else {
+            return;
+        };
+        let block = Block {
+            id: self.document.alloc_block_id(),
+            page: parent,
+            parent: None,
+            order,
+            kind: BlockKind::Page,
+            text: String::new(),
+            checked: false,
+            marks: Vec::new(),
+            color: ColorKind::Default,
+            background: ColorKind::Default,
+            page_ref: Some(child),
+            folded: false,
+            attachment: None,
+            img_percent: 100,
+            columns: 0,
+            lang: Lang::Plain,
+            db_ref: None,
+            sync_ref: None,
+        };
+        let change = Change::BlockInserted(block);
+        self.document.apply(std::slice::from_ref(&change));
+        self.persistence.record(vec![change]);
+    }
+
+    /// The sidebar's "新建子页面" creates a page outside the body; give it the
+    /// same body row a tree drag gives a reparented page.
+    pub fn attach_child_page_block(&mut self, parent: PageId, child: PageId) {
+        self.ensure_child_page_block(parent, child);
     }
     /// Move several top-most selected blocks (with their subtrees) to another
     /// page as ONE history entry. Descendants of an already-moving block are
@@ -6286,6 +6522,11 @@ impl Session {
             return false;
         }
         self.persistence.record(changes);
+        if let Some(parent_id) = parent {
+            // The row the writer dragged under a page has to appear in that
+            // page's body, not only in the tree.
+            self.ensure_child_page_block(parent_id, id);
+        }
         true
     }
     /// The page and everything under it.
@@ -9787,6 +10028,196 @@ mod tests {
                 .unwrap()
                 .parent,
             None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn page_tree_drop_puts_the_child_page_into_the_parent_body() -> Result<()> {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-page-tree-body-block");
+        let path = scratch.path().join("test.db");
+        let mut session = Session::open(&path)?;
+        let parent = session.page.id;
+        let child = session.create_page(None);
+
+        // The parent's body ends in a table (cells are child blocks). The card
+        // must land after the whole grid, not between the table and its first
+        // cell where the flat order would split the subtree.
+        assert!(session.select_page(parent));
+        let grid = session.blocks().last().unwrap().id;
+        session.execute(Command::SetBlockType {
+            id: grid,
+            kind: BlockKind::Table,
+        });
+
+        assert!(session.move_page_under(child, Some(parent)));
+        let blocks = session.document.page_blocks(parent);
+        let card_index = blocks
+            .iter()
+            .position(|block| block.kind == BlockKind::Page && block.page_ref == Some(child))
+            .expect("the dragged page appears in the body");
+        let last_cell = blocks
+            .iter()
+            .rposition(|block| block.parent == Some(grid))
+            .expect("the table has cells");
+        assert!(
+            card_index > last_cell,
+            "the card appends after the grid's last cell"
+        );
+        let cards = blocks
+            .iter()
+            .filter(|block| block.kind == BlockKind::Page && block.page_ref == Some(child))
+            .collect::<Vec<_>>();
+        assert_eq!(cards.len(), 1, "the dragged page appears once");
+        let card = cards[0].id;
+
+        // Moving the page to a different parent brings the one card along
+        // instead of minting a second one: a page is never drawn twice and the
+        // old body stops showing a page it no longer owns.
+        let other = session.create_page(None);
+        assert!(session.move_page_under(child, Some(other)));
+        assert!(
+            session
+                .document
+                .page_blocks(parent)
+                .iter()
+                .all(|block| block.page_ref != Some(child)),
+            "the old parent's body loses the card"
+        );
+        let moved = session
+            .document
+            .page_blocks(other)
+            .iter()
+            .filter(|block| block.kind == BlockKind::Page && block.page_ref == Some(child))
+            .collect::<Vec<_>>();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].id, card, "the same card moved, not a new one");
+
+        session.persistence.force_flush()?;
+        drop(session);
+
+        let reopened = Session::open(&path)?;
+        let persisted = reopened
+            .document
+            .page_blocks(other)
+            .iter()
+            .filter(|block| block.kind == BlockKind::Page && block.page_ref == Some(child))
+            .collect::<Vec<_>>();
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[0].id, card);
+        Ok(())
+    }
+
+    #[test]
+    fn page_block_insertion_creates_a_child_page_in_place() -> Result<()> {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-page-block-insert");
+        let path = scratch.path().join("test.db");
+        let (parent, block_id, child);
+        {
+            let mut session = Session::open(&path)?;
+            parent = session.page.id;
+            block_id = session.blocks()[0].id;
+            session.replace(block_id, "新子页面".into(), true);
+            child = session
+                .create_page_block(block_id, "新子页面".into())
+                .expect("a written line becomes a child page");
+            let block = session.document.block(block_id).expect("the row survives");
+            assert_eq!(block.kind, BlockKind::Page);
+            assert_eq!(block.page_ref, Some(child));
+            assert!(block.text.is_empty(), "the words became the page title");
+            assert_eq!(
+                session.document.page_blocks(parent).len(),
+                1,
+                "the row converted in place; it did not leave a second block"
+            );
+            let page = session
+                .pages
+                .iter()
+                .find(|page| page.id == child)
+                .expect("the child page exists");
+            assert_eq!(page.parent, Some(parent));
+            assert_eq!(page.title, "新子页面");
+
+            // Undo restores the row but not the page: creating a page is not
+            // an undoable block edit (the sidebar's new-page flow is the same).
+            session.undo();
+            let block = session.document.block(block_id).expect("the row survives");
+            assert_eq!(block.kind, BlockKind::Paragraph);
+            assert_eq!(block.page_ref, None);
+            assert_eq!(block.text, "新子页面");
+            assert!(session.pages.iter().any(|page| page.id == child));
+            session.redo();
+            assert_eq!(
+                session.document.block(block_id).unwrap().page_ref,
+                Some(child)
+            );
+            session.persistence.force_flush()?;
+        }
+
+        let reopened = Session::open(&path)?;
+        let block = reopened.document.block(block_id).expect("the row persists");
+        assert_eq!(block.kind, BlockKind::Page);
+        assert_eq!(block.page_ref, Some(child));
+        let page = reopened
+            .pages
+            .iter()
+            .find(|page| page.id == child)
+            .expect("the child page persists");
+        assert_eq!(page.parent, Some(parent));
+        assert_eq!(page.title, "新子页面");
+        Ok(())
+    }
+
+    #[test]
+    fn page_block_insertion_defaults_the_title_and_rejects_child_owners() -> Result<()> {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-page-block-defaults");
+        let path = scratch.path().join("test.db");
+        let mut session = Session::open(&path)?;
+        let block_id = session.blocks()[0].id;
+        let child = session
+            .create_page_block(block_id, String::new())
+            .expect("an empty line makes an untitled page");
+        assert_eq!(
+            session
+                .pages
+                .iter()
+                .find(|page| page.id == child)
+                .unwrap()
+                .title,
+            "未命名"
+        );
+
+        // A list row's children are not the page's to keep: converting it
+        // would hide them behind a card, so the request is refused instead.
+        session.execute(Command::AppendBlock {
+            kind: BlockKind::Bullet,
+            text: "parent".into(),
+        });
+        let list_id = session
+            .blocks()
+            .iter()
+            .find(|block| block.text == "parent")
+            .map(|block| block.id)
+            .unwrap();
+        session.execute(Command::InsertBlockAfter {
+            id: list_id,
+            kind: BlockKind::Bullet,
+            text: "child".into(),
+        });
+        let nested = session
+            .blocks()
+            .iter()
+            .find(|block| block.text == "child")
+            .map(|block| block.id)
+            .unwrap();
+        session.execute(Command::IndentList { id: nested });
+        assert_eq!(
+            session.document.block(nested).unwrap().parent,
+            Some(list_id)
+        );
+        assert!(
+            session.create_page_block(list_id, String::new()).is_none(),
+            "a row with children cannot silently hide them behind a page card"
         );
         Ok(())
     }

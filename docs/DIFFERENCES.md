@@ -2,6 +2,13 @@
 
 只记录有明确用户可见差异、并有意修复或暂时保留的项目；普通组件实现差别不在此重复。
 
+## 子页面进入正文与“页面”插入（2026-12-25，用户要求）
+
+- 旧行为：侧栏把页面拖到另一页下面只改树的父子关系，父页面正文里看不到这个子页面；正文 “＋ / 页面” 只是把当前行转成页面块，然后让用户“选择目标页面”。
+- 新行为：拖拽改父子关系时，在同一批写入里把子页面做成父页面正文末尾的页面块（已有页面块则随页面移动，不会重复出现）。正文 “＋ / 页面”、“/页面” 和“转为页面”直接在当前行新建未命名子页面并转换为页面块；新页面为空行时标题为“未命名”，有文字时用这行文字作标题。侧栏“新建子页面”同样补上正文页面块。撤销只恢复页面块所在行（文字/类型/引用），新建的页面留在树里，与侧栏新建页面的不可撤销语义一致。
+- 理由：用户要求与 Notion 一致——子文档要出现在父文档正文，添加时直接生成新文档而不是选择已有页面；旧版 Slint 的 `create_page_block` 本身也是创建新子页面，GPUI 此前漏接了这条语义。
+- 验收：新增隔离 SQLite 测试 `page_tree_drop_puts_the_child_page_into_the_parent_body`、`page_block_insertion_creates_a_child_page_in_place`、`page_block_insertion_defaults_the_title_and_rejects_child_owners` 和 GPUI 视图测试 `the_page_slash_row_creates_a_child_page_in_the_body`；`cargo test --bin quire-gpui` 137 项通过，Release 构建成功，隔离 `--smoke-test` 在拖拽后断言父页面正文出现子页面块并通过。已知既有失败 `sync_merge_applies_remote_organizer_changes_and_persists_shadow` 在本次改动前的 HEAD 上同样失败，与本项无关。
+
 ## 整理区布局与笔记新建入口（2026-10-16）
 
 - 移除笔记平铺/列表切换和工具展开/收起按钮；复制全部与指令入口直接显示。回收站入口统一放在整理区导航栏。

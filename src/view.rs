@@ -3362,6 +3362,64 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn the_page_slash_row_creates_a_child_page_in_the_body(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-slash-page-block");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["父页面"]);
+        let block = rows[0];
+        let parent = window.read(|app| workspace.read(app).session.page.id);
+
+        // The slash row is chosen while the line still holds "/页面": the
+        // filter is menu text, not content, so the new page is untitled.
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.session.replace(block, "/页面".into(), true);
+                this.sync_inputs(window, cx);
+                this.select_slash_kind(block, BlockKind::Page, window, cx);
+            })
+        });
+        window.run_until_parked();
+
+        let (state, children, focus) = window.read(|app| {
+            let this = workspace.read(app);
+            let state = this
+                .session
+                .document
+                .block(block)
+                .map(|block| (block.kind, block.page_ref, block.text.clone()))
+                .expect("the row survives the conversion");
+            let children = this
+                .session
+                .pages
+                .iter()
+                .filter(|page| page.parent == Some(parent))
+                .map(|page| page.id)
+                .collect::<Vec<_>>();
+            (state, children, this.active)
+        });
+        let (kind, page_ref, text) = state;
+        assert_eq!(kind, BlockKind::Page);
+        assert_eq!(text, "", "the slash filter must not become the row's text");
+        let child = page_ref.expect("the card points at the new child page");
+        assert_eq!(children, vec![child], "the parent body owns one child page");
+        assert_eq!(
+            window.read(|app| {
+                workspace
+                    .read(app)
+                    .session
+                    .pages
+                    .iter()
+                    .find(|page| page.id == child)
+                    .map(|page| page.title.clone())
+            }),
+            Some("未命名".to_owned()),
+            "the new page starts under the app's default title"
+        );
+        assert_ne!(focus, Some(block), "focus leaves the card for a text row");
+    }
+
+    #[gpui::test]
     fn the_rail_handle_button_opens_the_block_menu_for_its_row(cx: &mut TestAppContext) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-block-rail-menu");
         let db = scratch.path().join("quire.db");
@@ -9361,6 +9419,15 @@ impl Workspace {
                             .and_then(|page| page.parent),
                         Some(tree_parent)
                     );
+                    assert!(
+                        this.session
+                            .document
+                            .page_blocks(tree_parent)
+                            .iter()
+                            .any(|block| block.kind == BlockKind::Page
+                                && block.page_ref == Some(tree_child)),
+                        "the dragged child must appear in the parent page's body"
+                    );
                     assert!(!this
                         .session
                         .can_move_page_under(tree_parent, Some(tree_child)));
@@ -11479,12 +11546,71 @@ impl Workspace {
                 cx.notify();
                 return;
             }
+            if kind == BlockKind::Page {
+                // Notion's "Turn into page": the line becomes a new subpage
+                // here, not a picker over pages that already exist. Its words
+                // become the new page's title.
+                let title = self
+                    .session
+                    .document
+                    .block(id)
+                    .map(|block| block.text.clone())
+                    .unwrap_or_default();
+                self.convert_to_child_page(id, title, window, cx);
+                return;
+            }
             self.session.execute(Command::SetBlockType { id, kind });
             self.sync_inputs(window, cx);
             self.active = Some(self.first_child_editor(id, kind).unwrap_or(id));
             self.restore_focus(window, cx);
             self.schedule_save(false, window, cx);
         }
+    }
+    /// Both "Turn into 页面" and the "/页面" row land here: the line becomes a
+    /// `Page` block pointing at a freshly created child page of the open page
+    /// (the old Slint app's `create_page_block`), so the writer sees a new
+    /// subpage at the row instead of a "选择目标页面" list. A `Page` block has
+    /// no text caret, so focus moves to the next editable row — or the
+    /// previous one when the converted row was the last.
+    fn convert_to_child_page(
+        &mut self,
+        id: BlockId,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.composing(cx) || self.closing || self.session.page.locked {
+            return;
+        }
+        if self.session.create_page_block(id, title).is_none() {
+            return;
+        }
+        let blocks = self.session.blocks();
+        let Some(index) = blocks.iter().position(|block| block.id == id) else {
+            return;
+        };
+        let target = blocks
+            .iter()
+            .skip(index + 1)
+            .find(|block| self.session.editable(block.id))
+            .map(|block| (block.id, 0))
+            .or_else(|| {
+                blocks[..index]
+                    .iter()
+                    .rev()
+                    .find(|block| self.session.editable(block.id))
+                    .map(|block| (block.id, block.text.len()))
+            });
+        // Dropping `active` from the converted row before sync_inputs is what
+        // removes its TextInput; keeping it would carry a caret into a card
+        // that no longer draws one.
+        self.active = None;
+        self.sync_inputs(window, cx);
+        if let Some((target, caret)) = target {
+            self.focus(target, caret, window, cx);
+        }
+        self.schedule_save(false, window, cx);
+        cx.notify();
     }
     fn set_code_lang(
         &mut self,
@@ -12187,8 +12313,32 @@ impl Workspace {
             self.pick_attachment(id, kind == BlockKind::Image, true, replace_text, window, cx);
             return;
         }
+        let insert_mode = self.slash_insert_mode == Some(id);
         self.slash_menu = None;
         self.slash_insert_mode = None;
+        if kind == BlockKind::Page {
+            // "/页面" and the "+" menu's 页面 row mean "a subpage appears
+            // here", not "pick one of the pages that already exist". The
+            // slash filter is not content, so the new page starts untitled;
+            // the "+" row was already an empty paragraph.
+            let title = if insert_mode {
+                String::new()
+            } else {
+                let text = self
+                    .session
+                    .document
+                    .block(id)
+                    .map(|block| block.text.clone())
+                    .unwrap_or_default();
+                let query_len = slash_query(&text, false).len();
+                text.strip_prefix('/')
+                    .and_then(|rest| rest.get(query_len..))
+                    .unwrap_or(&text)
+                    .to_owned()
+            };
+            self.convert_to_child_page(id, title, window, cx);
+            return;
+        }
         if kind == BlockKind::Database {
             self.session.replace(id, String::new(), false);
             self.session.make_database(id, "新数据库".into());
@@ -18694,6 +18844,7 @@ impl Workspace {
         let from = self.current_navigation_stop();
         self.session.create_page(Some(parent));
         let id = self.session.page.id;
+        self.session.attach_child_page_block(parent, id);
         self.record_navigation(from, NavigationStop::Page(id));
         self.organizer_open = false;
         self.mark_current_area("docs", window, cx);
