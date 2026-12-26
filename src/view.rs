@@ -2862,6 +2862,138 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn the_notes_search_is_a_toggle_that_survives_clicking_a_result(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-note-search-filter");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.update(|_, cx| cx.refresh_windows());
+        let (alpha, beta) = window.update(|_, app| {
+            workspace.update(app, |this, cx| {
+                let alpha = this.session.create_note_with_content(
+                    "alpha 笔记本".into(),
+                    "正文".into(),
+                    Vec::new(),
+                );
+                let beta = this.session.create_note_with_content(
+                    "beta 会议".into(),
+                    "正文".into(),
+                    Vec::new(),
+                );
+                this.organizer_open = true;
+                this.organizer_tasks = false;
+                this.organizer_trash = false;
+                this.note_detail_open = false;
+                cx.notify();
+                (alpha, beta)
+            })
+        });
+        window.run_until_parked();
+
+        let toggle = window
+            .debug_bounds("organizer-search-toggle")
+            .expect("the notes header carries a 搜索 chip");
+        window.simulate_click(center(toggle), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(
+            window.debug_bounds("organizer-search-row").is_some(),
+            "the chip opens a filter row inside the notes area"
+        );
+
+        window.update(|_window, app| {
+            workspace.update(app, |this, cx| {
+                this.search_query = "alpha".into();
+                this.search_input.update(cx, |input, cx| {
+                    input.reset("alpha".into(), Vec::new(), 5, cx);
+                });
+                cx.notify();
+            })
+        });
+        window.update(|_, cx| cx.refresh_windows());
+        window.run_until_parked();
+        let (query_now, ids_now) = window.read(|app| {
+            let this = workspace.read(app);
+            (this.search_query.clone(), this.organizer_note_ids.clone())
+        });
+        assert_eq!(query_now, "alpha");
+        assert_eq!(
+            ids_now,
+            vec![alpha],
+            "the filtered list holds only the matching note, not {beta:?}"
+        );
+        let alpha_row = window
+            .debug_bounds(static_selector(format!("organizer-note-{alpha:?}")))
+            .expect("the matching note stays in the list");
+        window.simulate_click(center(alpha_row), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(
+            window.debug_bounds("organizer-search-row").is_some(),
+            "clicking a result does not close the filter row"
+        );
+        assert!(
+            window
+                .debug_bounds(static_selector(format!("organizer-note-{alpha:?}")))
+                .is_some(),
+            "the clicked note stays in the filtered list"
+        );
+        let (query, input, selected, ids_after) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.search_query.clone(),
+                this.search_input.read(app).buffer.text.clone(),
+                this.selected_note,
+                this.organizer_note_ids.clone(),
+            )
+        });
+        assert_eq!(query, "alpha", "the filter query survives the click");
+        assert_eq!(input, "alpha", "the field keeps what was typed");
+        assert_eq!(selected, Some(alpha), "and the click selected the note");
+        assert_eq!(
+            ids_after,
+            vec![alpha],
+            "the list is still the filtered one after the click"
+        );
+    }
+
+    #[gpui::test]
+    fn the_task_search_is_a_header_toggle_not_faint_nav_text(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-task-search-toggle");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.update(|_, cx| cx.refresh_windows());
+        window.update(|_, app| {
+            workspace.update(app, |this, cx| {
+                this.organizer_open = true;
+                this.organizer_tasks = true;
+                this.organizer_trash = false;
+                cx.notify();
+            })
+        });
+        window.run_until_parked();
+
+        assert!(
+            window.debug_bounds("organizer-task-search").is_none(),
+            "the old text-only search box in the nav column is gone"
+        );
+        let toggle = window
+            .debug_bounds("organizer-search-toggle")
+            .expect("the task header carries a 搜索任务 chip");
+        window.simulate_click(center(toggle), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(
+            window.debug_bounds("organizer-search-row").is_some(),
+            "the chip opens the task filter row"
+        );
+        window.simulate_click(center(toggle), gpui::Modifiers::none());
+        window.run_until_parked();
+        let (open, query) = window.read(|app| {
+            let this = workspace.read(app);
+            (this.organizer_search_open, this.search_query.clone())
+        });
+        assert!(!open, "a second click closes the row");
+        assert!(query.is_empty(), "and clears the filter");
+    }
+
+    #[gpui::test]
     fn document_column_is_centered_in_the_available_viewport(cx: &mut TestAppContext) {
         struct TestColumn;
         impl Render for TestColumn {
@@ -3417,6 +3549,56 @@ mod view_tests {
             "the new page starts under the app's default title"
         );
         assert_ne!(focus, Some(block), "focus leaves the card for a text row");
+    }
+
+    #[gpui::test]
+    fn a_page_row_is_a_drag_source_and_moves_through_the_block_path(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-page-row-drag");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["要移动的子页", "目标行"]);
+        let page_row = rows[0];
+        let top = window.read(|app| workspace.read(app).session.blocks()[0].id);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.session.replace(page_row, "/页面".into(), true);
+                this.sync_inputs(window, cx);
+                this.select_slash_kind(page_row, BlockKind::Page, window, cx);
+            })
+        });
+        window.run_until_parked();
+
+        // The subpage line carries the drag handler itself, and the hover rail
+        // still offers the usual handle; both feed the same block move path.
+        hover_row(window, page_row);
+        assert!(
+            rail_bounds(window, "rail-handle", page_row).is_some(),
+            "the hover rail still offers the usual handle"
+        );
+
+        let draggable =
+            window.read(|app| workspace.read(app).session.can_move_block_to(page_row, 0));
+        assert!(draggable, "a page row takes part in the block move path");
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.move_block_to_index(page_row, 0, window, cx)
+            })
+        });
+        window.run_until_parked();
+        let after = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .blocks()
+                .iter()
+                .map(|block| block.id)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            after,
+            vec![page_row, top, rows[1]],
+            "the page row reorders like any other block"
+        );
     }
 
     #[gpui::test]
@@ -7086,6 +7268,9 @@ pub struct Workspace {
     organizer_board_mode: bool,
     organizer_note_board_mode: bool,
     organizer_trash: bool,
+    /// The notes/tasks list's own search row. Unlike the page-search overlay,
+    /// this filter stays in place while the writer clicks through its results.
+    organizer_search_open: bool,
     organizer_tag: Option<String>,
     organizer_excluded_tags: BTreeSet<String>,
     selected_task_list: quire_core::core::organizer::ListId,
@@ -7647,6 +7832,7 @@ impl Workspace {
             organizer_board_mode,
             organizer_note_board_mode: false,
             organizer_trash: false,
+            organizer_search_open: false,
             organizer_tag: None,
             organizer_excluded_tags: BTreeSet::new(),
             selected_task_list: quire_core::core::organizer::ListId::INBOX,
@@ -16289,6 +16475,87 @@ impl Workspace {
         self.selected_task = None;
         self.reset_organizer_item_inputs(cx);
         cx.notify();
+    }
+    /// Open or close the notes/tasks list's own search row. Unlike the page
+    /// search overlay, this is a filter: clicking a result leaves the query
+    /// and the row in place. Closing it clears the filter so the full list
+    /// comes back.
+    fn toggle_organizer_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.organizer_search_open = !self.organizer_search_open;
+        let open = self.organizer_search_open;
+        self.search_query.clear();
+        let placeholder = if self.organizer_tasks {
+            "搜索任务…"
+        } else {
+            "搜索笔记…"
+        };
+        self.search_input.update(cx, |input, cx| {
+            if open {
+                input.placeholder = Some(placeholder.into());
+            }
+            input.reset(String::new(), Vec::new(), 0, cx);
+        });
+        if open {
+            window.focus(&self.search_input.read(cx).focus);
+        }
+        cx.notify();
+    }
+    /// The row the header's 搜索/搜索任务 chip opens. It mounts the shared
+    /// search field inside the list, so the filter stays with the results
+    /// while the writer clicks through them (unlike the page-search overlay).
+    fn organizer_search_row(
+        &self,
+        p: &Palette,
+        muted: Hsla,
+        accent: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let clearable = !self.search_query.trim().is_empty();
+        div()
+            .id("organizer-search-row")
+            .debug_selector(|| "organizer-search-row".to_owned())
+            .w_full()
+            .h(px(34.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(Palette::color(&p.border))
+            .bg(Palette::color(&p.bg).opacity(0.2))
+            .child(div().text_size(px(13.)).text_color(muted).child("⌕"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(self.search_input.clone()),
+            )
+            .when(clearable, |row| {
+                row.child(
+                    div()
+                        .id("organizer-search-clear")
+                        .debug_selector(|| "organizer-search-clear".to_owned())
+                        .w(px(22.))
+                        .h(px(22.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_color(muted)
+                        .hover(|button| button.bg(Palette::color(&p.border)).text_color(accent))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.search_query.clear();
+                            this.search_input.update(cx, |input, cx| {
+                                input.reset(String::new(), Vec::new(), 0, cx);
+                            });
+                            cx.notify();
+                        }))
+                        .child("×"),
+                )
+            })
+            .into_any_element()
     }
     fn toggle_organizer_board_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.organizer_trash {
@@ -25056,6 +25323,54 @@ impl Workspace {
                                         .find(|page| page.id == target_id)
                                         .map(|page| (target_id, page))
                                 });
+                                // A subpage line is a block like any other: the
+                                // line itself starts the same drag the hover rail
+                                // handle does, so it can be reordered without
+                                // finding the gutter first.
+                                let block_drag = EditorBlockDrag {
+                                    block: block_id,
+                                    page: self.session.page.id,
+                                    title: block
+                                        .page_ref
+                                        .and_then(|id| {
+                                            self.session
+                                                .pages
+                                                .iter()
+                                                .find(|page| page.id == id)
+                                        })
+                                        .map(|page| page.title.clone())
+                                        .filter(|title| !title.trim().is_empty())
+                                        .unwrap_or_else(|| {
+                                            if kind == BlockKind::Link {
+                                                "链接到页面".to_owned()
+                                            } else {
+                                                "页面".to_owned()
+                                            }
+                                        }),
+                                };
+                                let drag_enabled =
+                                    !self.session.page.locked && !self.closing;
+                                let preview_background =
+                                    Palette::color(&p.elevated).opacity(0.84);
+                                let preview_foreground = Palette::color(&p.fg);
+                                let preview_border = Palette::color(&p.border).opacity(0.7);
+                                // The three row shapes finish as plain `Div`
+                                // or `Stateful<Div>`; the macro keeps one drag
+                                // body for both without boxing the row first.
+                                macro_rules! attach_page_drag {
+                                    ($row:expr) => {
+                                        $row.when(drag_enabled, |row| {
+                                            row.on_drag(block_drag.clone(), move |drag, _, _, cx| {
+                                                cx.new(|_| EditorBlockDragPreview {
+                                                    title: drag.title.clone(),
+                                                    background: preview_background,
+                                                    foreground: preview_foreground,
+                                                    border: preview_border,
+                                                })
+                                            })
+                                        })
+                                    };
+                                }
                                 let line: gpui::AnyElement = if let Some((target_id, target)) = target {
                                     let icon = if target.icon.is_empty() {
                                         "▤"
@@ -25067,7 +25382,7 @@ impl Workspace {
                                     } else {
                                         target.title.as_str()
                                     };
-                                    let open = div()
+                                    let open = attach_page_drag!(div()
                                         .id(SharedString::from(format!(
                                             "open-page-reference-{block_id:?}"
                                         )))
@@ -25095,7 +25410,7 @@ impl Workspace {
                                                 .min_w(px(0.))
                                                 .truncate()
                                                 .child(title.to_owned()),
-                                        );
+                                        ));
                                     // A link's target is a reference the writer
                                     // may repoint; a Page block owns its page,
                                     // so it has no retarget control at all.
@@ -25151,7 +25466,10 @@ impl Workspace {
                                         open.into_any_element()
                                     }
                                 } else if block.page_ref.is_some() {
-                                    div()
+                                    attach_page_drag!(div()
+                                        .id(SharedString::from(format!(
+                                            "missing-page-reference-{block_id:?}"
+                                        )))
                                         .w_full()
                                         .h(px(30.))
                                         .flex()
@@ -25169,10 +25487,10 @@ impl Workspace {
                                                 .min_w(px(0.))
                                                 .truncate()
                                                 .child("目标页面已删除"),
-                                        )
+                                        ))
                                         .into_any_element()
                                 } else {
-                                    div()
+                                    attach_page_drag!(div()
                                         .id(SharedString::from(format!(
                                             "choose-page-reference-{block_id:?}"
                                         )))
@@ -25207,7 +25525,7 @@ impl Workspace {
                                                 .min_w(px(0.))
                                                 .truncate()
                                                 .child("选择目标页面"),
-                                        )
+                                        ))
                                         .into_any_element()
                                 };
                                 view.flex_col().w_full().child(line).when(
@@ -29589,28 +29907,6 @@ impl Render for Workspace {
                             .flex()
                             .flex_col()
                             .gap(px(8.))
-                            .when(self.organizer_tasks, |nav| {
-                                nav.child(
-                                    div()
-                                        .id("organizer-task-search")
-                                        .w_full()
-                                        .h(px(32.))
-                                        .px(px(8.))
-                                        .rounded(px(5.))
-                                        .bg(Palette::color(&p.bg).opacity(0.25))
-                                        .child(self.search_input.clone()),
-                                )
-                            })
-                            .when(!self.organizer_tasks, |nav| nav.child(
-                                div()
-                                    .id("organizer-note-search")
-                                    .w_full()
-                                    .h(px(32.))
-                                    .px(px(8.))
-                                    .rounded(px(5.))
-                                    .bg(Palette::color(&p.bg).opacity(0.25))
-                                    .child(self.search_input.clone()),
-                            ))
                             .when(!self.organizer_tasks, |nav| nav.child(
                                 div()
                                     .id("organizer-all-notes")
@@ -29779,6 +30075,30 @@ impl Render for Workspace {
                                             }),
                                     ),
                             )
+                            .child(
+                                toolbar_chip(
+                                    if self.organizer_tasks {
+                                        "搜索任务".into()
+                                    } else {
+                                        "搜索".into()
+                                    },
+                                    if self.organizer_search_open
+                                        || !self.search_query.trim().is_empty()
+                                    {
+                                        accent
+                                    } else {
+                                        muted
+                                    },
+                                    self.organizer_search_open
+                                        || !self.search_query.trim().is_empty(),
+                                    &p,
+                                )
+                                .id("organizer-search-toggle")
+                                .debug_selector(|| "organizer-search-toggle".to_owned())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_organizer_search(window, cx)
+                                })),
+                            )
                             .when(self.organizer_tasks || self.organizer_trash, |header| header.child(
                                 toolbar_chip(
                                     if self.organizer_trash {
@@ -29864,6 +30184,12 @@ impl Render for Workspace {
                                     )
                                 })
                             }),
+                    )
+                    .when(
+                        self.organizer_search_open
+                            && !self.search_open
+                            && !self.command_palette_open,
+                        |list| list.child(self.organizer_search_row(&p, muted, accent, cx)),
                     )
                     .when(!self.organizer_tasks, |list| {
                         list.child(

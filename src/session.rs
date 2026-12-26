@@ -7893,7 +7893,10 @@ mod tests {
         let mut session = Session::open(&scratch.path().join("sync.db"))?;
         let me = session.sync_self_info();
         session.sync_note_device(&me.id, &me.name, &me.kind, "127.0.0.1", 5878, Some(true));
-        assert!(session.sync_peers().is_empty(), "our own sighting is not a row");
+        assert!(
+            session.sync_peers().is_empty(),
+            "our own sighting is not a row"
+        );
 
         let row = |id: &str, ip: &str| PeerRecord {
             id: id.into(),
