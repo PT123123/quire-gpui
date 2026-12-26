@@ -441,225 +441,6 @@ fn sidebar_glyph(glyph: SidebarGlyph, color: Hsla, size: Pixels) -> impl IntoEle
     .size(size)
 }
 
-/// The stroke icon of a title bar button.
-#[derive(Clone, Copy)]
-enum TitleBarIcon {
-    /// The sidebar toggle: a panel with its left column marked off.
-    PanelLeft,
-    /// Back to the previous page.
-    Back,
-}
-
-/// The glyph of a window control button.
-#[derive(Clone, Copy)]
-enum CaptionGlyph {
-    Minimize,
-    Maximize,
-    /// Two overlapping windows, the front one hiding part of the back one.
-    Restore,
-    Close,
-}
-
-/// Device-pixel geometry for one stroke icon. Its lines are whole device
-/// pixels wide and their centres sit in the middle of a pixel, so a
-/// one-pixel stroke stays one pixel at 125% and 150% scaling instead of
-/// smearing across two rows — the fuzz that made the old text glyphs look
-/// crooked.
-struct DeviceGrid {
-    /// The icon box's top-left, in device pixels.
-    x: f32,
-    y: f32,
-    scale: f32,
-    /// Half the stroke: where a line's centreline sits in from an edge.
-    half: f32,
-}
-
-impl DeviceGrid {
-    fn new(bounds: Bounds<Pixels>, window: &Window) -> Self {
-        let scale = f32::from(window.scale_factor());
-        Self {
-            x: (f32::from(bounds.origin.x) * scale).round(),
-            y: (f32::from(bounds.origin.y) * scale).round(),
-            scale,
-            // One design pixel, in whole device pixels.
-            half: scale.round().max(1.) / 2.,
-        }
-    }
-    fn stroke(&self) -> Pixels {
-        px(self.half * 2. / self.scale)
-    }
-    /// A point of the icon, given in device pixels inside its box.
-    fn at(&self, x: f32, y: f32) -> Point<Pixels> {
-        point(px((self.x + x) / self.scale), px((self.y + y) / self.scale))
-    }
-    /// The centreline nearest a drawn coordinate: the middle of a pixel for a
-    /// one-pixel stroke, a pixel boundary for a two-pixel one.
-    fn centre(&self, drawn: f32) -> f32 {
-        let device = drawn * self.scale;
-        if self.half == 0.5 {
-            (device - 0.5).round() + 0.5
-        } else {
-            device.round()
-        }
-    }
-}
-
-/// One of the title bar's stroke icons, drawn on a 16-unit grid with a
-/// one-unit stroke: the reference `Icon` geometry (panel-left, arrow-left).
-fn titlebar_icon(icon: TitleBarIcon, color: Hsla) -> impl IntoElement {
-    canvas(
-        move |bounds, window, _| {
-            let grid = DeviceGrid::new(bounds, window);
-            let (left, right, top, bottom) = (
-                grid.centre(2.5),
-                grid.centre(13.5),
-                grid.centre(3.5),
-                grid.centre(12.5),
-            );
-            let mut path = PathBuilder::stroke(grid.stroke());
-            match icon {
-                TitleBarIcon::PanelLeft => {
-                    path.move_to(grid.at(left, top));
-                    path.line_to(grid.at(right, top));
-                    path.line_to(grid.at(right, bottom));
-                    path.line_to(grid.at(left, bottom));
-                    path.close();
-                    let divider = grid.centre(6.5);
-                    path.move_to(grid.at(divider, top));
-                    path.line_to(grid.at(divider, bottom));
-                }
-                TitleBarIcon::Back => {
-                    let (tip, middle) = (grid.centre(2.5), grid.centre(8.5));
-                    path.move_to(grid.at(grid.centre(13.5), middle));
-                    path.line_to(grid.at(tip, middle));
-                    path.move_to(grid.at(grid.centre(7.5), grid.centre(3.5)));
-                    path.line_to(grid.at(tip, middle));
-                    path.line_to(grid.at(grid.centre(7.5), grid.centre(13.5)));
-                }
-            }
-            path.build().expect("static title bar icon path")
-        },
-        move |_, path, window, _| window.paint_path(path, color),
-    )
-    .size(px(16.))
-}
-
-/// The glyph of a window control button, drawn on a 10-unit grid with a
-/// one-unit stroke: the weight of the system's own caption glyphs.
-fn caption_glyph(glyph: CaptionGlyph, color: Hsla) -> impl IntoElement {
-    canvas(
-        move |bounds, window, _| {
-            let grid = DeviceGrid::new(bounds, window);
-            let half = grid.half;
-            let units = |units: f32| units * grid.scale;
-            let (width, height) = (units(10.).round(), units(10.).round());
-            let middle = grid.centre(units(5.));
-            let mut path = PathBuilder::stroke(grid.stroke());
-            match glyph {
-                CaptionGlyph::Minimize => {
-                    path.move_to(grid.at(0., middle));
-                    path.line_to(grid.at(width, middle));
-                }
-                CaptionGlyph::Maximize => {
-                    path.move_to(grid.at(half, half));
-                    path.line_to(grid.at(width - half, half));
-                    path.line_to(grid.at(width - half, height - half));
-                    path.line_to(grid.at(half, height - half));
-                    path.close();
-                }
-                CaptionGlyph::Restore => {
-                    // The front window owns the bottom-left 8×8; the back one
-                    // the top-right, and only its uncovered edges are drawn.
-                    let (front_right, front_top) = (units(8.).round(), units(2.).round());
-                    let (back_left, back_bottom) = (units(2.).round(), units(8.).round());
-                    path.move_to(grid.at(half, front_top + half));
-                    path.line_to(grid.at(front_right - half, front_top + half));
-                    path.line_to(grid.at(front_right - half, height - half));
-                    path.line_to(grid.at(half, height - half));
-                    path.close();
-                    path.move_to(grid.at(back_left + half, front_top + half));
-                    path.line_to(grid.at(back_left + half, half));
-                    path.line_to(grid.at(width - half, half));
-                    path.line_to(grid.at(width - half, back_bottom - half));
-                    path.line_to(grid.at(front_right - half, back_bottom - half));
-                }
-                CaptionGlyph::Close => {
-                    path.move_to(grid.at(half, half));
-                    path.line_to(grid.at(width - half, height - half));
-                    path.move_to(grid.at(width - half, half));
-                    path.line_to(grid.at(half, height - half));
-                }
-            }
-            path.build().expect("static caption glyph path")
-        },
-        move |_, path, window, _| window.paint_path(path, color),
-    )
-    .size(px(10.))
-}
-
-/// One window control button of the title bar: a 38×40 target that carries a
-/// rounded hover pill, drawn here rather than by the system.
-///
-/// The buttons are plain client area on purpose. Marking them as window
-/// control areas hands them to Windows' own caption machinery, which paints
-/// its hover highlight where *it* keeps the caption buttons — a different
-/// width, height and centre than this 40px bar — so the highlight landed
-/// beside the glyph instead of behind it. The clicks make the same window
-/// calls that machinery made.
-#[allow(clippy::too_many_arguments)]
-fn window_control(
-    id: &'static str,
-    glyph: CaptionGlyph,
-    glyph_color: Hsla,
-    hover: Hsla,
-    pressed: Hsla,
-    // The glyph's colour while hovered, when it should change.
-    hover_glyph: Option<Hsla>,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .debug_selector(|| id.to_owned())
-        .w(px(38.))
-        .h(px(40.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .group(id)
-        .on_click(on_click)
-        .child(
-            div()
-                .id(ElementId::named_usize("caption-pill", 0))
-                .relative()
-                .w(px(30.))
-                .h(px(28.))
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .group_hover(id, move |pill| pill.bg(hover))
-                .group_active(id, move |pill| pill.bg(pressed))
-                .child(
-                    div()
-                        .relative()
-                        .size(px(10.))
-                        .child(caption_glyph(glyph, glyph_color))
-                        .when_some(hover_glyph, |glyphs, color| {
-                            glyphs.child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .opacity(0.)
-                                    .group_hover(id, move |light| light.opacity(1.))
-                                    .child(caption_glyph(glyph, color)),
-                            )
-                        }),
-                ),
-        )
-}
-
 actions!(
     workspace,
     [
@@ -6680,11 +6461,11 @@ mod view_tests {
         );
     }
 
-    /// The title bar's window buttons are the app's own — three flush 38×40
-    /// targets against the window's right edge — and the close one takes the
-    /// route the system's close message takes, which saves first.
+    /// The title bar keeps the three caption buttons the system handles —
+    /// 38×40 regions with a 6px gap, ending 8px short of the window's right
+    /// edge — and the route the system's close message takes saves first.
     #[gpui::test]
-    fn the_title_bar_window_buttons_close_through_the_saving_path(cx: &mut TestAppContext) {
+    fn the_title_bar_window_buttons_are_the_systems_and_close_saves_first(cx: &mut TestAppContext) {
         cx.update(|cx| {
             crate::input::bind_keys(cx);
             super::bind_keys(cx);
@@ -6706,15 +6487,14 @@ mod view_tests {
         assert_eq!(close.size, size(px(38.), px(40.)));
         assert_eq!(
             maximize.origin,
-            point(close.origin.x - px(38.), close.origin.y)
+            point(close.origin.x - px(44.), close.origin.y)
         );
         assert_eq!(
             minimize.origin,
-            point(maximize.origin.x - px(38.), close.origin.y)
+            point(maximize.origin.x - px(44.), close.origin.y)
         );
         let window_width = window.update(|window, _| window.bounds().size.width);
-        // Flush against each other, 4px from the window's right edge.
-        assert_eq!(close.origin.x + close.size.width, window_width - px(4.));
+        assert_eq!(close.origin.x + close.size.width, window_width - px(8.));
         // The sidebar toggle and the back button sit at the left, in that
         // order (both centred in the bar's 39px of content height).
         let (toggle, back) = (
@@ -6724,18 +6504,19 @@ mod view_tests {
         assert_eq!(toggle.origin, point(px(8.), px(4.5)));
         assert_eq!(back.origin, point(toggle.origin.x + px(32.), px(5.5)));
 
-        // The test platform has no window state to change — minimize, zoom
-        // and the raw handle are all unimplemented there — so only the close
-        // button is pressed here. The other two make the same platform calls
-        // the native caption buttons made.
-
+        // The test platform has no caption machinery, so a click on these
+        // regions goes nowhere here — Windows handles the real ones. The path
+        // that machinery ends in, `on_window_should_close`, is taken directly.
         seed_paragraphs(&workspace, window, &["关闭前写下的内容"]);
-        click_selector(window, "window-close");
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.system_close(window, cx));
+        });
+        window.run_until_parked();
         let (closing, status) = window.read(|app| {
             let this = workspace.read(app);
             (this.closing, this.status.clone())
         });
-        assert!(closing, "the drawn close button starts the close");
+        assert!(closing, "the system's close message starts the close");
         // The close asks for an immediate save, and `run_until_parked` has
         // already let it land.
         assert_eq!(status, "已保存");
@@ -7706,8 +7487,6 @@ struct Palette {
     muted: String,
     border: String,
     accent: String,
-    /// The theme's red: destructive text and the close button's hover.
-    danger: String,
     light: bool,
 }
 impl Palette {
@@ -21503,19 +21282,9 @@ impl Workspace {
             });
         }));
     }
-    /// The title bar's maximize button: maximize, or put a maximized window
-    /// back the way it was. It makes the same call the smoke test drives, so
-    /// the window geometry bookkeeping sees what it always saw.
-    fn toggle_maximize(&mut self, window: &mut Window) {
-        if self.closing {
-            return;
-        }
-        crate::platform::set_main_window_maximized(window, !window.is_maximized());
-    }
     /// What the system's own close message asks of the main window: save and
-    /// quit — or hide to the tray when there is one. The title bar's close
-    /// button and `on_window_should_close` both come here, so they cannot
-    /// drift apart.
+    /// quit — or hide to the tray when there is one. The caption close button
+    /// and Alt+F4 both arrive as `on_window_should_close`, which comes here.
     pub fn system_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing {
             return;
@@ -32284,10 +32053,8 @@ impl Render for Workspace {
                     .flex()
                     .items_center()
                     .gap(px(2.))
-                    // The reference bar's own insets: 8px on the left, 4px on
-                    // the right so the close button keeps to the corner.
                     .pl(px(8.))
-                    .pr(px(4.))
+                    .pr(px(8.))
                     .border_b_1()
                     .border_color(Palette::color(&p.border))
                     .flex()
@@ -32337,11 +32104,17 @@ impl Render for Workspace {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_sidebar(window, cx);
                             }))
-                            .child(titlebar_icon(TitleBarIcon::PanelLeft, muted)),
+                            .text_color(muted)
+                            .child("◫"),
                     )
                     // Back to the previous page: the navigation history that
                     // Alt+← walks, with a visible door. Dimmed, and inert,
-                    // while there is nowhere to go back to.
+                    // while there is nowhere to go back to. The arrow is a
+                    // font character like the toggle beside it: `px` here is
+                    // multiplied by the user's UI scale, so geometry worked
+                    // out from element bounds and wrapped in `px` again lands
+                    // twice as far right and down as soon as that scale
+                    // leaves 100%.
                     .child(
                         div()
                             .id("navigate-back")
@@ -32352,6 +32125,11 @@ impl Render for Workspace {
                             .items_center()
                             .justify_center()
                             .rounded(px(5.))
+                            .text_color(if can_go_back {
+                                muted
+                            } else {
+                                muted.opacity(0.32)
+                            })
                             .when(can_go_back, |button| {
                                 button
                                     .cursor_pointer()
@@ -32360,14 +32138,7 @@ impl Render for Workspace {
                                         this.navigate_page_history(false, window, cx);
                                     }))
                             })
-                            .child(titlebar_icon(
-                                TitleBarIcon::Back,
-                                if can_go_back {
-                                    muted
-                                } else {
-                                    muted.opacity(0.32)
-                                },
-                            )),
+                            .child("←"),
                     )
                     .child(
                         div()
@@ -32394,37 +32165,99 @@ impl Render for Workspace {
                         div()
                             .flex()
                             .items_center()
-                            .child(window_control(
-                                "window-minimize",
-                                CaptionGlyph::Minimize,
-                                muted,
-                                elevated,
-                                Palette::color(&p.elevated2),
-                                None,
-                                cx.listener(|_, _, window, _| window.minimize_window()),
-                            ))
-                            .child(window_control(
-                                "window-maximize",
-                                if maximized {
-                                    CaptionGlyph::Restore
-                                } else {
-                                    CaptionGlyph::Maximize
-                                },
-                                muted,
-                                elevated,
-                                Palette::color(&p.elevated2),
-                                None,
-                                cx.listener(|this, _, window, _| this.toggle_maximize(window)),
-                            ))
-                            .child(window_control(
-                                "window-close",
-                                CaptionGlyph::Close,
-                                muted,
-                                Palette::color(&p.danger),
-                                Palette::color(&p.danger).opacity(0.82),
-                                Some(rgb(0xffffff).into()),
-                                cx.listener(|this, _, window, cx| this.system_close(window, cx)),
-                            )),
+                            .gap(px(6.))
+                            // The three window buttons are the system's: the
+                            // regions are marked as caption buttons, so
+                            // Windows handles the click, the hover highlight
+                            // and Snap Layouts, and only the characters are
+                            // ours. Drawing them here instead was tried and
+                            // reverted — at a UI scale other than 100% the
+                            // drawn glyphs drifted away from their regions.
+                            .child(
+                                div()
+                                    .id("window-minimize")
+                                    .debug_selector(|| "window-minimize".to_owned())
+                                    .w(px(38.))
+                                    .h(px(40.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(muted)
+                                    .cursor_pointer()
+                                    .hover(|button| button.bg(Palette::color(&p.elevated)))
+                                    .window_control_area(WindowControlArea::Min)
+                                    .child("−"),
+                            )
+                            .child(
+                                div()
+                                    .id("window-maximize")
+                                    .debug_selector(|| "window-maximize".to_owned())
+                                    .w(px(38.))
+                                    .h(px(40.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(muted)
+                                    .cursor_pointer()
+                                    .hover(|button| button.bg(Palette::color(&p.elevated)))
+                                    .window_control_area(WindowControlArea::Max)
+                                    .child({
+                                        let icon = div()
+                                            .relative()
+                                            .w(px(14.))
+                                            .h(px(14.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center();
+                                        if maximized {
+                                            icon.child(
+                                                div()
+                                                    .absolute()
+                                                    .top(px(0.))
+                                                    .right(px(0.))
+                                                    .w(px(10.))
+                                                    .h(px(10.))
+                                                    .border_1()
+                                                    .border_color(muted),
+                                            )
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .left(px(0.))
+                                                    .bottom(px(0.))
+                                                    .w(px(10.))
+                                                    .h(px(10.))
+                                                    .bg(Palette::color(&p.elevated))
+                                                    .border_1()
+                                                    .border_color(muted),
+                                            )
+                                        } else {
+                                            icon.child(
+                                                div()
+                                                    .w(px(11.))
+                                                    .h(px(11.))
+                                                    .border_1()
+                                                    .border_color(muted),
+                                            )
+                                        }
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("window-close")
+                                    .debug_selector(|| "window-close".to_owned())
+                                    .w(px(38.))
+                                    .h(px(40.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(muted)
+                                    .hover(|button| {
+                                        button.bg(rgb(0xc42b1c)).text_color(rgb(0xffffff))
+                                    })
+                                    .window_control_area(WindowControlArea::Close)
+                                    .child("×"),
+                            ),
                     )
                     .when(self.page_options_open, |header| {
                         header.child(

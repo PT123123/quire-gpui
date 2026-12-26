@@ -2132,7 +2132,7 @@
 - 构建与部署：版本 `Cargo.toml` 与 `Cargo.lock` 的 `name = "quire-gpui"` 条目升到 0.1.26；`cargo build --release --locked` 通过（1m04s），`cargo build --locked`（debug）通过；产物复制为 `C:\workshop\quire-gpui-0.1.26\quire-gpui-0.1.26.exe`（26,692,096 B，FileVersion 0.1.26.0）。
 - 实测：以 `--autostart` 启动部署版后，注册表读回 `Quire GPUI = "C:\workshop\quire-gpui-0.1.26\quire-gpui-0.1.26.exe" --autostart`；进程存活，EnumWindows 只看到不可见的 `quire-gpui-0.1.26` 主窗、`Quire tray` 与 `Quire hotkeys` 窗口，说明开机路径是隐藏到托盘而不是弹窗。未做真人托盘点击与注销/重启登录实测。
 
-## 2026-12-26：打字卡顿修复与标题栏重画（未提交、未出包）
+## 2026-12-26：打字卡顿修复与标题栏重画（已随 0.1.48 出包；标题栏的自绘部分见下一节）
 
 - 用户反馈：打字或删除过快时界面卡顿，估计有保存之类的操作在阻塞；要求把“上一个页面的跳转”加回标题栏并弄好看，指出现有的最小化/关闭按钮很难看。
 - 卡顿根因两处，都在 `Workspace::render` 的每一帧：侧栏页面树按“每行 × 每页 × 每个祖先”计算拖放来源（页面数的三次方，侧栏关着也照算），以及 UI 线程同步查反向链接计数、与后台保存共用同一个 SQLite 连接锁。改为 `PageForest` 单遍构建且侧栏关闭时不建树，反向链接与字数统计移出逐帧路径、后台读取后缓存。debug 探针每次按键含一帧：401 页 626ms → 129ms。
@@ -2140,3 +2140,11 @@
 - 真实窗口复验时修掉两处：侧栏开关/后退的悬停底与标题栏轨条同为 `bg-elev` 而看不见（改 `bg-elev2`）；点最大化后界面仍按旧尺寸排版、还原按钮点不到（`set_main_window_maximized` 的同步 `ShowWindow` 在点击回调里重入，gpui 丢掉新边界；改 `ShowWindowAsync`）。
 - 验证：`cargo fmt --check` 通过；`cargo test --locked --bin quire-gpui -- --test-threads=1` 150 项、`cargo test --locked --lib`（跳过既有的 `sync_merge_applies_remote_organizer_changes_and_persists_shadow`）74 项全绿（lib 源码此后未再改动）；`cargo build --release --locked` 通过（1m44s），发布版 `--help` 与隔离库 `--dump-state` 正常退出。隔离 `--smoke-test`（新建的 `%TEMP%` 目录）退出码 0、71 个检查点。真实窗口里（鼠标事件投递给测试窗口 + `PrintWindow` 取图）五个控件悬停、最大化→还原图标→还原、最小化、后退、关闭收进托盘全部通过。
 - 未做：真实库上的打字手感。本轮没有提交、没有推送、没有 bump 版本，也没有替换正在运行的实例。详见 `docs/DIFFERENCES.md` 同日两条。
+
+## 2026-12-26：撤销标题栏自绘，窗口按钮交还系统（修复 0.1.48，已随 0.1.49 出包并替换运行中的实例）
+
+- 用户反馈（0.1.48）：最小化/最大化/关闭“完全啥都没显示”，要求“不要自绘，用现成的”；工作区旁边的后退按钮画出来的位置和能点的位置不一致。
+- 根因：`view.rs` 里的 `px` 是 `quire_gpui::ui_scale::px`，已经乘过界面缩放；自绘图标的坐标由元素 bounds 算出后又被 `px` 乘了一次。用户的组合是界面缩放 150% + 200% 显示缩放（三块屏分别是 200%/100%/125%），三个窗口图标被画到窗口右边缘之外，后退箭头画到了“工作区”文字上，点击区域却还在原位。界面缩放 100% 时两个因子抵消，所以此前所有验证（都在界面缩放 100% 下做）都没发现。
+- 修复：删除全部自绘代码（`DeviceGrid`/`titlebar_icon`/`caption_glyph`/`window_control`/`toggle_maximize`，`Palette::danger` 字段一并撤回）。窗口三个按钮恢复原样——系统处理的 `WindowControlArea::Min/Max/Close` 区域 + 字体字符，右内边距 8px、间距 6px；侧栏开关恢复字体字符 `◫`。后退按钮保留，箭头改为字体字符 `←`；开关/后退的悬停底仍用 `bg-elev2`（轨条上看得见）。`set_main_window_maximized` 的 `ShowWindowAsync` 保留（smoke 路径在用）。
+- 验证：`cargo fmt --check` 通过；`cargo test --locked --bin quire-gpui -- --test-threads=1` 150 项通过（窗口按钮测试改为断言三个区域的几何和 `system_close` 的先保存路径——测试平台没有标题栏机制，点这些区域不会触发系统处理）；lib 源码未改动。`cargo build --release --locked` 通过。真实窗口复验（发布版、隔离库、鼠标事件投递给测试窗口、`PrintWindow` 取图）覆盖界面缩放 100%/150% × 显示器缩放 200%/125%/100% 五种组合，150% + 200% 另测按最大化外扩的几何：每个字符都落在各自悬停区域正中；Windows 命中测试在三个窗口按钮上返回 8/9/20、在后退箭头上返回 1；对箭头位置投递点击后退到笔记主页。
+- 已知边界：系统的悬停高亮在界面缩放离开 100% 后仍与按钮区域对不齐（旧版如此，按要求未调）。带窗口的隔离 `--smoke-test`（新建的 `%TEMP%` 库）退出码 0、71 个检查点，含 “maximize and windowed restore passed”。按用户 2026-12-26 的 “deploy 且运行” 指令提交并随 0.1.49 出包，运行中的 0.1.48 被替换。详见 `docs/DIFFERENCES.md` 第一条。
