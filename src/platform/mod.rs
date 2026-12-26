@@ -354,7 +354,11 @@ pub fn set_main_window_visible(window: &gpui::Window, visible: bool) {
     let _ = (window, visible);
 }
 
-/// Drive the native maximize/restore state, primarily for the isolated desktop smoke path.
+/// Drive the native maximize/restore state: the title bar's drawn button and
+/// the isolated desktop smoke path. The request is posted, not waited for, so
+/// `WM_SIZE` arrives from the message loop once the click listener has let go
+/// of the window — delivered synchronously, gpui can't re-enter the window to
+/// take the new bounds and keeps laying out at the old size.
 pub fn set_main_window_maximized(window: &gpui::Window, maximized: bool) {
     #[cfg(windows)]
     {
@@ -365,10 +369,10 @@ pub fn set_main_window_maximized(window: &gpui::Window, maximized: bool) {
             const SW_RESTORE: i32 = 9;
             const SW_MAXIMIZE: i32 = 3;
             unsafe extern "system" {
-                fn ShowWindow(hwnd: isize, command: i32) -> i32;
+                fn ShowWindowAsync(hwnd: isize, command: i32) -> i32;
             }
             unsafe {
-                ShowWindow(
+                ShowWindowAsync(
                     handle.hwnd.get(),
                     if maximized { SW_MAXIMIZE } else { SW_RESTORE },
                 );

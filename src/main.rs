@@ -527,18 +527,12 @@ fn run() -> Result<()> {
                         // so the taskbar button would carry the generic
                         // placeholder picture instead of the Quire mark.
                         crate::platform::set_window_icon(window);
+                        // Saving first and hiding to the tray rather than
+                        // quitting live in one place: the title bar's own
+                        // close button takes this same route.
                         window.on_window_should_close(cx, move |window, cx| {
                             if let Some(view) = weak.upgrade() {
-                                view.update(cx, |view, cx| {
-                                    if smoke {
-                                        view.request_close(window, cx);
-                                        cx.quit();
-                                    } else if tray_available {
-                                        view.hide_to_tray(window, cx);
-                                    } else {
-                                        view.request_close(window, cx);
-                                    }
-                                });
+                                view.update(cx, |view, cx| view.system_close(window, cx));
                                 false
                             } else {
                                 true

@@ -2131,3 +2131,12 @@
 - 开机自启：此前 GPUI 没有任何自启实现（全 `src/` 只有两处读主题注册表，无 Run 写入、无启动文件夹、无计划任务）。新增 `platform::register_start_at_login()`（`src/platform/mod.rs`），每次正常启动用当前 exe 路径改写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Quire GPUI` 值，数据为 `"<exe>" --autostart`；smoke/隔离运行不触碰注册表。新增 `--autostart` 参数：主窗以 `show=false` 创建并隐藏到托盘，托盘不可用时回退为显示窗口。按用户要求与 Slint 的自启条目分开；部署后按用户指示删除了旧的 `Quire`（曾指向 `quire-slint-0.1.48`）自启值，现在只剩 `Quire GPUI` 一条。
 - 构建与部署：版本 `Cargo.toml` 与 `Cargo.lock` 的 `name = "quire-gpui"` 条目升到 0.1.26；`cargo build --release --locked` 通过（1m04s），`cargo build --locked`（debug）通过；产物复制为 `C:\workshop\quire-gpui-0.1.26\quire-gpui-0.1.26.exe`（26,692,096 B，FileVersion 0.1.26.0）。
 - 实测：以 `--autostart` 启动部署版后，注册表读回 `Quire GPUI = "C:\workshop\quire-gpui-0.1.26\quire-gpui-0.1.26.exe" --autostart`；进程存活，EnumWindows 只看到不可见的 `quire-gpui-0.1.26` 主窗、`Quire tray` 与 `Quire hotkeys` 窗口，说明开机路径是隐藏到托盘而不是弹窗。未做真人托盘点击与注销/重启登录实测。
+
+## 2026-12-26：打字卡顿修复与标题栏重画（未提交、未出包）
+
+- 用户反馈：打字或删除过快时界面卡顿，估计有保存之类的操作在阻塞；要求把“上一个页面的跳转”加回标题栏并弄好看，指出现有的最小化/关闭按钮很难看。
+- 卡顿根因两处，都在 `Workspace::render` 的每一帧：侧栏页面树按“每行 × 每页 × 每个祖先”计算拖放来源（页面数的三次方，侧栏关着也照算），以及 UI 线程同步查反向链接计数、与后台保存共用同一个 SQLite 连接锁。改为 `PageForest` 单遍构建且侧栏关闭时不建树，反向链接与字数统计移出逐帧路径、后台读取后缓存。debug 探针每次按键含一帧：401 页 626ms → 129ms。
+- 标题栏：加「后退」按钮（与 Alt+← 同一历史）；窗口三个按钮改为应用自绘（对齐物理像素的矢量图标、圆角悬停底、主题 `danger` 红），不再占用系统标题栏控制区；关闭按钮与系统关闭消息共用 `Workspace::system_close`。`Palette` 补 `danger` 字段；`PARITY-SEMANTICS.csv` 更新 `backlink-jump`/`backlink-toggle`/`window-maximized-changed` 三行并重跑生成器。
+- 真实窗口复验时修掉两处：侧栏开关/后退的悬停底与标题栏轨条同为 `bg-elev` 而看不见（改 `bg-elev2`）；点最大化后界面仍按旧尺寸排版、还原按钮点不到（`set_main_window_maximized` 的同步 `ShowWindow` 在点击回调里重入，gpui 丢掉新边界；改 `ShowWindowAsync`）。
+- 验证：`cargo fmt --check` 通过；`cargo test --locked --bin quire-gpui -- --test-threads=1` 150 项、`cargo test --locked --lib`（跳过既有的 `sync_merge_applies_remote_organizer_changes_and_persists_shadow`）74 项全绿（lib 源码此后未再改动）；`cargo build --release --locked` 通过（1m44s），发布版 `--help` 与隔离库 `--dump-state` 正常退出。隔离 `--smoke-test`（新建的 `%TEMP%` 目录）退出码 0、71 个检查点。真实窗口里（鼠标事件投递给测试窗口 + `PrintWindow` 取图）五个控件悬停、最大化→还原图标→还原、最小化、后退、关闭收进托盘全部通过。
+- 未做：真实库上的打字手感。本轮没有提交、没有推送、没有 bump 版本，也没有替换正在运行的实例。详见 `docs/DIFFERENCES.md` 同日两条。

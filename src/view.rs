@@ -250,6 +250,15 @@ struct PageTreeDrag {
     title: String,
 }
 
+/// One row of the backlink panel, as the last background read left it.
+#[derive(Clone)]
+struct BacklinkRow {
+    source_page: quire_core::core::types::PageId,
+    block: BlockId,
+    page_title: String,
+    preview: String,
+}
+
 struct PageTreeDragPreview {
     title: String,
 }
@@ -432,6 +441,225 @@ fn sidebar_glyph(glyph: SidebarGlyph, color: Hsla, size: Pixels) -> impl IntoEle
     .size(size)
 }
 
+/// The stroke icon of a title bar button.
+#[derive(Clone, Copy)]
+enum TitleBarIcon {
+    /// The sidebar toggle: a panel with its left column marked off.
+    PanelLeft,
+    /// Back to the previous page.
+    Back,
+}
+
+/// The glyph of a window control button.
+#[derive(Clone, Copy)]
+enum CaptionGlyph {
+    Minimize,
+    Maximize,
+    /// Two overlapping windows, the front one hiding part of the back one.
+    Restore,
+    Close,
+}
+
+/// Device-pixel geometry for one stroke icon. Its lines are whole device
+/// pixels wide and their centres sit in the middle of a pixel, so a
+/// one-pixel stroke stays one pixel at 125% and 150% scaling instead of
+/// smearing across two rows — the fuzz that made the old text glyphs look
+/// crooked.
+struct DeviceGrid {
+    /// The icon box's top-left, in device pixels.
+    x: f32,
+    y: f32,
+    scale: f32,
+    /// Half the stroke: where a line's centreline sits in from an edge.
+    half: f32,
+}
+
+impl DeviceGrid {
+    fn new(bounds: Bounds<Pixels>, window: &Window) -> Self {
+        let scale = f32::from(window.scale_factor());
+        Self {
+            x: (f32::from(bounds.origin.x) * scale).round(),
+            y: (f32::from(bounds.origin.y) * scale).round(),
+            scale,
+            // One design pixel, in whole device pixels.
+            half: scale.round().max(1.) / 2.,
+        }
+    }
+    fn stroke(&self) -> Pixels {
+        px(self.half * 2. / self.scale)
+    }
+    /// A point of the icon, given in device pixels inside its box.
+    fn at(&self, x: f32, y: f32) -> Point<Pixels> {
+        point(px((self.x + x) / self.scale), px((self.y + y) / self.scale))
+    }
+    /// The centreline nearest a drawn coordinate: the middle of a pixel for a
+    /// one-pixel stroke, a pixel boundary for a two-pixel one.
+    fn centre(&self, drawn: f32) -> f32 {
+        let device = drawn * self.scale;
+        if self.half == 0.5 {
+            (device - 0.5).round() + 0.5
+        } else {
+            device.round()
+        }
+    }
+}
+
+/// One of the title bar's stroke icons, drawn on a 16-unit grid with a
+/// one-unit stroke: the reference `Icon` geometry (panel-left, arrow-left).
+fn titlebar_icon(icon: TitleBarIcon, color: Hsla) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let grid = DeviceGrid::new(bounds, window);
+            let (left, right, top, bottom) = (
+                grid.centre(2.5),
+                grid.centre(13.5),
+                grid.centre(3.5),
+                grid.centre(12.5),
+            );
+            let mut path = PathBuilder::stroke(grid.stroke());
+            match icon {
+                TitleBarIcon::PanelLeft => {
+                    path.move_to(grid.at(left, top));
+                    path.line_to(grid.at(right, top));
+                    path.line_to(grid.at(right, bottom));
+                    path.line_to(grid.at(left, bottom));
+                    path.close();
+                    let divider = grid.centre(6.5);
+                    path.move_to(grid.at(divider, top));
+                    path.line_to(grid.at(divider, bottom));
+                }
+                TitleBarIcon::Back => {
+                    let (tip, middle) = (grid.centre(2.5), grid.centre(8.5));
+                    path.move_to(grid.at(grid.centre(13.5), middle));
+                    path.line_to(grid.at(tip, middle));
+                    path.move_to(grid.at(grid.centre(7.5), grid.centre(3.5)));
+                    path.line_to(grid.at(tip, middle));
+                    path.line_to(grid.at(grid.centre(7.5), grid.centre(13.5)));
+                }
+            }
+            path.build().expect("static title bar icon path")
+        },
+        move |_, path, window, _| window.paint_path(path, color),
+    )
+    .size(px(16.))
+}
+
+/// The glyph of a window control button, drawn on a 10-unit grid with a
+/// one-unit stroke: the weight of the system's own caption glyphs.
+fn caption_glyph(glyph: CaptionGlyph, color: Hsla) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let grid = DeviceGrid::new(bounds, window);
+            let half = grid.half;
+            let units = |units: f32| units * grid.scale;
+            let (width, height) = (units(10.).round(), units(10.).round());
+            let middle = grid.centre(units(5.));
+            let mut path = PathBuilder::stroke(grid.stroke());
+            match glyph {
+                CaptionGlyph::Minimize => {
+                    path.move_to(grid.at(0., middle));
+                    path.line_to(grid.at(width, middle));
+                }
+                CaptionGlyph::Maximize => {
+                    path.move_to(grid.at(half, half));
+                    path.line_to(grid.at(width - half, half));
+                    path.line_to(grid.at(width - half, height - half));
+                    path.line_to(grid.at(half, height - half));
+                    path.close();
+                }
+                CaptionGlyph::Restore => {
+                    // The front window owns the bottom-left 8×8; the back one
+                    // the top-right, and only its uncovered edges are drawn.
+                    let (front_right, front_top) = (units(8.).round(), units(2.).round());
+                    let (back_left, back_bottom) = (units(2.).round(), units(8.).round());
+                    path.move_to(grid.at(half, front_top + half));
+                    path.line_to(grid.at(front_right - half, front_top + half));
+                    path.line_to(grid.at(front_right - half, height - half));
+                    path.line_to(grid.at(half, height - half));
+                    path.close();
+                    path.move_to(grid.at(back_left + half, front_top + half));
+                    path.line_to(grid.at(back_left + half, half));
+                    path.line_to(grid.at(width - half, half));
+                    path.line_to(grid.at(width - half, back_bottom - half));
+                    path.line_to(grid.at(front_right - half, back_bottom - half));
+                }
+                CaptionGlyph::Close => {
+                    path.move_to(grid.at(half, half));
+                    path.line_to(grid.at(width - half, height - half));
+                    path.move_to(grid.at(width - half, half));
+                    path.line_to(grid.at(half, height - half));
+                }
+            }
+            path.build().expect("static caption glyph path")
+        },
+        move |_, path, window, _| window.paint_path(path, color),
+    )
+    .size(px(10.))
+}
+
+/// One window control button of the title bar: a 38×40 target that carries a
+/// rounded hover pill, drawn here rather than by the system.
+///
+/// The buttons are plain client area on purpose. Marking them as window
+/// control areas hands them to Windows' own caption machinery, which paints
+/// its hover highlight where *it* keeps the caption buttons — a different
+/// width, height and centre than this 40px bar — so the highlight landed
+/// beside the glyph instead of behind it. The clicks make the same window
+/// calls that machinery made.
+#[allow(clippy::too_many_arguments)]
+fn window_control(
+    id: &'static str,
+    glyph: CaptionGlyph,
+    glyph_color: Hsla,
+    hover: Hsla,
+    pressed: Hsla,
+    // The glyph's colour while hovered, when it should change.
+    hover_glyph: Option<Hsla>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .debug_selector(|| id.to_owned())
+        .w(px(38.))
+        .h(px(40.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .group(id)
+        .on_click(on_click)
+        .child(
+            div()
+                .id(ElementId::named_usize("caption-pill", 0))
+                .relative()
+                .w(px(30.))
+                .h(px(28.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .group_hover(id, move |pill| pill.bg(hover))
+                .group_active(id, move |pill| pill.bg(pressed))
+                .child(
+                    div()
+                        .relative()
+                        .size(px(10.))
+                        .child(caption_glyph(glyph, glyph_color))
+                        .when_some(hover_glyph, |glyphs, color| {
+                            glyphs.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .opacity(0.)
+                                    .group_hover(id, move |light| light.opacity(1.))
+                                    .child(caption_glyph(glyph, color)),
+                            )
+                        }),
+                ),
+        )
+}
+
 actions!(
     workspace,
     [
@@ -545,7 +773,7 @@ impl NavigationStop {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct NavigationHistory {
     back: Vec<NavigationStop>,
     forward: Vec<NavigationStop>,
@@ -600,6 +828,23 @@ impl NavigationHistory {
                 Some(NavigationStop::Organizer { tasks: false })
             }
         }
+    }
+    /// Where `back` would land, without going there — the title bar's back
+    /// button reads it to know whether it has anywhere to go.
+    fn peek_back(
+        &self,
+        current: NavigationStop,
+        pages: &[quire_core::core::types::Page],
+    ) -> Option<NavigationStop> {
+        self.back
+            .iter()
+            .rev()
+            .find(|stop| stop.is_alive(pages))
+            .copied()
+            .or_else(|| {
+                (current.is_open() && current != (NavigationStop::Organizer { tasks: false }))
+                    .then_some(NavigationStop::Organizer { tasks: false })
+            })
     }
 }
 
@@ -1481,22 +1726,22 @@ fn columns_layout_item_ids(blocks: &[Block], layout_id: BlockId) -> Vec<BlockId>
 #[cfg(test)]
 mod view_tests {
     use super::{
-        MOTION_HOVER_SETTLE, NavigationHistory, NavigationStop, OrganizerTaskDrag, Palette,
-        Session, SlashAction, apply_replacements, block_menu_actions, capture_tag_replacement,
-        capture_tags, centered_document_column, columns_layout_item_ids,
+        MOTION_HOVER_SETTLE, NavigationHistory, NavigationStop, OrganizerTaskDrag, PageForest,
+        Palette, Session, SlashAction, apply_replacements, block_menu_actions,
+        capture_tag_replacement, capture_tags, centered_document_column, columns_layout_item_ids,
         database_filter_value_from_text, database_group_identity, database_group_label,
-        database_property_kind_choices, enter_splits_block, evaluate_database_formula,
-        evaluate_database_rollup, find_matches_in, gallery_columns_for_width,
-        interpolated_sidebar_width, keep_unsent_draft, key_bindings, link_ranges_for_removal,
-        link_target_range, mention_date_matches, next_menu_selection, next_palette_selection,
-        next_search_selection, notes_auto_input_enabled, order_database_groups,
-        organizer_notes_copy_payload, organizer_tag_matches_path, organizer_tag_tree_rows,
-        organizer_tags_exclude, organizer_task_drop_accepted, overlay_origin, page_breadcrumb,
-        palette_contrast, palette_matches, parse_mcp_port, parse_organizer_tags,
-        periodic_snapshot_failure_notice, push_history, rail_easing, readable_hint,
-        settings_matches, settings_section_visible, slash_items, slash_query, sort_organizer_notes,
-        sort_organizer_tasks, sync_peer_is_recent, sync_targets, sync_targets_any_address,
-        system_palette_id_for_appearance, toc_headings,
+        database_property_kind_choices, document_word_counts, enter_splits_block,
+        evaluate_database_formula, evaluate_database_rollup, find_matches_in,
+        gallery_columns_for_width, interpolated_sidebar_width, keep_unsent_draft, key_bindings,
+        link_ranges_for_removal, link_target_range, mention_date_matches, next_menu_selection,
+        next_palette_selection, next_search_selection, notes_auto_input_enabled,
+        order_database_groups, organizer_notes_copy_payload, organizer_tag_matches_path,
+        organizer_tag_tree_rows, organizer_tags_exclude, organizer_task_drop_accepted,
+        overlay_origin, page_breadcrumb, palette_contrast, palette_matches, parse_mcp_port,
+        parse_organizer_tags, periodic_snapshot_failure_notice, push_history, rail_easing,
+        readable_hint, settings_matches, settings_section_visible, slash_items, slash_query,
+        sort_organizer_notes, sort_organizer_tasks, sync_peer_is_recent, sync_targets,
+        sync_targets_any_address, system_palette_id_for_appearance, toc_headings,
     };
     use gpui::{
         AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
@@ -6092,6 +6337,474 @@ mod view_tests {
         );
     }
 
+    /// `PageForest` answers the sidebar's questions in one pass instead of a
+    /// search per question. Every answer is checked here against the session
+    /// method it stands in for, over a library with nesting, a template, a
+    /// dangling parent, a template parent and a parent cycle — the shapes that
+    /// make the shortcut wrong if it is wrong at all.
+    #[test]
+    fn page_forest_answers_what_the_session_answers() -> anyhow::Result<()> {
+        fn reference_rows(
+            pages: &[Page],
+            expand_all: bool,
+            hidden: &HashSet<PageId>,
+        ) -> Vec<(PageId, usize)> {
+            fn append(
+                pages: &[Page],
+                parent: Option<PageId>,
+                depth: usize,
+                expand_all: bool,
+                hidden: &HashSet<PageId>,
+                visited: &mut HashSet<PageId>,
+                out: &mut Vec<(PageId, usize)>,
+            ) {
+                let mut children = pages
+                    .iter()
+                    .filter(|page| {
+                        page.parent == parent && !page.template && !hidden.contains(&page.id)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                children.sort_by_key(|page| page.order);
+                for page in children {
+                    if !visited.insert(page.id) {
+                        continue;
+                    }
+                    let expanded = page.expanded;
+                    out.push((page.id, depth));
+                    if expanded || expand_all {
+                        append(
+                            pages,
+                            Some(page.id),
+                            depth + 1,
+                            expand_all,
+                            hidden,
+                            visited,
+                            out,
+                        );
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            append(
+                pages,
+                None,
+                0,
+                expand_all,
+                hidden,
+                &mut HashSet::new(),
+                &mut out,
+            );
+            out
+        }
+
+        let scratch = quire_core::testing::ScratchDir::new("gpui-page-forest");
+        let mut session = Session::open(&scratch.path().join("quire.db"))?;
+        let home = session.page.id;
+        let child = session.create_page(Some(home));
+        let grandchild = session.create_page(Some(child));
+        let sibling = session.create_page(None);
+        let base = session.pages[0].clone();
+        let shaped = |id: u64, parent: Option<PageId>, template: bool| Page {
+            id: PageId(id),
+            parent,
+            template,
+            ..base.clone()
+        };
+        session.pages.extend([
+            shaped(9001, None, true),
+            shaped(9002, Some(PageId(9999)), false),
+            shaped(9003, Some(PageId(9001)), false),
+            shaped(9004, Some(PageId(9005)), false),
+            shaped(9005, Some(PageId(9004)), false),
+        ]);
+        for page in &mut session.pages {
+            page.expanded = page.id != child;
+        }
+        let _ = (grandchild, sibling);
+
+        let forest = PageForest::build(&session.pages, &HashSet::new());
+        let mut parents: Vec<Option<PageId>> = vec![None, Some(PageId(424242))];
+        parents.extend(session.pages.iter().map(|page| Some(page.id)));
+        for candidate in session.pages.iter().map(|page| page.id) {
+            for parent in &parents {
+                assert_eq!(
+                    forest.can_drop(candidate, *parent),
+                    session.can_move_page_under(candidate, *parent),
+                    "page {candidate:?} under {parent:?}"
+                );
+            }
+        }
+        for page in &session.pages {
+            assert_eq!(
+                forest.has_child(page.id),
+                session
+                    .pages
+                    .iter()
+                    .any(|other| other.parent == Some(page.id)),
+                "children of {:?}",
+                page.id
+            );
+        }
+        assert_eq!(
+            forest.root_accepts_drops(),
+            session
+                .pages
+                .iter()
+                .any(|page| session.can_move_page_under(page.id, None))
+        );
+        for expand_all in [false, true] {
+            for hidden in [
+                HashSet::new(),
+                HashSet::from([home, PageId(9005)]),
+                HashSet::from([PageId(9002)]),
+            ] {
+                let pruned = PageForest::build(&session.pages, &hidden);
+                assert_eq!(
+                    pruned
+                        .rows(&session.pages, expand_all)
+                        .into_iter()
+                        .map(|(page, depth)| (page.id, depth))
+                        .collect::<Vec<_>>(),
+                    reference_rows(&session.pages, expand_all, &hidden),
+                    "rows, expand_all={expand_all}, hidden={hidden:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The header's backlink count and the panel's rows come from a background
+    /// read that `refresh_backlinks` schedules. A frame used to query the
+    /// database for both — the same connection the background flush writes
+    /// through — and each frame drawn during a save waited for that write.
+    #[gpui::test]
+    fn backlinks_follow_the_open_page_from_a_background_read(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-backlinks-background-read");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        window.run_until_parked();
+        let (home, target) = window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                let home = this.session.page.id;
+                let target = this.session.create_page(None);
+                this.activate_page_without_history(home, window, cx);
+                (home, target)
+            })
+        });
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["see ", "again "]);
+        let (anchor, second) = (rows[0], rows[1]);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                // An inserted reference takes the place of everything from the
+                // caret on, as it does after a typed "@query".
+                this.session.execute(super::Command::InsertReference {
+                    id: anchor,
+                    at: 4,
+                    label: "目标".into(),
+                    kind: MarkKind::Mention,
+                    url: quire_core::core::page_uri(target),
+                    date: None,
+                });
+                this.sync_inputs(window, cx);
+                this.schedule_save(false, window, cx);
+            })
+        });
+        // The flush lands and the read it schedules describes the page that is
+        // still open: nothing points at the home page.
+        advance_past(window, Duration::from_millis(400));
+        let read = window.read(|app| {
+            let this = workspace.read(app);
+            (this.backlink_page, this.backlink_count)
+        });
+        assert_eq!(read, (Some(home), 0));
+
+        // Another page is open: its count is not the previous page's.
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.activate_page_without_history(target, window, cx)
+            })
+        });
+        assert_eq!(
+            window.read(|app| workspace.read(app).backlink_count),
+            0,
+            "a page switch drops the previous page's count before the read returns"
+        );
+        advance_past(window, Duration::from_millis(400));
+        let read = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.backlink_page,
+                this.backlink_count,
+                this.backlink_rows.len(),
+            )
+        });
+        assert_eq!(read, (Some(target), 1, 0));
+
+        // Opening the panel reads the rows for the page that is open.
+        window.update(|_, app| {
+            workspace.update(app, |this, cx| {
+                this.backlinks_open = true;
+                this.refresh_backlinks(cx);
+            })
+        });
+        window.run_until_parked();
+        let rows = window.read(|app| workspace.read(app).backlink_rows.clone());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].source_page, home);
+        assert_eq!(rows[0].block, anchor);
+        assert!(rows[0].preview.contains("目标"), "{:?}", rows[0].preview);
+
+        // A new reference reaches the count through the save that follows it.
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.activate_page_without_history(home, window, cx);
+                this.session.execute(super::Command::InsertReference {
+                    id: second,
+                    at: 6,
+                    label: "再来一次".into(),
+                    kind: MarkKind::Mention,
+                    url: quire_core::core::page_uri(target),
+                    date: None,
+                });
+                this.sync_inputs(window, cx);
+                this.schedule_save(false, window, cx);
+                this.activate_page_without_history(target, window, cx);
+            })
+        });
+        advance_past(window, Duration::from_millis(400));
+        let read = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.backlink_page,
+                this.backlink_count,
+                this.backlink_rows.len(),
+            )
+        });
+        assert_eq!(read, (Some(target), 2, 2));
+    }
+
+    /// The status line's word and character counts are kept, not recounted on
+    /// every frame that shows them.
+    #[test]
+    fn document_word_counts_tally_every_block() -> anyhow::Result<()> {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-document-word-counts");
+        let mut session = Session::open(&scratch.path().join("quire.db"))?;
+        for text in ["one two ", "三个 字"] {
+            session.execute(super::Command::AppendBlock {
+                kind: BlockKind::Paragraph,
+                text: text.into(),
+            });
+        }
+        // The page's own empty opening paragraph adds nothing.
+        assert_eq!(document_word_counts(session.blocks()), (4, 12));
+        Ok(())
+    }
+
+    /// The title bar's back button is the navigation history with a visible
+    /// door, and it promises exactly what Alt+← does: from a page it steps
+    /// back through the visits (home when there are none), and from the notes
+    /// home with nothing behind it, it is inert.
+    #[gpui::test]
+    fn the_title_bar_back_button_returns_to_the_previous_page(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-title-bar-back");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        window.run_until_parked();
+        let (home, other) = window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                let home = this.session.page.id;
+                let other = this.session.create_page(None);
+                this.activate_page_without_history(home, window, cx);
+                (home, other)
+            })
+        });
+        window.run_until_parked();
+        assert!(
+            window.debug_bounds("navigate-back").is_some(),
+            "the back button must be on the title bar from the first frame"
+        );
+        let notes = NavigationStop::Organizer { tasks: false };
+        let probe = workspace.clone();
+        let peek = |window: &mut gpui::VisualTestContext| {
+            window.read(|app| {
+                let this = probe.read(app);
+                this.navigation_history
+                    .peek_back(this.current_navigation_stop(), &this.session.pages)
+            })
+        };
+        let on_notes_home = |window: &mut gpui::VisualTestContext| {
+            window.read(|app| {
+                let this = workspace.read(app);
+                this.organizer_open && !this.organizer_tasks
+            })
+        };
+        // Nothing has been visited yet: back from a page is the notes home.
+        assert_eq!(peek(&mut *window), Some(notes));
+        click_selector(window, "navigate-back");
+        assert!(on_notes_home(&mut *window), "back lands on the notes home");
+
+        // From home with an empty history there is nowhere to go.
+        assert_eq!(peek(&mut *window), None);
+        click_selector(window, "navigate-back");
+        assert!(
+            on_notes_home(&mut *window),
+            "an inert back button must leave the workspace where it is"
+        );
+
+        // Two page visits in a row: back lands on the earlier one.
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.activate_page(home, window, cx);
+                this.activate_page(other, window, cx);
+            })
+        });
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).session.page.id),
+            other
+        );
+        assert_eq!(peek(&mut *window), Some(NavigationStop::Page(home)));
+        click_selector(window, "navigate-back");
+        assert_eq!(
+            window.read(|app| workspace.read(app).session.page.id),
+            home,
+            "the button goes back to the page that was open before"
+        );
+    }
+
+    /// The title bar's window buttons are the app's own — three flush 38×40
+    /// targets against the window's right edge — and the close one takes the
+    /// route the system's close message takes, which saves first.
+    #[gpui::test]
+    fn the_title_bar_window_buttons_close_through_the_saving_path(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-title-bar-controls");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let control = |window: &mut gpui::VisualTestContext, selector: &'static str| {
+            window
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} must be laid out"))
+        };
+        let (minimize, maximize, close) = (
+            control(window, "window-minimize"),
+            control(window, "window-maximize"),
+            control(window, "window-close"),
+        );
+        assert_eq!(close.size, size(px(38.), px(40.)));
+        assert_eq!(
+            maximize.origin,
+            point(close.origin.x - px(38.), close.origin.y)
+        );
+        assert_eq!(
+            minimize.origin,
+            point(maximize.origin.x - px(38.), close.origin.y)
+        );
+        let window_width = window.update(|window, _| window.bounds().size.width);
+        // Flush against each other, 4px from the window's right edge.
+        assert_eq!(close.origin.x + close.size.width, window_width - px(4.));
+        // The sidebar toggle and the back button sit at the left, in that
+        // order (both centred in the bar's 39px of content height).
+        let (toggle, back) = (
+            control(window, "sidebar-toggle"),
+            control(window, "navigate-back"),
+        );
+        assert_eq!(toggle.origin, point(px(8.), px(4.5)));
+        assert_eq!(back.origin, point(toggle.origin.x + px(32.), px(5.5)));
+
+        // The test platform has no window state to change — minimize, zoom
+        // and the raw handle are all unimplemented there — so only the close
+        // button is pressed here. The other two make the same platform calls
+        // the native caption buttons made.
+
+        seed_paragraphs(&workspace, window, &["关闭前写下的内容"]);
+        click_selector(window, "window-close");
+        let (closing, status) = window.read(|app| {
+            let this = workspace.read(app);
+            (this.closing, this.status.clone())
+        });
+        assert!(closing, "the drawn close button starts the close");
+        // The close asks for an immediate save, and `run_until_parked` has
+        // already let it land.
+        assert_eq!(status, "已保存");
+        window.run_until_parked();
+        drop(workspace);
+        // The instance lock leaves with the view, which the test app can still
+        // be holding, so the closed library is read through the repository.
+        use quire_core::core::persistence::Repository as _;
+        let persisted = quire_core::storage::SqliteRepository::open(&db)
+            .and_then(|repo| repo.load())
+            .unwrap_or_else(|error| panic!("the closed library reopens: {error:?}"));
+        assert!(
+            persisted
+                .blocks
+                .iter()
+                .any(|block| block.text == "关闭前写下的内容"),
+            "the close saves before the window goes"
+        );
+    }
+
+    /// `peek_back` promises exactly where `back` would land.
+    #[test]
+    fn peeking_back_matches_going_back() -> anyhow::Result<()> {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-peek-back");
+        let mut session = Session::open(&scratch.path().join("quire.db"))?;
+        let home = session.page.id;
+        let other = session.create_page(None);
+        let pages = session.pages.clone();
+        let notes = NavigationStop::Organizer { tasks: false };
+        let mut history = NavigationHistory::default();
+        // An empty history still falls home from a page, and has nothing to
+        // give from home.
+        for current in [NavigationStop::Page(home), notes] {
+            let mut going = history.clone();
+            assert_eq!(
+                going.back(current, &pages),
+                history.peek_back(current, &pages),
+                "empty history, at {current:?}"
+            );
+        }
+        history.record(notes, NavigationStop::Page(home));
+        history.record(NavigationStop::Page(home), NavigationStop::Page(other));
+        assert_eq!(
+            history.peek_back(NavigationStop::Page(other), &pages),
+            Some(NavigationStop::Page(home))
+        );
+        let mut going = history.clone();
+        assert_eq!(
+            going.back(NavigationStop::Page(other), &pages),
+            history.peek_back(NavigationStop::Page(other), &pages)
+        );
+        // A page deleted since it was visited is stepped over.
+        let live: Vec<Page> = pages
+            .iter()
+            .filter(|page| page.id != home)
+            .cloned()
+            .collect();
+        assert_eq!(
+            history.peek_back(NavigationStop::Page(other), &live),
+            Some(notes)
+        );
+        let mut going = history.clone();
+        assert_eq!(
+            going.back(NavigationStop::Page(other), &live),
+            history.peek_back(NavigationStop::Page(other), &live)
+        );
+        Ok(())
+    }
+
     #[gpui::test]
     fn the_page_top_row_has_no_undo_redo_arrows(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -6601,55 +7314,228 @@ mod view_tests {
     }
 }
 
-/// The tree, in reading order.
+/// Words and characters of a page's blocks, for the status line.
+fn document_word_counts(blocks: &[Block]) -> (usize, usize) {
+    blocks.iter().fold((0, 0), |(words, chars), block| {
+        (
+            words + block.text.split_whitespace().count(),
+            chars + block.text.chars().count(),
+        )
+    })
+}
+
+/// Everything the sidebar's page tree asks of the page list, gathered in one
+/// pass: the non-template pages, each parent's children in display order, and
+/// a preorder numbering whose subtree ranges answer "may this page be dropped
+/// under that one" without a walk.
 ///
 /// `hidden` holds the pages a waiting delete has already taken off the
-/// screen. The set carries whole subtrees, and the walk only ever reaches a
+/// screen. The set carries whole subtrees, and `rows` only ever reaches a
 /// child through its parent — so skipping a hidden parent hides its children
-/// with it, without this function having to know what a subtree is.
-fn ordered_page_tree(
-    pages: &[quire_core::core::types::Page],
-    expand_all: bool,
-    hidden: &HashSet<quire_core::core::types::PageId>,
-) -> Vec<(quire_core::core::types::Page, usize)> {
-    fn append(
+/// with it, without the forest having to know what a subtree is.
+///
+/// The tree used to answer that question pairwise — for every row, every page
+/// went through `Session::can_move_page_under`, which itself searches the list
+/// for each ancestor — so building the rows cost O(pages³) on every frame. A
+/// library of four hundred pages made each keystroke's frame take long enough
+/// that fast typing and held-down backspace could not keep up.
+struct PageForest {
+    /// Position in the session's page list of each non-template page.
+    nodes: Vec<usize>,
+    /// Page id → index into `nodes`.
+    index: HashMap<quire_core::core::types::PageId, usize>,
+    /// Per node, the parent it records (template, missing or not).
+    parents: Vec<Option<quire_core::core::types::PageId>>,
+    /// Every id some page names as its parent, templates included.
+    has_child: HashSet<quire_core::core::types::PageId>,
+    /// Display children per recorded parent (non-template, not hidden), in
+    /// `order`.
+    children: HashMap<Option<quire_core::core::types::PageId>, Vec<usize>>,
+    /// Per node, its own preorder number and the end of its subtree over the
+    /// forest of recorded parents. `None` for a page no root reaches — a
+    /// parent cycle.
+    subtree: Vec<Option<(usize, usize)>>,
+    /// Per node, whether every recorded ancestor up to the root is a
+    /// non-template page that exists. The session refuses a target whose
+    /// parent chain is broken anywhere, so a page under a template or a
+    /// deleted parent is no drop target whatever is dragged.
+    chain_ok: Vec<bool>,
+}
+
+impl PageForest {
+    fn build(
         pages: &[quire_core::core::types::Page],
-        parent: Option<quire_core::core::types::PageId>,
-        depth: usize,
-        expand_all: bool,
         hidden: &HashSet<quire_core::core::types::PageId>,
-        visited: &mut HashSet<quire_core::core::types::PageId>,
-        out: &mut Vec<(quire_core::core::types::Page, usize)>,
-    ) {
-        let mut children = pages
-            .iter()
-            .filter(|page| page.parent == parent && !page.template && !hidden.contains(&page.id))
-            .cloned()
-            .collect::<Vec<_>>();
-        children.sort_by_key(|page| page.order);
-        for page in children {
-            if !visited.insert(page.id) {
+    ) -> Self {
+        let mut forest = Self {
+            nodes: Vec::with_capacity(pages.len()),
+            index: HashMap::with_capacity(pages.len()),
+            parents: Vec::with_capacity(pages.len()),
+            has_child: HashSet::with_capacity(pages.len()),
+            children: HashMap::with_capacity(pages.len()),
+            subtree: Vec::new(),
+            chain_ok: Vec::new(),
+        };
+        for (position, page) in pages.iter().enumerate() {
+            if let Some(parent) = page.parent {
+                forest.has_child.insert(parent);
+            }
+            if page.template {
                 continue;
             }
-            let id = page.id;
-            let expanded = page.expanded;
-            out.push((page, depth));
-            if expanded || expand_all {
-                append(pages, Some(id), depth + 1, expand_all, hidden, visited, out);
+            forest.index.insert(page.id, forest.nodes.len());
+            forest.nodes.push(position);
+            forest.parents.push(page.parent);
+        }
+        for (node, &position) in forest.nodes.iter().enumerate() {
+            let page = &pages[position];
+            if !hidden.contains(&page.id) {
+                forest.children.entry(page.parent).or_default().push(node);
             }
         }
+        for list in forest.children.values_mut() {
+            list.sort_by_key(|node| pages[forest.nodes[*node]].order);
+        }
+        // The drop forest follows recorded parents, except that a parent which
+        // is a template or no longer exists cannot be descended from: the page
+        // is a root there, exactly as `can_move_page_under(id, None)` treats it
+        // — while as a *target* its chain is broken, which `rooted` remembers.
+        let mut under: Vec<Vec<usize>> = vec![Vec::new(); forest.nodes.len()];
+        let mut subtree = vec![None; forest.nodes.len()];
+        let mut chain_ok = vec![false; forest.nodes.len()];
+        let mut next = 0;
+        // (node, leaving it, reached from a page whose parent is `None`)
+        let mut stack: Vec<(usize, bool, bool)> = Vec::new();
+        for (node, parent) in forest.parents.iter().enumerate() {
+            match parent.and_then(|parent| forest.index.get(&parent).copied()) {
+                Some(parent) => under[parent].push(node),
+                None => stack.push((node, false, parent.is_none())),
+            }
+        }
+        while let Some((node, leaving, rooted)) = stack.pop() {
+            if leaving {
+                let start = subtree[node].map_or(0, |(start, _)| start);
+                subtree[node] = Some((start, next));
+                continue;
+            }
+            let start = next;
+            next += 1;
+            subtree[node] = Some((start, start));
+            chain_ok[node] = rooted;
+            stack.push((node, true, rooted));
+            stack.extend(
+                under[node]
+                    .iter()
+                    .rev()
+                    .map(|child| (*child, false, rooted)),
+            );
+        }
+        forest.subtree = subtree;
+        forest.chain_ok = chain_ok;
+        forest
     }
-    let mut out = Vec::new();
-    append(
-        pages,
-        None,
-        0,
-        expand_all,
-        hidden,
-        &mut HashSet::new(),
-        &mut out,
-    );
-    out
+
+    fn rows(
+        &self,
+        pages: &[quire_core::core::types::Page],
+        expand_all: bool,
+    ) -> Vec<(quire_core::core::types::Page, usize)> {
+        fn append(
+            forest: &PageForest,
+            pages: &[quire_core::core::types::Page],
+            parent: Option<quire_core::core::types::PageId>,
+            depth: usize,
+            expand_all: bool,
+            visited: &mut HashSet<quire_core::core::types::PageId>,
+            out: &mut Vec<(quire_core::core::types::Page, usize)>,
+        ) {
+            let Some(children) = forest.children.get(&parent) else {
+                return;
+            };
+            for &node in children {
+                let page = &pages[forest.nodes[node]];
+                if !visited.insert(page.id) {
+                    continue;
+                }
+                let id = page.id;
+                let expanded = page.expanded;
+                out.push((page.clone(), depth));
+                if expanded || expand_all {
+                    append(forest, pages, Some(id), depth + 1, expand_all, visited, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        append(
+            self,
+            pages,
+            None,
+            0,
+            expand_all,
+            &mut HashSet::new(),
+            &mut out,
+        );
+        out
+    }
+
+    /// Whether `page` is somebody's parent, templates included — the row's
+    /// disclosure arrow.
+    fn has_child(&self, page: quire_core::core::types::PageId) -> bool {
+        self.has_child.contains(&page)
+    }
+
+    /// Whether any page may be dragged to the workspace root.
+    fn root_accepts_drops(&self) -> bool {
+        self.parents.iter().any(Option::is_some)
+    }
+
+    /// The answer `Session::can_move_page_under` gives for `page` under
+    /// `parent`, from the forest instead of a search per ancestor step.
+    fn can_drop(
+        &self,
+        page: quire_core::core::types::PageId,
+        parent: Option<quire_core::core::types::PageId>,
+    ) -> bool {
+        let Some(&node) = self.index.get(&page) else {
+            return false;
+        };
+        if self.parents[node] == parent || parent == Some(page) {
+            return false;
+        }
+        let Some(target) = parent else {
+            return true;
+        };
+        if self.subtree[node].is_none() {
+            // No root reaches `page` (a parent cycle): walk the target's
+            // ancestors as the session does, with the same cycle guard.
+            let mut ancestor = Some(target);
+            let mut visited = HashSet::new();
+            while let Some(id) = ancestor {
+                if id == page || !visited.insert(id) {
+                    return false;
+                }
+                let Some(&next) = self.index.get(&id) else {
+                    return false;
+                };
+                ancestor = self.parents[next];
+            }
+            return true;
+        };
+        // A target with a broken parent chain is refused before anything else,
+        // as the session's walk refuses it. A reachable target then has a
+        // whole, acyclic ancestor chain, so the only other way the session
+        // refuses is `page` being one of them: the target lies inside `page`'s
+        // subtree.
+        let Some(&target) = self.index.get(&target) else {
+            return false;
+        };
+        if !self.chain_ok[target] {
+            return false;
+        }
+        let (at, _) = self.subtree[target].expect("a page with a whole parent chain is numbered");
+        let (start, end) = self.subtree[node].expect("checked above");
+        !(start..end).contains(&at)
+    }
 }
 
 fn link_target_range(
@@ -6820,6 +7706,8 @@ struct Palette {
     muted: String,
     border: String,
     accent: String,
+    /// The theme's red: destructive text and the close button's hover.
+    danger: String,
     light: bool,
 }
 impl Palette {
@@ -7105,6 +7993,15 @@ pub struct Workspace {
     command_palette_query: String,
     command_palette_selected: usize,
     backlinks_open: bool,
+    // The open page's backlinks, read off the UI thread: the page they
+    // describe, the count beside the toggle, and the rows of the open panel.
+    // A frame must never query the database for them — the one connection is
+    // shared with the background flush, and a frame that waited for its lock
+    // froze every keystroke typed while a save was landing.
+    backlink_page: Option<quire_core::core::types::PageId>,
+    backlink_count: usize,
+    backlink_rows: Vec<BacklinkRow>,
+    backlink_read: Option<gpui::Task<()>>,
     block_menu_open: Option<(BlockId, BlockMenuMode)>,
     /// Window-space origin for the block menu, captured from the right click
     /// so the menu opens at the cursor instead of anchoring inside the row.
@@ -7310,6 +8207,9 @@ pub struct Workspace {
     task_due_error: bool,
     status: String,
     error: bool,
+    // Words and characters of the open page for the status line, counted when
+    // a save lands or the page changes — not on every frame that shows them.
+    document_counts: (usize, usize),
     toast_message: Option<String>,
     toast_detail: String,
     toast_generation: u64,
@@ -7560,6 +8460,7 @@ impl Workspace {
         let mcp_event_tx = platform_services.event_tx.clone();
         let set_hotkey = platform_services.set_hotkey.clone();
         let hotkey_alt_n = session.setting("gpui.hotkey.alt-n").unwrap_or("true") == "true";
+        let document_counts = document_word_counts(session.blocks());
         let hotkey_alt_m = session.setting("gpui.hotkey.alt-m").unwrap_or("false") == "true";
         for (id, enabled) in [
             (crate::platform::HOTKEY_ALT_N, hotkey_alt_n),
@@ -7702,6 +8603,10 @@ impl Workspace {
             command_palette_query: String::new(),
             command_palette_selected: 0,
             backlinks_open: false,
+            backlink_page: None,
+            backlink_count: 0,
+            backlink_rows: Vec::new(),
+            backlink_read: None,
             block_menu_open: None,
             block_menu_at: (0., 0.),
             color_picker_at: (0., 0.),
@@ -7872,6 +8777,7 @@ impl Workspace {
             task_due_error: false,
             status: "已保存".into(),
             error: false,
+            document_counts,
             toast_message: None,
             toast_detail: String::new(),
             toast_generation: 0,
@@ -20468,6 +21374,66 @@ impl Workspace {
             self.focus_first(window, cx);
         }
     }
+    /// Read the open page's backlinks on the background executor and swap them
+    /// in when the read returns. The answer can only move when the open page
+    /// changes, when the panel opens, and when a save lands — a reference
+    /// reaches the database through a flush and no sooner — and those are the
+    /// three callers. Dropping the previous read keeps the newest page's answer
+    /// the one that arrives.
+    fn refresh_backlinks(&mut self, cx: &mut Context<Self>) {
+        let page_id = self.session.page.id;
+        if self.backlink_page != Some(page_id) {
+            // Another page is open than the one the cached rows describe.
+            self.backlink_page = Some(page_id);
+            self.backlink_count = 0;
+            self.backlink_rows.clear();
+        }
+        let repo = self.session.repo.clone();
+        let open = self.backlinks_open;
+        self.backlink_read = Some(cx.spawn(async move |this, cx| {
+            let (count, references) = cx
+                .background_executor()
+                .spawn(async move {
+                    let count = repo.reference_count(page_id).unwrap_or(0);
+                    let references = if open {
+                        repo.references(page_id, 500).unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    (count, references)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // The user may have moved to another page while the read ran.
+                if this.backlink_page != Some(page_id) {
+                    return;
+                }
+                this.backlink_count = count;
+                if open {
+                    this.backlink_rows = references
+                        .into_iter()
+                        .map(|reference| BacklinkRow {
+                            source_page: reference.page,
+                            block: reference.block,
+                            page_title: this
+                                .session
+                                .pages
+                                .iter()
+                                .find(|page| page.id == reference.page)
+                                .map(|page| page.title.clone())
+                                .unwrap_or_else(|| "已删除页面".into()),
+                            preview: if reference.text.trim().is_empty() {
+                                "页面引用".to_owned()
+                            } else {
+                                reference.text
+                            },
+                        })
+                        .collect();
+                }
+                cx.notify();
+            });
+        }));
+    }
     fn schedule_save(&mut self, immediate: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.status = if immediate {
             "正在保存…"
@@ -20508,6 +21474,12 @@ impl Workspace {
                             window.remove_window();
                             return;
                         }
+                        // Whatever references were typed is in the database as
+                        // of this flush; the header's count is as old as the
+                        // last read, and the status line goes back to the word
+                        // count, which is as old as the last one too.
+                        this.document_counts = document_word_counts(this.session.blocks());
+                        this.refresh_backlinks(cx);
                     }
                     Err(error) => {
                         this.status = format!("保存失败：{error}；请 Ctrl+S 重试");
@@ -20530,6 +21502,32 @@ impl Workspace {
                 cx.notify();
             });
         }));
+    }
+    /// The title bar's maximize button: maximize, or put a maximized window
+    /// back the way it was. It makes the same call the smoke test drives, so
+    /// the window geometry bookkeeping sees what it always saw.
+    fn toggle_maximize(&mut self, window: &mut Window) {
+        if self.closing {
+            return;
+        }
+        crate::platform::set_main_window_maximized(window, !window.is_maximized());
+    }
+    /// What the system's own close message asks of the main window: save and
+    /// quit — or hide to the tray when there is one. The title bar's close
+    /// button and `on_window_should_close` both come here, so they cannot
+    /// drift apart.
+    pub fn system_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        if self.smoke_mode {
+            self.request_close(window, cx);
+            cx.quit();
+        } else if self.tray_available {
+            self.hide_to_tray(window, cx);
+        } else {
+            self.request_close(window, cx);
+        }
     }
     pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing {
@@ -20770,28 +21768,16 @@ impl Workspace {
         p: &Palette,
     ) -> AnyElement {
         let page_id = self.session.page.id;
-        let backlinks_count = self.session.repo.reference_count(page_id).unwrap_or(0);
+        let backlinks_count = self.backlink_count;
         let backlink_rows = if self.backlinks_open {
-            self.session
-                .repo
-                .references(page_id, 500)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|reference| {
-                    let source_page = reference.page;
-                    let block_id = reference.block;
-                    let page_title = self
-                        .session
-                        .pages
-                        .iter()
-                        .find(|page| page.id == source_page)
-                        .map(|page| page.title.clone())
-                        .unwrap_or_else(|| "已删除页面".into());
-                    let preview = if reference.text.trim().is_empty() {
-                        "页面引用".to_owned()
-                    } else {
-                        reference.text
-                    };
+            self.backlink_rows
+                .iter()
+                .cloned()
+                .map(|row| {
+                    let source_page = row.source_page;
+                    let block_id = row.block;
+                    let page_title = row.page_title;
+                    let preview = row.preview;
                     div()
                         .id(SharedString::from(format!(
                             "backlink-{source_page:?}-{block_id:?}"
@@ -26055,6 +27041,10 @@ impl Render for Workspace {
         let sidebar_transition = self.sidebar_transition;
         let p = self.palette.clone();
         let maximized = window.is_maximized();
+        let can_go_back = self
+            .navigation_history
+            .peek_back(self.current_navigation_stop(), &self.session.pages)
+            .is_some();
         let organizer_selection_visible = self.organizer_open
             && !self.theme_picker_open
             && !self
@@ -26131,14 +27121,14 @@ impl Render for Workspace {
             .setting("sync.device-name")
             .unwrap_or("Quire")
             .to_owned();
-        let backlinks_count = if self.organizer_open || self.theme_picker_open {
-            0
-        } else {
-            self.session
-                .repo
-                .reference_count(self.session.page.id)
-                .unwrap_or(0)
-        };
+        // The count is the last background read's, never a query: see
+        // `refresh_backlinks`. A page switch is caught here because the session
+        // changes the open page from more paths than the view tracks.
+        if self.backlink_page != Some(self.session.page.id) {
+            self.document_counts = document_word_counts(self.session.blocks());
+            self.refresh_backlinks(cx);
+        }
+        let backlinks_count = self.backlink_count;
         // Both scans walk the library, so they run only for the overlay that
         // reads them: the palette's block search, and a page-reference row
         // whose target picker is actually expanded.
@@ -26877,34 +27867,30 @@ impl Render for Workspace {
             div().id("page-icon-popover")
         };
         let query = self.search_query.trim().to_lowercase();
-        let root_drop_sources = self
-            .session
-            .pages
-            .iter()
-            .filter(|page| self.session.can_move_page_under(page.id, None))
-            .map(|page| page.id)
-            .collect::<HashSet<_>>();
-        let hidden_pages = self.hidden_pages();
-        let page_rows = ordered_page_tree(&self.session.pages, false, &hidden_pages)
+        // The page tree is mounted only while the sidebar is open or animating
+        // shut, and each frame reads it through one `PageForest`. The drop test
+        // used to run for every row against every page, each time walking the
+        // list again — O(pages³) a frame, with the sidebar closed as well.
+        let sidebar_mounted = self.sidebar_open || sidebar_transition.is_some();
+        let page_forest = sidebar_mounted
+            .then(|| Arc::new(PageForest::build(&self.session.pages, &self.hidden_pages())));
+        let root_accepts_drops = page_forest
+            .as_ref()
+            .is_some_and(|forest| forest.root_accepts_drops());
+        let root_forest = page_forest.as_ref().cloned();
+        let listed = page_forest
+            .as_ref()
+            .map(|forest| forest.rows(&self.session.pages, false))
+            .unwrap_or_default();
+        let page_rows = listed
             .into_iter()
             .map(|(page, depth)| {
                 let selected = page.id == self.session.page.id;
                 let page_id = page.id;
-                let has_children = self
-                    .session
-                    .pages
-                    .iter()
-                    .any(|child| child.parent == Some(page_id));
-                let page_drop_sources = self
-                    .session
-                    .pages
-                    .iter()
-                    .filter(|candidate| {
-                        self.session
-                            .can_move_page_under(candidate.id, Some(page_id))
-                    })
-                    .map(|candidate| candidate.id)
-                    .collect::<HashSet<_>>();
+                let has_children = page_forest
+                    .as_ref()
+                    .is_some_and(|forest| forest.has_child(page_id));
+                let forest = page_forest.as_ref().cloned();
                 let drag_data = PageTreeDrag {
                     page: page_id,
                     title: page.title.clone(),
@@ -26915,7 +27901,7 @@ impl Render for Workspace {
                     " "
                 };
                 div()
-                    .id(SharedString::from(format!("page-{}", page.id.0)))
+                    .id(ElementId::named_usize("page", page_id.0 as usize))
                     .h(px(30.))
                     .pl(px(8. + depth as f32 * 12.))
                     .pr(px(8.))
@@ -26937,16 +27923,18 @@ impl Render for Workspace {
                         })
                     })
                     .can_drop(move |value, _, _| {
-                        value
-                            .downcast_ref::<PageTreeDrag>()
-                            .is_some_and(|drag| page_drop_sources.contains(&drag.page))
+                        value.downcast_ref::<PageTreeDrag>().is_some_and(|drag| {
+                            forest
+                                .as_ref()
+                                .is_some_and(|forest| forest.can_drop(drag.page, Some(page_id)))
+                        })
                     })
                     .on_drop(cx.listener(move |this, drag: &PageTreeDrag, window, cx| {
                         this.drop_page_under(drag.page, Some(page_id), window, cx)
                     }))
                     .child(
                         div()
-                            .id(SharedString::from(format!("expand-page-{}", page_id.0)))
+                            .id(ElementId::named_usize("expand-page", page_id.0 as usize))
                             .w(px(14.))
                             .flex_shrink_0()
                             .when(has_children, |button| {
@@ -26960,7 +27948,7 @@ impl Render for Workspace {
                     )
                     .child(
                         div()
-                            .id(SharedString::from(format!("select-page-{}", page_id.0)))
+                            .id(ElementId::named_usize("select-page", page_id.0 as usize))
                             .flex_1()
                             .min_w_0()
                             .cursor_pointer()
@@ -26983,6 +27971,7 @@ impl Render for Workspace {
             .session
             .pages
             .iter()
+            .filter(|_| sidebar_mounted)
             .filter(|page| page.favorite && !page.template)
             .map(|page| {
                 let page_id = page.id;
@@ -27017,6 +28006,7 @@ impl Render for Workspace {
             .session
             .recent_pages()
             .into_iter()
+            .filter(|_| sidebar_mounted)
             .filter(|id| *id != self.session.page.id)
             .filter_map(|id| {
                 self.session
@@ -31294,7 +32284,10 @@ impl Render for Workspace {
                     .flex()
                     .items_center()
                     .gap(px(2.))
-                    .px(px(8.))
+                    // The reference bar's own insets: 8px on the left, 4px on
+                    // the right so the close button keeps to the corner.
+                    .pl(px(8.))
+                    .pr(px(4.))
                     .border_b_1()
                     .border_color(Palette::color(&p.border))
                     .flex()
@@ -31329,6 +32322,7 @@ impl Render for Workspace {
                     .child(
                         div()
                             .id("sidebar-toggle")
+                            .debug_selector(|| "sidebar-toggle".to_owned())
                             .w(px(30.))
                             .h(px(30.))
                             .flex()
@@ -31336,12 +32330,44 @@ impl Render for Workspace {
                             .justify_center()
                             .rounded(px(5.))
                             .cursor_pointer()
-                            .text_color(muted)
-                            .hover(|button| button.bg(Palette::color(&p.elevated)))
+                            // One step above the usual hover: the rail behind
+                            // these two buttons is already `elevated` while the
+                            // sidebar is open, and the same colour would not show.
+                            .hover(|button| button.bg(Palette::color(&p.elevated2)))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_sidebar(window, cx);
                             }))
-                            .child("◫"),
+                            .child(titlebar_icon(TitleBarIcon::PanelLeft, muted)),
+                    )
+                    // Back to the previous page: the navigation history that
+                    // Alt+← walks, with a visible door. Dimmed, and inert,
+                    // while there is nowhere to go back to.
+                    .child(
+                        div()
+                            .id("navigate-back")
+                            .debug_selector(|| "navigate-back".to_owned())
+                            .w(px(28.))
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.))
+                            .when(can_go_back, |button| {
+                                button
+                                    .cursor_pointer()
+                                    .hover(|button| button.bg(Palette::color(&p.elevated2)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.navigate_page_history(false, window, cx);
+                                    }))
+                            })
+                            .child(titlebar_icon(
+                                TitleBarIcon::Back,
+                                if can_go_back {
+                                    muted
+                                } else {
+                                    muted.opacity(0.32)
+                                },
+                            )),
                     )
                     .child(
                         div()
@@ -31368,89 +32394,37 @@ impl Render for Workspace {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .id("window-minimize")
-                                    .w(px(38.))
-                                    .h(px(40.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(muted)
-                                    .cursor_pointer()
-                                    .hover(|button| button.bg(Palette::color(&p.elevated)))
-                                    .window_control_area(WindowControlArea::Min)
-                                    .child("−"),
-                            )
-                            .child(
-                                div()
-                                    .id("window-maximize")
-                                    .w(px(38.))
-                                    .h(px(40.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(muted)
-                                    .cursor_pointer()
-                                    .hover(|button| button.bg(Palette::color(&p.elevated)))
-                                    .window_control_area(WindowControlArea::Max)
-                                    .child({
-                                        let icon = div()
-                                            .relative()
-                                            .w(px(14.))
-                                            .h(px(14.))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center();
-                                        if maximized {
-                                            icon.child(
-                                                div()
-                                                    .absolute()
-                                                    .top(px(0.))
-                                                    .right(px(0.))
-                                                    .w(px(10.))
-                                                    .h(px(10.))
-                                                    .border_1()
-                                                    .border_color(muted),
-                                            )
-                                            .child(
-                                                div()
-                                                    .absolute()
-                                                    .left(px(0.))
-                                                    .bottom(px(0.))
-                                                    .w(px(10.))
-                                                    .h(px(10.))
-                                                    .bg(Palette::color(&p.elevated))
-                                                    .border_1()
-                                                    .border_color(muted),
-                                            )
-                                        } else {
-                                            icon.child(
-                                                div()
-                                                    .w(px(11.))
-                                                    .h(px(11.))
-                                                    .border_1()
-                                                    .border_color(muted),
-                                            )
-                                        }
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .id("window-close")
-                                    .w(px(38.))
-                                    .h(px(40.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(muted)
-                                    .hover(|button| {
-                                        button.bg(rgb(0xc42b1c)).text_color(rgb(0xffffff))
-                                    })
-                                    .window_control_area(WindowControlArea::Close)
-                                    .child("×"),
-                            ),
+                            .child(window_control(
+                                "window-minimize",
+                                CaptionGlyph::Minimize,
+                                muted,
+                                elevated,
+                                Palette::color(&p.elevated2),
+                                None,
+                                cx.listener(|_, _, window, _| window.minimize_window()),
+                            ))
+                            .child(window_control(
+                                "window-maximize",
+                                if maximized {
+                                    CaptionGlyph::Restore
+                                } else {
+                                    CaptionGlyph::Maximize
+                                },
+                                muted,
+                                elevated,
+                                Palette::color(&p.elevated2),
+                                None,
+                                cx.listener(|this, _, window, _| this.toggle_maximize(window)),
+                            ))
+                            .child(window_control(
+                                "window-close",
+                                CaptionGlyph::Close,
+                                muted,
+                                Palette::color(&p.danger),
+                                Palette::color(&p.danger).opacity(0.82),
+                                Some(rgb(0xffffff).into()),
+                                cx.listener(|this, _, window, cx| this.system_close(window, cx)),
+                            )),
                     )
                     .when(self.page_options_open, |header| {
                         header.child(
@@ -31598,6 +32572,9 @@ impl Render for Workspace {
                                         .hover(|s| s.bg(Palette::color(&p.elevated)))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.backlinks_open = !this.backlinks_open;
+                                            if this.backlinks_open {
+                                                this.refresh_backlinks(cx);
+                                            }
                                             cx.notify();
                                         }))
                                         .child(format!("反向链接 · {backlinks_count}")),
@@ -32101,11 +33078,11 @@ impl Render for Workspace {
                                             .items_center()
                                             .text_size(px(11.))
                                             .text_color(muted)
-                                            .when(!root_drop_sources.is_empty(), |target| {
+                                            .when(root_accepts_drops, |target| {
                                                 target
                                                     .can_drop(move |value, _, _| {
                                                         value.downcast_ref::<PageTreeDrag>().is_some_and(
-                                                            |drag| root_drop_sources.contains(&drag.page),
+                                                            |drag| root_forest.as_ref().is_some_and(|forest| forest.can_drop(drag.page, None)),
                                                         )
                                                     })
                                                     .on_drop(cx.listener(
@@ -32249,19 +33226,8 @@ impl Render for Workspace {
                         .child(if self.status != "已保存" {
                             self.status.clone()
                         } else {
-                            format!(
-                                "{} words · {} chars",
-                                self.session
-                                    .blocks()
-                                    .iter()
-                                    .map(|block| block.text.split_whitespace().count())
-                                    .sum::<usize>(),
-                                self.session
-                                    .blocks()
-                                    .iter()
-                                    .map(|block| block.text.chars().count())
-                                    .sum::<usize>()
-                            )
+                            let (words, chars) = self.document_counts;
+                            format!("{words} words · {chars} chars")
                         }),
                 )
             })
