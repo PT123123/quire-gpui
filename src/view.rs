@@ -610,8 +610,8 @@ impl NavigationHistory {
             }
         }
     }
-    /// Where `back` would land, without going there — the title bar's back
-    /// button reads it to know whether it has anywhere to go.
+    /// Where `back` would land, without going there — the content navigation
+    /// bar's back button reads it to know whether it has anywhere to go.
     fn peek_back(
         &self,
         current: NavigationStop,
@@ -627,6 +627,91 @@ impl NavigationHistory {
                     .then_some(NavigationStop::Organizer { tasks: false })
             })
     }
+    /// Where `forward` would land, without going there. Unlike `back` there
+    /// is no home fallback: the forward stack only holds stops that were
+    /// actually stepped back from, so an empty one means the button is inert.
+    fn peek_forward(&self, pages: &[quire_core::core::types::Page]) -> Option<NavigationStop> {
+        self.forward
+            .iter()
+            .rev()
+            .find(|stop| stop.is_alive(pages))
+            .copied()
+    }
+}
+
+/// The little label shown while hovering the content navigation bar's arrows.
+struct NavTooltip {
+    label: &'static str,
+    background: Hsla,
+    border: Hsla,
+    foreground: Hsla,
+}
+
+impl Render for NavTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(self.border)
+            .bg(self.background)
+            .text_size(px(11.))
+            .text_color(self.foreground)
+            .child(self.label)
+    }
+}
+
+/// One arrow of the content navigation bar. The arrow is a font glyph like
+/// the sidebar toggle: `px` here is multiplied by the user's UI scale, and
+/// geometry worked out from element bounds wraps twice at any scale but 100%.
+///
+/// A button with nowhere to go keeps its slot and only dims — hiding it would
+/// move the breadcrumb sideways every time the history emptied.
+fn content_navigation_button(
+    id: &'static str,
+    glyph: &'static str,
+    label: &'static str,
+    enabled: bool,
+    forward: bool,
+    palette: &Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let muted = Palette::color(&palette.muted);
+    let foreground = Palette::color(&palette.fg);
+    let hover_background = Palette::color(&palette.elevated2);
+    let tooltip_background = Palette::color(&palette.elevated);
+    let tooltip_border = Palette::color(&palette.border);
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .w(px(30.))
+        .h(px(30.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .text_size(px(16.))
+        .text_color(if enabled { muted } else { muted.opacity(0.35) })
+        .tooltip(move |_, cx| {
+            cx.new(|_| NavTooltip {
+                label,
+                background: tooltip_background,
+                border: tooltip_border,
+                foreground,
+            })
+            .into()
+        })
+        .when(enabled, |button| {
+            button
+                .cursor_pointer()
+                .hover(move |button| button.bg(hover_background).text_color(foreground))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.navigate_page_history(forward, window, cx);
+                }))
+        })
+        .child(glyph)
+        .into_any_element()
 }
 
 fn find_matches_in(text: &str, query: &str) -> Vec<Range<usize>> {
@@ -6386,17 +6471,18 @@ mod view_tests {
         Ok(())
     }
 
-    /// The title bar's back button is the navigation history with a visible
-    /// door, and it promises exactly what Alt+← does: from a page it steps
-    /// back through the visits (home when there are none), and from the notes
-    /// home with nothing behind it, it is inert.
+    /// The content navigation bar's back and forward arrows are the page
+    /// history with a visible door, and they promise exactly what Alt+← /
+    /// Alt+→ do: from a page, back steps through the visits (home when there
+    /// are none) and forward retraces the steps just undone. From the notes
+    /// home with nothing behind it, back is inert.
     #[gpui::test]
-    fn the_title_bar_back_button_returns_to_the_previous_page(cx: &mut TestAppContext) {
+    fn the_content_navigation_arrows_walk_the_page_history(cx: &mut TestAppContext) {
         cx.update(|cx| {
             crate::input::bind_keys(cx);
             super::bind_keys(cx);
         });
-        let scratch = quire_core::testing::ScratchDir::new("gpui-title-bar-back");
+        let scratch = quire_core::testing::ScratchDir::new("gpui-content-navigation");
         let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
         window.run_until_parked();
         let (home, other) = window.update(|window, app| {
@@ -6410,7 +6496,13 @@ mod view_tests {
         window.run_until_parked();
         assert!(
             window.debug_bounds("navigate-back").is_some(),
-            "the back button must be on the title bar from the first frame"
+            "the back arrow must be in the content navigation bar from the first frame"
+        );
+        // Both arrows keep their slot even with empty stacks: hiding one
+        // would shift the breadcrumb as the history fills and empties.
+        assert!(
+            window.debug_bounds("navigate-forward").is_some(),
+            "the forward arrow keeps its place while the forward stack is empty"
         );
         let notes = NavigationStop::Organizer { tasks: false };
         let probe = workspace.clone();
@@ -6421,6 +6513,12 @@ mod view_tests {
                     .peek_back(this.current_navigation_stop(), &this.session.pages)
             })
         };
+        let peek_forward = |window: &mut gpui::VisualTestContext| {
+            window.read(|app| {
+                let this = probe.read(app);
+                this.navigation_history.peek_forward(&this.session.pages)
+            })
+        };
         let on_notes_home = |window: &mut gpui::VisualTestContext| {
             window.read(|app| {
                 let this = workspace.read(app);
@@ -6429,6 +6527,7 @@ mod view_tests {
         };
         // Nothing has been visited yet: back from a page is the notes home.
         assert_eq!(peek(&mut *window), Some(notes));
+        assert_eq!(peek_forward(&mut *window), None);
         click_selector(window, "navigate-back");
         assert!(on_notes_home(&mut *window), "back lands on the notes home");
 
@@ -6459,6 +6558,76 @@ mod view_tests {
             home,
             "the button goes back to the page that was open before"
         );
+
+        // The step back leaves the page it left on the forward stack, so the
+        // right-hand arrow returns to it.
+        assert_eq!(
+            peek_forward(&mut *window),
+            Some(NavigationStop::Page(other))
+        );
+        click_selector(window, "navigate-forward");
+        assert_eq!(
+            window.read(|app| workspace.read(app).session.page.id),
+            other,
+            "forward returns to the page that was just stepped back from"
+        );
+        // Having gone forward again, there is nothing ahead any more.
+        assert_eq!(peek_forward(&mut *window), None);
+        click_selector(window, "navigate-forward");
+        assert_eq!(
+            window.read(|app| workspace.read(app).session.page.id),
+            other,
+            "an inert forward button leaves the workspace where it is"
+        );
+    }
+
+    /// The navigation strip is sized only through `ui_scale::px`, so at the
+    /// user's 150% it keeps its proportions: 45px buttons centred in the
+    /// 60px strip, still 18px right of the sidebar. This is the geometry the
+    /// old self-drawn title bar buttons got wrong by wrapping bounds in `px`
+    /// a second time.
+    #[gpui::test]
+    fn the_content_navigation_bar_follows_the_ui_scale(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-content-navigation-scale");
+        let db = scratch.path().join("quire.db");
+        {
+            let mut session = Session::open(&db).expect("isolated session");
+            session.set_setting("gpui.ui-scale", "1.5");
+            session
+                .persistence
+                .force_flush()
+                .expect("the scale setting reaches disk");
+        }
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        assert_eq!(quire_gpui::ui_scale::get(), 1.5);
+        let control = |window: &mut gpui::VisualTestContext, selector: &'static str| {
+            window
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} must be laid out"))
+        };
+        let (back, forward) = (
+            control(window, "navigate-back"),
+            control(window, "navigate-forward"),
+        );
+        let sidebar_width = window.read(|app| workspace.read(app).sidebar_width);
+        // The test module's `px` is GPUI's raw pixel unit; the expected
+        // geometry has to go through the UI scale the same way the view does.
+        let scaled = quire_gpui::ui_scale::px;
+        assert_eq!(back.size, size(scaled(30.), scaled(30.)));
+        assert_eq!(forward.size, size(scaled(30.), scaled(30.)));
+        assert_eq!(back.origin, point(scaled(sidebar_width + 18.), scaled(45.)));
+        assert_eq!(
+            forward.origin,
+            point(scaled(sidebar_width + 18. + 34.), scaled(45.))
+        );
+        // The scale is process-wide; leave it as the rest of the suite
+        // expects to find it.
+        quire_gpui::ui_scale::set(1.);
     }
 
     /// The title bar keeps the three caption buttons the system handles —
@@ -6495,14 +6664,26 @@ mod view_tests {
         );
         let window_width = window.update(|window, _| window.bounds().size.width);
         assert_eq!(close.origin.x + close.size.width, window_width - px(8.));
-        // The sidebar toggle and the back button sit at the left, in that
-        // order (both centred in the bar's 39px of content height).
-        let (toggle, back) = (
-            control(window, "sidebar-toggle"),
-            control(window, "navigate-back"),
-        );
+        // The sidebar toggle is the only control the title bar keeps at the
+        // left (centred in the bar's 39px of content height); the back and
+        // forward arrows sit in the content navigation bar.
+        let toggle = control(window, "sidebar-toggle");
         assert_eq!(toggle.origin, point(px(8.), px(4.5)));
-        assert_eq!(back.origin, point(toggle.origin.x + px(32.), px(5.5)));
+        // The arrows open the content column: 30px square, right of the
+        // sidebar, inset 18px like the organizer list heading, inside the
+        // 40px navigation strip under the title bar.
+        let (back, forward) = (
+            control(window, "navigate-back"),
+            control(window, "navigate-forward"),
+        );
+        let sidebar_width = window.read(|app| workspace.read(app).sidebar_width);
+        assert_eq!(back.size, size(px(30.), px(30.)));
+        assert_eq!(forward.size, size(px(30.), px(30.)));
+        assert_eq!(back.origin, point(px(sidebar_width + 18.), px(45.)));
+        assert_eq!(
+            forward.origin,
+            point(px(sidebar_width + 18. + 34.), px(45.))
+        );
 
         // The test platform has no caption machinery, so a click on these
         // regions goes nowhere here — Windows handles the real ones. The path
@@ -6582,6 +6763,33 @@ mod view_tests {
         assert_eq!(
             going.back(NavigationStop::Page(other), &live),
             history.peek_back(NavigationStop::Page(other), &live)
+        );
+        // Forward is the mirror image: nothing to peek at on a fresh
+        // history, and a step back puts the page just left on the forward
+        // stack, where `peek_forward` says exactly what `step(true)` takes.
+        assert_eq!(history.peek_forward(&pages), None);
+        let mut back_then_forward = history.clone();
+        assert_eq!(
+            back_then_forward.back(NavigationStop::Page(other), &pages),
+            Some(NavigationStop::Page(home))
+        );
+        assert_eq!(
+            back_then_forward.peek_forward(&pages),
+            Some(NavigationStop::Page(other))
+        );
+        let mut returning = back_then_forward.clone();
+        assert_eq!(
+            returning.step(true, NavigationStop::Page(home), &pages),
+            back_then_forward.peek_forward(&pages)
+        );
+        // A forward entry whose page was deleted in the meantime is skipped
+        // by both the peek and the step.
+        let mut dead_ahead = NavigationHistory::default();
+        dead_ahead.forward = vec![NavigationStop::Page(home)];
+        assert_eq!(dead_ahead.peek_forward(&live), None);
+        assert_eq!(
+            dead_ahead.step(true, NavigationStop::Page(other), &live),
+            None
         );
         Ok(())
     }
@@ -7704,6 +7912,12 @@ struct DocumentPoint {
 pub struct Workspace {
     session: Session,
     navigation_history: NavigationHistory,
+    /// Bumped each time a back/forward step lands; the content column keys
+    /// its slide-in animation on it. Zero means no step has run yet.
+    navigation_slide: u64,
+    /// Which way the last history step went: `true` slides the content in
+    /// from the left (forward), `false` from the right (back).
+    navigation_slide_forward: bool,
     title_input: Entity<TextInput>,
     version_name_input: Entity<TextInput>,
     version_name_subscription: Option<Subscription>,
@@ -8319,6 +8533,8 @@ impl Workspace {
             version_selected: None,
             version_diff_rows: Vec::new(),
             navigation_history: NavigationHistory::default(),
+            navigation_slide: 0,
+            navigation_slide_forward: false,
             title_input,
             title_subscription: None,
             title_edit_original: None,
@@ -18565,6 +18781,16 @@ impl Workspace {
             self.navigation_history.back(current, &self.session.pages)
         };
         let Some(target) = target else { return };
+        // Settings is not a navigation stop of its own, but it covers the
+        // page the step lands on. Leaving it up would make the arrows look
+        // broken, so a history step closes it like any other way out.
+        if self.theme_picker_open {
+            self.close_settings(window, cx);
+        }
+        // The content column keys its slide-in on this counter: a new value
+        // starts the animation from the side the step came from.
+        self.navigation_slide += 1;
+        self.navigation_slide_forward = forward;
         match target {
             NavigationStop::Page(id) => self.activate_page_without_history(id, window, cx),
             NavigationStop::Organizer { tasks } => {
@@ -26814,6 +27040,25 @@ impl Render for Workspace {
             .navigation_history
             .peek_back(self.current_navigation_stop(), &self.session.pages)
             .is_some();
+        let can_go_forward = self
+            .navigation_history
+            .peek_forward(&self.session.pages)
+            .is_some();
+        // The content navigation bar carries the route: which area or page
+        // the right-hand column is showing, and how it was reached.
+        let navigation_title = if self.theme_picker_open {
+            "设置".to_owned()
+        } else if self.organizer_open {
+            if self.organizer_tasks {
+                "任务".to_owned()
+            } else {
+                "笔记".to_owned()
+            }
+        } else {
+            self.session.page.title.clone()
+        };
+        let navigation_slide = (self.navigation_slide > 0)
+            .then_some((self.navigation_slide, self.navigation_slide_forward));
         let organizer_selection_visible = self.organizer_open
             && !self.theme_picker_open
             && !self
@@ -31946,6 +32191,103 @@ impl Render for Workspace {
                 )
                 .into_any_element()
         };
+        // History navigation sits with the route it changes, at the top of
+        // the content column, not in the window title bar. The 1px rule
+        // between the arrows and the breadcrumb splits "where I have been"
+        // from "where I am" without a second row.
+        let content_navigation = div()
+            .id("content-navigation")
+            .debug_selector(|| "content-navigation".to_owned())
+            .h(px(40.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .px(px(18.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(content_navigation_button(
+                        "navigate-back",
+                        "←",
+                        "返回 · Alt+←",
+                        can_go_back,
+                        false,
+                        &p,
+                        cx,
+                    ))
+                    .child(content_navigation_button(
+                        "navigate-forward",
+                        "→",
+                        "前进 · Alt+→",
+                        can_go_forward,
+                        true,
+                        &p,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .w(px(1.))
+                    .h(px(16.))
+                    .mx(px(16.))
+                    .flex_shrink_0()
+                    .bg(Palette::color(&p.border)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    // The arrows sit at the muted step; the route is one
+                    // step brighter so it reads as the label, not more chrome.
+                    .text_color(Palette::color(&p.fg).opacity(0.84))
+                    .child("工作区")
+                    .child(div().text_color(muted).child("›"))
+                    .child(navigation_title),
+            );
+        let content_column = div()
+            .id("content-column")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            // The history slide offsets the body by 16px while it runs; the
+            // clip keeps it from painting over the sidebar or the nav bar.
+            .overflow_hidden()
+            .child(content_navigation)
+            .child({
+                let body = div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(page_content);
+                if let Some((key, forward)) = navigation_slide {
+                    // Back slides the new view in from the right, forward
+                    // from the left: the motion points the way the history
+                    // moved, so "going back" is legible without reading the
+                    // breadcrumb.
+                    let enter_from = if forward { -16. } else { 16. };
+                    body.with_animation(
+                        ("content-navigation-slide", key),
+                        Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
+                        move |body, progress| {
+                            body.relative()
+                                .left(px(enter_from * (1. - progress)))
+                                .opacity(progress)
+                        },
+                    )
+                    .into_any_element()
+                } else {
+                    body.into_any_element()
+                }
+            });
         div()
             .key_context("Quire")
             .size_full()
@@ -31993,6 +32335,22 @@ impl Render for Workspace {
             .capture_key_down(cx.listener(Self::database_columns_key_down))
             .capture_key_down(cx.listener(Self::task_list_menu_key_down))
             .on_mouse_move(cx.listener(Self::document_selection_mouse_move))
+            // The mouse's side buttons are the same door as the arrows in
+            // the content navigation bar, and as Alt+← / Alt+→. GPUI's
+            // Windows backend already maps XBUTTON1/2 to these events; the
+            // root catches them wherever the pointer is in the window.
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    this.navigate_page_history(false, window, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    this.navigate_page_history(true, window, cx)
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
@@ -32098,7 +32456,7 @@ impl Render for Workspace {
                             .rounded(px(5.))
                             .cursor_pointer()
                             // One step above the usual hover: the rail behind
-                            // these two buttons is already `elevated` while the
+                            // the button is already `elevated` while the
                             // sidebar is open, and the same colour would not show.
                             .hover(|button| button.bg(Palette::color(&p.elevated2)))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -32107,59 +32465,14 @@ impl Render for Workspace {
                             .text_color(muted)
                             .child("◫"),
                     )
-                    // Back to the previous page: the navigation history that
-                    // Alt+← walks, with a visible door. Dimmed, and inert,
-                    // while there is nowhere to go back to. The arrow is a
-                    // font character like the toggle beside it: `px` here is
-                    // multiplied by the user's UI scale, so geometry worked
-                    // out from element bounds and wrapped in `px` again lands
-                    // twice as far right and down as soon as that scale
-                    // leaves 100%.
-                    .child(
-                        div()
-                            .id("navigate-back")
-                            .debug_selector(|| "navigate-back".to_owned())
-                            .w(px(28.))
-                            .h(px(28.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(5.))
-                            .text_color(if can_go_back {
-                                muted
-                            } else {
-                                muted.opacity(0.32)
-                            })
-                            .when(can_go_back, |button| {
-                                button
-                                    .cursor_pointer()
-                                    .hover(|button| button.bg(Palette::color(&p.elevated2)))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.navigate_page_history(false, window, cx);
-                                    }))
-                            })
-                            .child("←"),
-                    )
+                    // The rest of the bar is the window's drag handle. The
+                    // route, and the arrows that walk it, live in the content
+                    // navigation bar at the top of the right-hand column.
                     .child(
                         div()
                             .flex_1()
                             .h_full()
-                            .flex()
-                            .items_center()
-                            .px(px(6.))
-                            .gap(px(7.))
-                            .text_color(muted)
-                            .window_control_area(WindowControlArea::Drag)
-                            // The old title bar's breadcrumb carries no app
-                            // label: the quire-gpui-0.1.x name lives in the
-                            // OS window title, tray and installer only.
-                            .child("工作区")
-                            .child("›")
-                            .child(if self.theme_picker_open {
-                                "设置".to_owned()
-                            } else if self.organizer_open {
-                                if self.organizer_tasks { "任务".to_owned() } else { "笔记".to_owned() }
-                            } else { self.session.page.title.clone() }),
+                            .window_control_area(WindowControlArea::Drag),
                     )
                     .child(
                         div()
@@ -33042,7 +33355,7 @@ impl Render for Workspace {
                             body.child(sidebar)
                         }
                     })
-                    .child(page_content),
+                    .child(content_column),
             )
             .when(!self.organizer_open, |root| {
                 root.child(

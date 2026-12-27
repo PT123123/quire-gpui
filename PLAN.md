@@ -145,3 +145,8 @@ P5 整理区已新增笔记/任务 JSON 指令面板和行菜单；链接编辑�
 - 修打字/连删卡顿：`Workspace::render` 每帧的侧栏页面树从页面数的三次方降到单遍（`PageForest`，侧栏关闭时不建树），反向链接计数/行与字数统计移出逐帧路径，改为后台读取后缓存。debug 探针 401 页时每次按键 626ms → 129ms。
 - 标题栏加「后退」按钮（与 Alt+← 同一导航历史）。窗口按钮曾改为应用自绘并随 0.1.48 出包，在用户的“界面缩放 150% + 200% 显示缩放”下三个图标画到窗口外、后退箭头错位（`view.rs` 的 `px` 已乘界面缩放，自绘坐标又被乘了一次）；按用户要求撤销自绘，窗口按钮恢复系统处理的区域 + 字体字符，后退箭头改用字体字符 `←`。开关/后退的悬停底用 `bg-elev2`；`set_main_window_maximized` 改 `ShowWindowAsync` 保留。
 - 验证：fmt 通过；bin 150 项串行全绿（lib 未改动，沿用 74 项）；release 构建通过；真实窗口（投递鼠标事件 + `PrintWindow`）在界面缩放 100%/150% × 显示器缩放 200%/125%/100% 五种组合下确认每个字符落在各自点击区域正中，Windows 命中测试在三个窗口按钮上返回 8/9/20，点击后退箭头退到笔记主页；带窗口的隔离 `--smoke-test` 退出码 0（71 个检查点）。随 0.1.49 出包并替换运行中的实例；真实库手感待用户确认。详见 `docs/DIFFERENCES.md` 第一条。
+
+### 当前执行记录（2026-12-27）
+
+- 按用户要求把 ← → 从顶栏搬到右栏顶部，与面包屑合成内容导航条：顶栏只剩侧栏开关和拖动区；30×30 字体箭头、1px×16 竖线与面包屑分组、禁用态保留占位、hover 与 tooltip、Alt+←/→ 和鼠标侧键共用同一历史；前进可用性来自新增 `NavigationHistory::peek_forward`；历史步进时内容区 150ms 定向滑入淡入，从设置页按箭头离开会先关设置。
+- 验证：fmt 通过；bin 151 项串行全绿（新增 `the_content_navigation_arrows_walk_the_page_history`、`the_content_navigation_bar_follows_the_ui_scale`，扩展 `peeking_back_matches_going_back`，`the_title_bar_window_buttons_are_the_systems_and_close_saves_first` 同步改断顶栏只剩开关）；release 构建通过；隔离新库 `--smoke-test` 退出码 0（71 个检查点，测试库已删除）。真窗口 150%/200% 截图、hover 与 tooltip 外观未验证。详见 `docs/DIFFERENCES.md` 第一条。
