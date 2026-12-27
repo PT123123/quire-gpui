@@ -149,4 +149,4 @@ P5 整理区已新增笔记/任务 JSON 指令面板和行菜单；链接编辑�
 ### 当前执行记录（2026-12-27）
 
 - 按用户要求把 ← → 从顶栏搬到右栏顶部，与面包屑合成内容导航条：顶栏只剩侧栏开关和拖动区；30×30 字体箭头、1px×16 竖线与面包屑分组、禁用态保留占位、hover 与 tooltip、Alt+←/→ 和鼠标侧键共用同一历史；前进可用性来自新增 `NavigationHistory::peek_forward`；历史步进时内容区 150ms 定向滑入淡入，从设置页按箭头离开会先关设置。
-- 验证：fmt 通过；bin 151 项串行全绿（新增 `the_content_navigation_arrows_walk_the_page_history`、`the_content_navigation_bar_follows_the_ui_scale`，扩展 `peeking_back_matches_going_back`，`the_title_bar_window_buttons_are_the_systems_and_close_saves_first` 同步改断顶栏只剩开关）；release 构建通过；隔离新库 `--smoke-test` 退出码 0（71 个检查点，测试库已删除）。真窗口 150%/200% 截图、hover 与 tooltip 外观未验证。详见 `docs/DIFFERENCES.md` 第一条。
+- 验证：fmt 通过；bin 151 项串行全绿（新增 `the_content_navigation_arrows_walk_the_page_history`、`the_content_navigation_bar_follows_the_ui_scale`，扩展 `peeking_back_matches_going_back`，`the_title_bar_window_buttons_are_the_systems_and_close_saves_first` 同步改断顶栏只剩开关）；release 构建通过；隔离新库 `--smoke-test` 退出码 0（71 个检查点，测试库已删除）；随 0.1.50 出包到 `C:\workshop\quire-gpui-0.1.50`，旧 0.1.49 经 WM_CLOSE 落盘后结束，新实例已启动。PrintWindow 实拍（界面缩放 150%，1536×864）确认顶栏只有侧栏开关，内容导航条 `[←][→] │ 工作区 › 笔记` 在侧栏右侧 18px 处，空历史时两条箭头保留占位并变暗；hover 与 tooltip 外观未验证。详见 `docs/DIFFERENCES.md` 第一条。
