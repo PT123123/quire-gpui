@@ -2148,3 +2148,9 @@
 - 修复：删除全部自绘代码（`DeviceGrid`/`titlebar_icon`/`caption_glyph`/`window_control`/`toggle_maximize`，`Palette::danger` 字段一并撤回）。窗口三个按钮恢复原样——系统处理的 `WindowControlArea::Min/Max/Close` 区域 + 字体字符，右内边距 8px、间距 6px；侧栏开关恢复字体字符 `◫`。后退按钮保留，箭头改为字体字符 `←`；开关/后退的悬停底仍用 `bg-elev2`（轨条上看得见）。`set_main_window_maximized` 的 `ShowWindowAsync` 保留（smoke 路径在用）。
 - 验证：`cargo fmt --check` 通过；`cargo test --locked --bin quire-gpui -- --test-threads=1` 150 项通过（窗口按钮测试改为断言三个区域的几何和 `system_close` 的先保存路径——测试平台没有标题栏机制，点这些区域不会触发系统处理）；lib 源码未改动。`cargo build --release --locked` 通过。真实窗口复验（发布版、隔离库、鼠标事件投递给测试窗口、`PrintWindow` 取图）覆盖界面缩放 100%/150% × 显示器缩放 200%/125%/100% 五种组合，150% + 200% 另测按最大化外扩的几何：每个字符都落在各自悬停区域正中；Windows 命中测试在三个窗口按钮上返回 8/9/20、在后退箭头上返回 1；对箭头位置投递点击后退到笔记主页。
 - 已知边界：系统的悬停高亮在界面缩放离开 100% 后仍与按钮区域对不齐（旧版如此，按要求未调）。带窗口的隔离 `--smoke-test`（新建的 `%TEMP%` 库）退出码 0、71 个检查点，含 “maximize and windowed restore passed”。按用户 2026-12-26 的 “deploy 且运行” 指令提交并随 0.1.49 出包，运行中的 0.1.48 被替换。详见 `docs/DIFFERENCES.md` 第一条。
+
+## 2026-12-29：速记已发送回执修复
+
+- 根因：0.1.37 删除速记窗内小票后，唯一回执落在主窗口右下角的 workspace toast；Alt+N 唤出速记时主窗口通常隐藏在托盘，用户看不到任何反馈。
+- 修复：速记小窗提交后保持 900ms 在窗内显示唯一的“已发送 / 笔记已保存到列表”小票再自动关闭，同时不再触发主窗口 toast，避免重叠；提交时释放窗口句柄以便立即再次 Alt+N。
+- 验证：`cargo test --locked --bin quire-gpui quick_note_popup -- --nocapture` 通过（1 passed）；已随 0.1.51 发版、未触碰真实用户库。

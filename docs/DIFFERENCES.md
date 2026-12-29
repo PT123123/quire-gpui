@@ -495,3 +495,10 @@
 - 新行为：沿用同一套标题、搜索框、六个 tab 和分节内容，但改为 `page_content` 里的整页 `settings-page`：占满主窗内容区、跟随窗口尺寸，页面自身滚动；不再有遮罩、居中固定卡片、圆角/阴影，也没有“点外面关闭”。侧栏保留，打开设置时「设置」行高亮、笔记/任务行不再高亮；再次点侧栏设置或 Esc 关闭并回到之前的页面/焦点。设置页打开期间不再构建笔记/任务/文档页内容，之前的按页门控继续生效。
 - 理由：用户 2026-12-20 明确要求“设置界面不要用弹窗的形式，而是复用它这个页面内的，也做到窗口内占满的设置页”。弹窗形式在设置内容变多时只能挤在 560px 里滚动，和主界面的页面导航也不是同一套空间模型。
 - 验收：`view_tests::settings_opens_as_a_full_page_instead_of_a_dialog`——1200×800 窗口打开设置后 `settings-page` 宽高均大于 600px、右缘不超出视口，`settings-overlay`/`settings-dialog` selector 均不存在，搜索框存在且持有焦点，关闭后 `settings-page` 消失、`theme_picker_open` 为 false；`cargo test --locked --bin quire-gpui` 138 项全绿；`cargo check --locked --all-targets`、`cargo fmt --check` 通过。0.1.42 Release 构建、`PerMonitorV2` manifest 与隔离 smoke 通过；已在用户真实库上启动 0.1.42，用自动化点击侧栏「设置」并截图确认整页铺满内容区、侧栏保留、主题卡与「完成」按钮正常显示。用户人工手感仍待确认。
+
+## 速记发送回执回到速记窗内（2026-12-29，0.1.51）
+
+- 旧行为：0.1.37 为消除“速记窗内与主窗右下角两张小票重叠”，删掉了速记窗内小票，只保留主窗口的 workspace toast。但速记通常由 Alt+N 唤出，此时主窗口藏在托盘里，workspace toast 根本不可见；提交后速记窗消失，用户看不到任何“已发送”。回归测试只断言 `Workspace::toast_message` 字段有值，不检查它所在的窗口是否可见，所以后续测试一直是绿的。
+- 新行为：速记提交成功后，小窗自己停留 900ms 显示唯一的绿色“已发送 / 笔记已保存到列表”小票后自动关闭；`save_quick_note` 不再触发主窗口的 `show_toast`，避免再次出现两张回执。提交即释放 `quick_note_window` 句柄，停留期间 Alt+N 可立即开新速记；期间 Esc/× 不回写已保存草稿，重复提交被 `submitted` 忽略。
+- 理由：回执必须出现在用户当前看着的速记窗里，而不是可能被托盘隐藏的主窗；只保留这一张也就不存在重叠。
+- 验收：`view_tests::quick_note_popup_colours_its_field_and_holds_one_visible_receipt`（提交后小窗仍在并处于 submitted，主窗 toast 为空，笔记已落库，900ms 后小窗自动关闭）通过。未启动用户实例、未读写真实用户库。
