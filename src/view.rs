@@ -395,6 +395,8 @@ enum SidebarGlyph {
     Settings,
     Note,
     TodoCheck,
+    ChevronRight,
+    ChevronDown,
 }
 
 fn sidebar_glyph(glyph: SidebarGlyph, color: Hsla, size: Pixels) -> impl IntoElement {
@@ -456,6 +458,18 @@ fn sidebar_glyph(glyph: SidebarGlyph, color: Hsla, size: Pixels) -> impl IntoEle
                     path.move_to(point_at(4.5, 12.5));
                     path.line_to(point_at(9.5, 17.));
                     path.line_to(point_at(19.5, 6.5));
+                }
+                SidebarGlyph::ChevronRight => {
+                    path = PathBuilder::stroke(px(1.8));
+                    path.move_to(point_at(7., 4.));
+                    path.line_to(point_at(14., 12.));
+                    path.line_to(point_at(7., 20.));
+                }
+                SidebarGlyph::ChevronDown => {
+                    path = PathBuilder::stroke(px(1.8));
+                    path.move_to(point_at(4., 8.));
+                    path.line_to(point_at(12., 16.));
+                    path.line_to(point_at(20., 8.));
                 }
             }
             path.build().expect("static sidebar glyph path")
@@ -22084,6 +22098,14 @@ impl Workspace {
         muted: Hsla,
         p: &Palette,
     ) -> AnyElement {
+        let can_go_back = self
+            .navigation_history
+            .peek_back(self.current_navigation_stop(), &self.session.pages)
+            .is_some();
+        let can_go_forward = self
+            .navigation_history
+            .peek_forward(&self.session.pages)
+            .is_some();
         let page_id = self.session.page.id;
         let backlinks_count = self.backlink_count;
         let backlink_rows = if self.backlinks_open {
@@ -22191,8 +22213,17 @@ impl Workspace {
             .w_full()
             .mb(px(10.))
             .flex()
+            .flex_col()
             .items_center()
-            .child(breadcrumb_trail);
+            .gap(px(4.))
+            .child(breadcrumb_trail)
+            .child(
+                div()
+                    .text_size(px(38.))
+                    .font_weight(FontWeight::BOLD)
+                    .mb(px(0.))
+                    .child(self.title_input.clone()),
+            );
         let cover_path = self
             .session
             .page
@@ -22214,13 +22245,21 @@ impl Workspace {
                         .mb(px(16.)),
                 )
             })
-            .child(breadcrumb_row)
+            // 文件路径/导航栏 与 标题同行，不再垂直堆叠
             .child(
                 div()
-                    .text_size(px(38.))
-                    .font_weight(FontWeight::BOLD)
-                    .mb(px(16.))
-                    .child(self.title_input.clone()),
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(breadcrumb_row)
+                    .child(
+                        div()
+                            .text_size(px(38.))
+                            .font_weight(FontWeight::BOLD)
+                            .mb(px(0.))
+                            .child(self.title_input.clone()),
+                    ),
             )
             .when(self.session.page.locked, |d| {
                 d.child(div().text_color(muted).mb(px(12.)).child("此页面已锁定"))
@@ -22267,8 +22306,8 @@ impl Workspace {
 
     /// The hover chrome beside a document block: insert below, and a handle
     /// that opens the block menu on a click and drags the block otherwise. It
-    /// rides the gutter left of the text column, so a row gaining or losing its
-    /// rail never moves the text under the caret.
+    /// rides the gutter in the row's 44px left padding, so a row gaining or
+    /// losing its rail never moves the text under the caret.
     ///
     /// A rail is mounted for the row holding the pointer and, for one fade
     /// longer, for the row that just lost it. The fading copy carries no
@@ -22286,9 +22325,10 @@ impl Workspace {
             return None;
         }
         let id = block.id;
-        // The row's own hover hitbox ends at its left edge; the 42px handle
-        // lives 44px further left. Hold the chrome for whichever of the two
-        // owns the pointer so crossing that gap does not remove the buttons.
+        // The row has 44px left padding; the rail sits at left: -44px in that
+        // gutter. The row's hover hitbox and the rail's hover strip (full row
+        // height) both keep the chrome alive while the pointer crosses between
+        // them.
         let hovered = self.document_hover == Some(id.0) || self.document_rail_hover == Some(id.0);
         let fading = !hovered && self.document_rail_exit == Some(id.0);
         if !hovered && !fading {
@@ -22816,7 +22856,7 @@ impl Workspace {
                         .rounded(px(4.))
                         .cursor_pointer()
                         .text_color(text)
-                        .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.34)))
+                        .hover(|row| row.bg(Palette::color(&p.fg).opacity(0.08)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.focus(heading_id, 0, window, cx)
                         }))
@@ -23297,6 +23337,7 @@ impl Workspace {
                     ))
                     .w_full()
                     .relative()
+                    .pl(px(44.))
                     .flex()
                     // The text input only covers the shaped text; the row's
                     // 4px top/bottom padding and the prefix gutter around it
@@ -23349,7 +23390,7 @@ impl Workspace {
                             );
                         }),
                     )
-                    .hover(|row| row.bg(Palette::color(&p.elevated).opacity(0.16)))
+                    .hover(|row| row.bg(Palette::color(&p.elevated).opacity(0.08)))
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         this.track_document_hover(*hovered, block_id.0, cx)
                     }))
@@ -27385,6 +27426,8 @@ impl Workspace {
         note: &quire_core::core::organizer::Note,
         now: i64,
         card_width: f32,
+        when: String,
+        show_when: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette.clone();
@@ -27396,16 +27439,6 @@ impl Workspace {
         let picked = self.selected_note_ids.contains(&id);
         let pinned = note.pinned;
         let note_drop_enabled = !self.organizer_trash && !self.note_multi_select;
-        let age = now.saturating_sub(note.edited).max(0);
-        let when = if age < 60 {
-            "刚刚".to_owned()
-        } else if age < 3600 {
-            format!("{} 分钟前", age / 60)
-        } else if age < 86400 {
-            format!("{} 小时前", age / 3600)
-        } else {
-            format!("{} 天前", age / 86400)
-        };
         let title = if note.title.trim().is_empty() {
             note.body
                 .lines()
@@ -27449,7 +27482,7 @@ impl Workspace {
                 Hsla::transparent_black()
             })
             .cursor_pointer()
-            .hover(|row| row.bg(Palette::color(&p.elevated).opacity(0.42)))
+                    .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.42)))
             .on_click(cx.listener(move |this, _, window, cx| this.select_note(id, window, cx)))
             .on_mouse_down(
                 MouseButton::Right,
@@ -27492,15 +27525,15 @@ impl Workspace {
                         .child(if picked { "✓" } else { "" }),
                 )
             })
-            .child(
-                div()
-                    .w(px(74.))
-                    .flex_shrink_0()
-                    .pt(px(3.))
-                    .text_size(px(11.))
-                    .text_color(muted)
-                    .child(when),
-            )
+                    .child(
+                        div()
+                            .w(px(74.))
+                            .flex_shrink_0()
+                            .pt(px(3.))
+                            .text_size(px(11.))
+                            .text_color(muted)
+                            .child(if show_when { when.clone() } else { String::new() }),
+                    )
             .child(
                 div()
                     .flex_1()
@@ -28436,11 +28469,6 @@ impl Render for Workspace {
                     page: page_id,
                     title: page.title.clone(),
                 };
-                let disclosure = if has_children {
-                    if page.expanded { "▾" } else { "▸" }
-                } else {
-                    " "
-                };
                 div()
                     .id(ElementId::named_usize("page", page_id.0 as usize))
                     .h(px(30.))
@@ -28476,8 +28504,12 @@ impl Render for Workspace {
                     .child(
                         div()
                             .id(ElementId::named_usize("expand-page", page_id.0 as usize))
-                            .w(px(14.))
+                            .w(px(16.))
+                            .h(px(16.))
                             .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .when(has_children, |button| {
                                 button.cursor_pointer().on_click(cx.listener(
                                     move |this, _, window, cx| {
@@ -28485,7 +28517,28 @@ impl Render for Workspace {
                                     },
                                 ))
                             })
-                            .child(disclosure),
+                            .child(
+                                div()
+                                    .w(px(16.))
+                                    .h(px(16.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(sidebar_glyph(
+                                        if has_children {
+                                            if page.expanded {
+                                                SidebarGlyph::ChevronDown
+                                            } else {
+                                                SidebarGlyph::ChevronRight
+                                            }
+                                        } else {
+                                            SidebarGlyph::Search // placeholder, won't render without has_children
+                                        },
+                                        muted,
+                                        px(16.),
+                                    ))
+                                    .when(!has_children, |d| d.invisible()),
+                            ),
                     )
                     .child(
                         div()
@@ -29877,6 +29930,27 @@ impl Render for Workspace {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
+        // Pre-compute time labels and group flags for note rows.
+        let note_when: Vec<String> = notes
+            .iter()
+            .map(|note| {
+                let age = note_now.saturating_sub(note.edited).max(0);
+                if age < 60 {
+                    "刚刚".to_owned()
+                } else if age < 3600 {
+                    format!("{} 分钟前", age / 60)
+                } else if age < 86400 {
+                    format!("{} 小时前", age / 60 / 60)
+                } else {
+                    format!("{} 天前", age / 86400)
+                }
+            })
+            .collect();
+        let note_show_when: Vec<bool> = note_when
+            .iter()
+            .enumerate()
+            .map(|(i, when)| i == 0 || note_when[i - 1] != *when)
+            .collect();
         let note_recent_count = if organizer_notes_active {
             self.session
                 .organizer
@@ -29935,13 +30009,25 @@ impl Render for Workspace {
         };
         let note_rows = if organizer_notes_active {
             let notes = std::rc::Rc::new(notes);
+            let note_when = std::rc::Rc::new(note_when);
+            let note_show_when = std::rc::Rc::new(note_show_when);
             let weak = cx.entity().downgrade();
             list(
                 self.organizer_note_list.clone(),
                 move |index, _window, app| {
                     let notes = notes.clone();
+                    let note_when = note_when.clone();
+                    let note_show_when = note_show_when.clone();
                     weak.update(app, |this, cx| {
-                        this.organizer_note_row(index, &notes[index], note_now, note_card_width, cx)
+                        this.organizer_note_row(
+                            index,
+                            &notes[index],
+                            note_now,
+                            note_card_width,
+                            note_when[index].clone(),
+                            note_show_when[index],
+                            cx,
+                        )
                     })
                     .unwrap_or_else(|_| div().into_any_element())
                 },
@@ -32889,123 +32975,26 @@ impl Render for Workspace {
                     // The whole bar drags the window; interactive children call
                     // `occlude()` so their own hitboxes and caption areas win.
                     .window_control_area(WindowControlArea::Drag)
-                    // The reference titlebar's rail-colored strip joins the
-                    // sidebar into one continuous surface.
-                    .child({
-                        let rail = div()
-                            .id("sidebar-rail")
-                            .absolute()
-                            .left_0()
-                            .top_0()
-                            .h(px(40.))
-                            .bg(Palette::color(&p.elevated));
-                        if let Some((key, from, to, _)) = sidebar_transition {
-                            rail.w(px(from))
-                                .with_animation(
-                                    ("sidebar-rail", key),
-                                    Animation::new(MOTION_DURATION),
-                                    move |rail, progress| rail.w(px(from + (to - from) * progress)),
-                                )
-                                .into_any_element()
-                        } else {
-                            rail.w(px(if self.sidebar_open {
-                                self.sidebar_width
-                            } else {
-                                0.
-                            }))
-                            .into_any_element()
-                        }
-                    })
-                    .child(
-                        chrome_button(
-                            "sidebar-toggle",
-                            "sidebar",
-                            "切换侧栏",
-                            30.,
-                            16.,
-                            muted,
-                            6.,
-                            true,
-                            &p,
-                            None,
-                        )
-                        .ml(px(6.))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_sidebar(window, cx);
-                        })),
-                    )
-                    // History navigation lives with the route it changes: one
-                    // 40px bar for the whole window, as in Quiet, instead of a
-                    // second strip under a mostly empty title bar.
-                    .child(
-                        div()
-                            .ml(px(10.))
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .child(
-                                chrome_button(
-                                    "navigate-back",
-                                    "chevron-left",
-                                    "返回 · Alt+←",
-                                    28.,
-                                    15.,
-                                    muted,
-                                    6.,
-                                    can_go_back,
-                                    &p,
-                                    None,
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.navigate_page_history(false, window, cx);
-                                })),
-                            )
-                            .child(
-                                chrome_button(
-                                    "navigate-forward",
-                                    "chevron-right",
-                                    "前进 · Alt+→",
-                                    28.,
-                                    15.,
-                                    muted,
-                                    6.,
-                                    can_go_forward,
-                                    &p,
-                                    None,
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.navigate_page_history(true, window, cx);
-                                })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w(px(1.))
-                            .h(px(16.))
-                            .mx(px(12.))
-                            .flex_shrink_0()
-                            .bg(Palette::color(&p.border)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_size(px(12.5))
-                            // The arrows sit at the muted step; the route is
-                            // one step brighter so it reads as the label.
-                            .text_color(Palette::color(&p.fg).opacity(0.88))
-                            .child("工作区")
-                            .child(div().text_color(muted).child("›"))
-                            .child(navigation_title),
-                    )
+            .child(
+                chrome_button(
+                    "sidebar-toggle",
+                    "sidebar",
+                    "切换侧栏",
+                    30.,
+                    16.,
+                    muted,
+                    6.,
+                    true,
+                    &p,
+                    None,
+                )
+                .ml(px(6.))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_sidebar(window, cx);
+                })),
+            )
                     .child(div().flex_1().min_w(px(16.)))
-                    // Quiet's `window_controls`: a 1px divider, then 32×32
-                    // rounded ghost buttons with SVG glyphs. The native caption
-                    // hit areas keep Snap Layouts and the WM_CLOSE save guard.
+                    // Compact window controls: no divider, tight spacing.
                     .child(
                         div()
                             .absolute()
@@ -33015,14 +33004,7 @@ impl Render for Workspace {
                             .flex()
                             .items_center()
                             .child(
-                                div()
-                                    .w(px(1.))
-                                    .h(px(18.))
-                                    .mx(px(12.))
-                                    .bg(Palette::color(&p.border)),
-                            )
-                            .child(
-                                div().mx(px(7.)).child(chrome_button(
+                                div().child(chrome_button(
                                     "window-minimize",
                                     "minus",
                                     "最小化",
@@ -33036,7 +33018,7 @@ impl Render for Workspace {
                                 )),
                             )
                             .child(
-                                div().mx(px(7.)).child(chrome_button(
+                                div().child(chrome_button(
                                     "window-maximize",
                                     if maximized { "copy" } else { "expand" },
                                     if maximized { "还原" } else { "最大化" },
@@ -33050,7 +33032,7 @@ impl Render for Workspace {
                                 )),
                             )
                             .child({
-                                let close = div().mx(px(7.)).child(chrome_button(
+                                let close = div().child(chrome_button(
                                     "window-close",
                                     "x",
                                     "关闭",
@@ -33516,7 +33498,19 @@ impl Render for Workspace {
                                             .font_weight(FontWeight::BOLD)
                                             .child("Q"),
                                     )
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).child("工作区"))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(text).child("工作区"))
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.))
+                                                    .text_color(muted)
+                                                    .child(env!("CARGO_PKG_VERSION")),
+                                            ),
+                                    )
                                     .child(div().flex_1())
                                     // The old switcher's chevron was decorative;
                                     // this build drops it (user request) — the
@@ -33527,6 +33521,14 @@ impl Render for Workspace {
                                             this.open_fixed_context_menu(0, event, window, cx)
                                         }),
                                     ),
+                            )
+                            // Separator: header vs clickable tabs
+                            .child(
+                                div()
+                                    .h(px(1.))
+                                    .bg(Palette::color(&p.border))
+                                    .mx(px(8.))
+                                    .my(px(4.)),
                             )
                             .child(
                                 div()
@@ -33618,6 +33620,14 @@ impl Render for Workspace {
                                     )
                                     .child(div().text_size(px(13.)).child("任务")),
                             )
+                            // Separator before page tree section
+                            .child(
+                                div()
+                                    .h(px(1.))
+                                    .bg(Palette::color(&p.border))
+                                    .mx(px(8.))
+                                    .my(px(6.)),
+                            )
                             .child(
                                 div()
                                     .id("page-list-scroll")
@@ -33643,7 +33653,24 @@ impl Render for Workspace {
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.toggle_favorites_collapsed(window, cx);
                                                 }))
-                                                .child(if favorites_collapsed { "▸ 收藏" } else { "▾ 收藏" }),
+                                                .child(
+                                                    div()
+                                                        .w(px(16.))
+                                                        .h(px(16.))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .child(sidebar_glyph(
+                                                            if favorites_collapsed {
+                                                                SidebarGlyph::ChevronRight
+                                                            } else {
+                                                                SidebarGlyph::ChevronDown
+                                                            },
+                                                            muted,
+                                                            px(16.),
+                                                        )),
+                                                )
+                                                .child(div().text_size(px(13.)).child("收藏")),
                                         )
                                         .when(!favorites_collapsed, |list| list.children(favorite_rows))
                                     })
@@ -33666,7 +33693,24 @@ impl Render for Workspace {
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.toggle_recents_collapsed(window, cx);
                                                 }))
-                                                .child(if recents_collapsed { "▸ 最近" } else { "▾ 最近" }),
+                                                .child(
+                                                    div()
+                                                        .w(px(16.))
+                                                        .h(px(16.))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .child(sidebar_glyph(
+                                                            if recents_collapsed {
+                                                                SidebarGlyph::ChevronRight
+                                                            } else {
+                                                                SidebarGlyph::ChevronDown
+                                                            },
+                                                            muted,
+                                                            px(16.),
+                                                        )),
+                                                )
+                                                .child(div().text_size(px(13.)).child("最近")),
                                         )
                                         .when(!recents_collapsed, |list| list.children(recent_rows))
                                     })
@@ -33708,18 +33752,17 @@ impl Render for Workspace {
                                                     )),
                                             )
                                             .child(div().text_size(px(13.)).child("搜索"))
-                                            .child(div().flex_1())
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.))
-                                                    .text_color(muted)
-                                                    .child("Ctrl P"),
-                                            ),
+                                            .child(div().flex_1()),
                                     )
-                                    // One list: favorites, recents, the search
-                                    // row (moved out of the sidebar top by user
-                                    // request), then this "工作区" header before
-                                    // the page tree (also the drag-out target).
+                                    // Separator: Organizer tabs / search vs page tree
+                                    .child(
+                                        div()
+                                            .h(px(1.))
+                                            .bg(Palette::color(&p.border))
+                                            .mx(px(8.))
+                                            .my(px(6.)),
+                                    )
+                                    // Page tree section header (non-clickable)
                                     .child(
                                         div()
                                             .id("workspace-root-drop-target")
@@ -33810,18 +33853,6 @@ impl Render for Workspace {
                                             )),
                                     )
                                     .child(div().text_size(px(13.)).child("设置")),
-                            )
-                            .child(div().h(px(8.)))
-                            .child(div().h(px(1.)).bg(Palette::color(&p.border)))
-                            .child(
-                                div()
-                                    .h(px(22.))
-                                    .px(px(28.))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(11.))
-                                    .text_color(muted)
-                                    .child(env!("CARGO_PKG_VERSION")),
                             )
                             .child(
                                 div()
