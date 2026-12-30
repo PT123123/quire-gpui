@@ -1,6 +1,6 @@
 [package]
 name = "quire-gpui"
-version = "0.1.55"
+version = "0.1.56"
 edition = "2024"
 description = "Quire GPUI desktop — first working editor slice"
 default-run = "quire-gpui"
