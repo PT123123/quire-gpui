@@ -1,0 +1,178 @@
+//! Monochrome SVG chrome and block glyphs, embedded in the binary.
+//!
+//! GPUI 0.2 resolves `svg().path(...)` through the app's `AssetSource`, so
+//! Quiet's approach (small 18×18 stroke icons tinted by `text_color`) works
+//! without touching the filesystem at runtime.
+
+use gpui::{AssetSource, Hsla, Result, SharedString, Styled, Svg, svg, px};
+use std::borrow::Cow;
+
+/// Geometry follows Quiet's window chrome: 18×18 grid, 1.5 round strokes.
+const ICONS: &[(&str, &str)] = &[
+    (
+        "icons/minus.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M3.25 9H14.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/x.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M4 4L14 14M14 4L4 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/copy.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M2.5 6.75V13.25C2.5 14.35 3.4 15.25 4.5 15.25H11.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><rect x="5.25" y="2.75" width="10" height="9.5" rx="1.5" stroke="currentColor" stroke-width="1.5"/></svg>"#,
+    ),
+    (
+        "icons/expand.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M11.25 2.75H13.25C14.35 2.75 15.25 3.65 15.25 4.75V6.75M6.75 15.25H4.75C3.65 15.25 2.75 14.35 2.75 13.25V11.25M2.75 6.75V4.75C2.75 3.65 3.65 2.75 4.75 2.75H6.75M15.25 11.25V13.25C15.25 14.35 14.35 15.25 13.25 15.25H11.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/sidebar.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="1.75" y="2.75" width="14.5" height="12.5" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M6.5 2.75V15.25" stroke="currentColor" stroke-width="1.5"/></svg>"#,
+    ),
+    (
+        "icons/chevron-left.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M11.25 3.75L5.75 9L11.25 14.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/chevron-right.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M6.75 3.75L12.25 9L6.75 14.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/plus.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M9 3.25V14.75M3.25 9H14.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/grip-vertical.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="currentColor"><circle cx="6.5" cy="5" r="1.15"/><circle cx="11.5" cy="5" r="1.15"/><circle cx="6.5" cy="9" r="1.15"/><circle cx="11.5" cy="9" r="1.15"/><circle cx="6.5" cy="13" r="1.15"/><circle cx="11.5" cy="13" r="1.15"/></svg>"#,
+    ),
+    (
+        "icons/type.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M3.25 4.5V3.5H14.75V4.5M9 3.5V14.5M6.5 14.5H11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/heading-1.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M2.75 4V14M8.25 4V14M2.75 9H8.25M12.25 7.25L13.75 6V14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/heading-2.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M2.75 4V14M8.25 4V14M2.75 9H8.25M11.5 7.25C11.5 6.45 12.15 6 13 6C14 6 14.75 6.6 14.75 7.5C14.75 8.6 11.5 11.6 11.5 14H15" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/heading-3.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M2.5 4V14M8 4V14M2.5 9H8M11.25 6.5H14.25L12.5 9.25C13.85 8.9 15 9.7 15 11C15 12.5 13.9 13.5 12.3 13.5C11.7 13.5 11.2 13.35 10.9 13.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/list.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><circle cx="3.25" cy="5" r="0.9" fill="currentColor"/><circle cx="3.25" cy="9" r="0.9" fill="currentColor"/><circle cx="3.25" cy="13" r="0.9" fill="currentColor"/><path d="M6.5 5H15M6.5 9H15M6.5 13H15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/list-ordered.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M2.5 4H3.75V7M2.5 7H4.25M2.5 9.5H4.25C2.25 10.25 2.25 12.75 4.5 12.25M2.5 14H4.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M7.5 5H15M7.5 9H15M7.5 13H15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/todo.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="2.5" y="2.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.4"/><rect x="2.5" y="10.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.4"/><path d="M3.75 5L4.5 5.75L6.25 3.75M10.5 5H15.5M10.5 13H15.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/quote.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M3.25 4.5H8V9H5.75C5.75 10.7 6.45 11.5 8 11.75M10.25 4.5H15V9H12.75C12.75 10.7 13.45 11.5 15 11.75" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/code.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M6.25 5.25L2.75 9L6.25 12.75M11.75 5.25L15.25 9L11.75 12.75M10 3.75L8 14.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/divider.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M2.5 9H15.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/callout.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="2.5" y="2.5" width="13" height="13" rx="2.5" stroke="currentColor" stroke-width="1.4"/><path d="M9 5.75V9.75M9 12.25V12.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/doc.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M4.5 2.5H10L14 6.5V14.5C14 15.05 13.55 15.5 13 15.5H4.5C3.95 15.5 3.5 15.05 3.5 14.5V3.5C3.5 2.95 3.95 2.5 4.5 2.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M10 2.5V6.5H14" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/table.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="2.5" y="3.5" width="13" height="11" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M2.5 7.5H15.5M2.5 11.5H15.5M7.5 3.5V14.5" stroke="currentColor" stroke-width="1.3"/></svg>"#,
+    ),
+    (
+        "icons/image.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="2.5" y="3.5" width="13" height="11" rx="1.5" stroke="currentColor" stroke-width="1.4"/><circle cx="6.5" cy="7" r="1.1" fill="currentColor"/><path d="M3.5 13.25L7 9.5L9.5 12L11.75 10L14.5 13" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/columns-2.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="2.5" y="3.5" width="13" height="11" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M9 3.5V14.5" stroke="currentColor" stroke-width="1.4"/></svg>"#,
+    ),
+    (
+        "icons/caret-right.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M6.75 4.5L12.25 9L6.75 13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/todo-check.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><polyline points="2.75 9.25 6.75 14.25 15.25 3.75" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></svg>"#,
+    ),
+    (
+        "icons/link.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M7.5 10.5L10.5 7.5M6.75 12.25L5.5 13.5C4.4 14.6 2.6 14.6 1.5 13.5C0.4 12.4 0.4 10.6 1.5 9.5L3.5 7.5M11.25 5.75L12.5 4.5C13.6 3.4 15.4 3.4 16.5 4.5C17.6 5.6 17.6 7.4 16.5 8.5L14.5 10.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>"#,
+    ),
+];
+
+/// In-memory asset source for the app and the UI test harness alike.
+pub(crate) struct QuireAssets;
+
+impl AssetSource for QuireAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        Ok(ICONS
+            .iter()
+            .find(|(name, _)| *name == path)
+            .map(|(_, svg)| Cow::Borrowed(svg.as_bytes())))
+    }
+
+    fn list(&self, prefix: &str) -> Result<Vec<SharedString>> {
+        Ok(ICONS
+            .iter()
+            .filter(|(name, _)| name.starts_with(prefix))
+            .map(|(name, _)| SharedString::from((*name).to_owned()))
+            .collect())
+    }
+}
+
+/// A monochrome glyph tinted with `color`, sized `size` on both axes.
+pub(crate) fn icon(name: &str, size: f32, color: Hsla) -> Svg {
+    svg()
+        .path(SharedString::from(format!("icons/{name}.svg")))
+        .w(px(size))
+        .h(px(size))
+        .flex_none()
+        .text_color(color)
+}
+
+/// The type glyph shown in a block's hover handle (Quiet's `kind_icon`).
+pub(crate) fn block_kind_icon(kind: quire_core::core::types::BlockKind, color: Hsla) -> Svg {
+    use quire_core::core::types::BlockKind as K;
+    let name = match kind {
+        K::Paragraph => "type",
+        K::Heading1 => "heading-1",
+        K::Heading2 => "heading-2",
+        K::Heading3 => "heading-3",
+        K::Bullet => "list",
+        K::Numbered => "list-ordered",
+        K::Todo => "todo",
+        K::Quote => "quote",
+        K::Code => "code",
+        K::Divider => "divider",
+        K::Callout => "callout",
+        K::Page | K::Toc => "doc",
+        K::Link | K::Embed => "link",
+        K::Toggle => "caret-right",
+        K::Image => "image",
+        K::File => "doc",
+        K::Table | K::Database => "table",
+        K::Columns | K::Column => "columns-2",
+        K::Math => "code",
+        K::TableCell | K::Synced => "type",
+    };
+    icon(name, 12., color)
+}

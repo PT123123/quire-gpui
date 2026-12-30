@@ -1,6 +1,7 @@
 // 桌面端始终走 Windows GUI 子系统：debug 和 release 都不附带控制台窗口。
 #![windows_subsystem = "windows"]
 
+mod icons;
 mod input;
 mod mcp;
 mod mcp_tools;
@@ -463,7 +464,8 @@ fn run() -> Result<()> {
     }
     let platform_services = platform::install(shell_tx);
     let tray_available = platform_services.tray_available;
-    Application::new().run(move |cx: &mut App| {
+    let app = Application::new().with_assets(icons::QuireAssets);
+    app.run(move |cx: &mut App| {
         input::bind_keys(cx);
         view::bind_keys(cx);
         // The Slint reference's window is 1280×800. GPUI's custom frame paints

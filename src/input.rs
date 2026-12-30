@@ -135,6 +135,12 @@ pub struct TextInput {
     selecting: bool,
     vertical_goal_x: Option<Pixels>,
     pub font_size: f32,
+    /// The line box height, in points, when it is not the default multiple
+    /// of the font size. Quiet sets an absolute line height per size (the
+    /// body 15/22, a first heading 21/27), so a ratio cannot carry it: the
+    /// heading's line box is a third tighter than its body text's.
+    /// `0` keeps the default ratio.
+    pub line_height: f32,
     pub font_weight: FontWeight,
     pub text_color: Option<Hsla>,
     pub code_lang: Lang,
@@ -186,6 +192,7 @@ impl TextInput {
             selecting: false,
             vertical_goal_x: None,
             font_size,
+            line_height: 0.,
             font_weight: FontWeight::NORMAL,
             text_color: None,
             code_lang: Lang::Plain,
@@ -199,6 +206,15 @@ impl TextInput {
             multiline: false,
             document_selection: false,
             document_input: false,
+        }
+    }
+    /// The line box height in points: the one the caller set, or the
+    /// default multiple of the font size.
+    pub fn line_height(&self) -> f32 {
+        if self.line_height > 0. {
+            self.line_height
+        } else {
+            self.font_size * 1.55
         }
     }
     pub fn reset(&mut self, text: String, marks: Vec<Mark>, caret: usize, cx: &mut Context<Self>) {
@@ -1009,6 +1025,7 @@ impl TextLayout {
         marked: Option<Range<usize>>,
         width: Pixels,
         font_size: Pixels,
+        line_height: Pixels,
         font_weight: FontWeight,
         dim: bool,
         text_color: Option<Hsla>,
@@ -1148,7 +1165,6 @@ impl TextLayout {
             .text_system()
             .shape_text(text, font_size, &runs, Some(width.max(px(1.))), None)
             .expect("valid platform text layout");
-        let line_height = font_size * 1.55;
         let mut byte = 0;
         let mut y = px(0.);
         let lines = shaped
@@ -1248,6 +1264,7 @@ impl Element for TextElement {
         let marks = input.marks.clone();
         let marked = input.buffer.marked();
         let font_size = px(input.font_size);
+        let line_height = px(input.line_height());
         let font_weight = input.font_weight;
         let text_color = input.text_color;
         let code_lang = input.code_lang;
@@ -1267,6 +1284,7 @@ impl Element for TextElement {
                 marked.clone(),
                 width,
                 font_size,
+                line_height,
                 font_weight,
                 dim,
                 text_color,
@@ -1308,6 +1326,7 @@ impl Element for TextElement {
                     input.buffer.marked(),
                     bounds.size.width,
                     px(input.font_size),
+                    px(input.line_height()),
                     input.font_weight,
                     dim,
                     input.text_color,
@@ -1391,7 +1410,7 @@ impl Render for TextInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .w_full()
-            .min_h(px(self.font_size * 1.55))
+            .min_h(px(self.line_height()))
             .key_context("QuireInput")
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)

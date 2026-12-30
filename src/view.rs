@@ -245,6 +245,7 @@ struct EditorBlockDragPreview {
     background: Hsla,
     foreground: Hsla,
     border: Hsla,
+    muted: Hsla,
 }
 
 #[derive(Clone)]
@@ -312,21 +313,44 @@ enum MentionOption {
 
 impl Render for EditorBlockDragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .max_w(px(360.))
-            .min_w(px(220.))
-            .px(px(14.))
-            .py(px(11.))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(self.border)
-            .bg(self.background)
-            .opacity(0.58)
-            .shadow_lg()
-            .text_size(px(13.))
-            .text_color(self.foreground)
-            .line_clamp(2)
-            .child(self.title.clone())
+        // Quiet's `drag_ghost`: the moved block is drawn on a lifted, opaque
+        // page-coloured card with the handle face beside it, rather than a
+        // washed-out translucent label.
+        let muted = self.muted;
+        div().child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .max_w(px(360.))
+                .min_w(px(220.))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(self.border)
+                .bg(self.background)
+                .shadow_lg()
+                .child(rail_button(18., muted).child(crate::icons::icon(
+                    "grip-vertical",
+                    12.,
+                    muted,
+                )))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_size(px(12.5))
+                        .text_color(self.foreground)
+                        .line_clamp(2)
+                        .child(self.title.clone()),
+                )
+                .with_animation(
+                    "block-drag-card",
+                    Animation::new(Duration::from_millis(110)).with_easing(rail_easing),
+                    |card, progress| card.opacity(progress).top(px(4. * (1. - progress))),
+                ),
+        )
     }
 }
 
@@ -643,19 +667,19 @@ impl NavigationHistory {
 }
 
 /// The little label shown while hovering the content navigation bar's arrows.
-struct NavTooltip {
+struct ChromeTooltip {
     label: &'static str,
     background: Hsla,
     border: Hsla,
     foreground: Hsla,
 }
 
-impl Render for NavTooltip {
+impl Render for ChromeTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .px(px(8.))
             .py(px(4.))
-            .rounded(px(5.))
+            .rounded(px(6.))
             .border_1()
             .border_color(self.border)
             .bg(self.background)
@@ -665,56 +689,58 @@ impl Render for NavTooltip {
     }
 }
 
-/// One arrow of the content navigation bar. The arrow is a font glyph like
-/// the sidebar toggle: `px` here is multiplied by the user's UI scale, and
-/// geometry worked out from element bounds wraps twice at any scale but 100%.
-///
-/// A button with nowhere to go keeps its slot and only dims — hiding it would
-/// move the breadcrumb sideways every time the history emptied.
-fn content_navigation_button(
+/// One ghost icon button of the unified top bar (Quiet's `design::Button::ghost`
+/// and `ui::window_controls`). Caption buttons carry their native hit area so
+/// Windows keeps Snap Layouts and the WM_CLOSE save guard; `occlude()` makes
+/// their hitbox win over the bar's Drag area.
+fn chrome_button(
     id: &'static str,
-    glyph: &'static str,
+    icon_name: &'static str,
     label: &'static str,
+    size: f32,
+    icon_size: f32,
+    ink: Hsla,
+    radius: f32,
     enabled: bool,
-    forward: bool,
     palette: &Palette,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let muted = Palette::color(&palette.muted);
-    let foreground = Palette::color(&palette.fg);
+    caption: Option<WindowControlArea>,
+) -> Stateful<Div> {
     let hover_background = Palette::color(&palette.elevated2);
+    let active_background = Palette::color(&palette.border);
     let tooltip_background = Palette::color(&palette.elevated);
     let tooltip_border = Palette::color(&palette.border);
-    div()
+    let tooltip_foreground = Palette::color(&palette.fg);
+    let ink = if enabled { ink } else { ink.opacity(0.35) };
+    let button = div()
         .id(id)
         .debug_selector(move || id.to_owned())
-        .w(px(30.))
-        .h(px(30.))
+        .w(px(size))
+        .h(px(size))
+        .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.))
-        .text_size(px(16.))
-        .text_color(if enabled { muted } else { muted.opacity(0.35) })
+        .rounded(px(radius))
         .tooltip(move |_, cx| {
-            cx.new(|_| NavTooltip {
+            cx.new(|_| ChromeTooltip {
                 label,
                 background: tooltip_background,
                 border: tooltip_border,
-                foreground,
+                foreground: tooltip_foreground,
             })
             .into()
         })
         .when(enabled, |button| {
             button
                 .cursor_pointer()
-                .hover(move |button| button.bg(hover_background).text_color(foreground))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.navigate_page_history(forward, window, cx);
-                }))
+                .hover(move |button| button.bg(hover_background))
+                .active(move |button| button.bg(active_background))
         })
-        .child(glyph)
-        .into_any_element()
+        // Occlude the bar's Drag hitbox behind every interactive control,
+        // including the sidebar toggle and history arrows.
+        .occlude()
+        .when_some(caption, |button, area| button.window_control_area(area));
+    button.child(crate::icons::icon(icon_name, icon_size, ink))
 }
 
 fn find_matches_in(text: &str, query: &str) -> Vec<Range<usize>> {
@@ -1451,27 +1477,127 @@ fn centered_document_column(width: Pixels, content: impl IntoElement) -> impl In
         .child(div().w_full().max_w(width).child(content))
 }
 
-/// One of the two rail buttons, without any interactivity. The fading copy
-/// renders these as bare glyphs: a listener or even a cursor style would make
-/// the hitbox real, and the gutter would start eating clicks on its way out.
-fn rail_button(glyph: &'static str, size: Pixels, muted: Hsla) -> Div {
+/// One cell of Quiet's outline `block_handle` (26 tall, 24 for the type glyph
+/// or `+`, 18 for the vertical grip). Rendered bare in the fading copy: a
+/// listener or even a cursor style would make the hitbox real, and the gutter
+/// would start eating clicks on its way out.
+fn rail_button(width: f32, muted: Hsla) -> Div {
     div()
-        .w(px(17.))
-        .h(px(16.))
+        .w(px(width))
+        .h(px(26.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(3.))
-        .text_size(size)
         .text_color(muted)
-        .child(glyph)
 }
 
-/// Smoothstep. The rail has to read as something already waiting in the
-/// gutter rather than a panel that woke up late, and a linear ramp reads as a
-/// switch.
+/// Quiet's `theme::heading_metrics`: the space above and below each
+/// heading, in points. The numbers hang off the theme, so a theme change
+/// moves them with it.
+fn heading_margins(kind: BlockKind) -> (f32, f32) {
+    match kind {
+        BlockKind::Heading1 => (48., 16.),
+        BlockKind::Heading2 => (36., 16.),
+        BlockKind::Heading3 => (28., 12.),
+        _ => (13., 13.),
+    }
+}
+
+/// Quiet's `editor::render::margins`: the space a block takes above and
+/// below itself. A heading keeps its own, a decorated block (code, an
+/// outdented callout) keeps a little more air than text, and a table
+/// keeps the theme's 16.
+fn block_margins(kind: BlockKind) -> (f32, f32) {
+    match kind {
+        BlockKind::Heading1 | BlockKind::Heading2 | BlockKind::Heading3 => heading_margins(kind),
+        BlockKind::Code | BlockKind::Callout => (16., 16.),
+        BlockKind::Table => (16., 16.),
+        _ => (13., 13.),
+    }
+}
+
+/// Quiet's `editor::render::visible_with_gaps`: the space above a block,
+/// with its neighbour's bottom margin and its own top margin collapsed
+/// into the larger of the two. Two paragraphs sit 13pt apart; a heading
+/// opens its own 48pt without the paragraph under it inheriting it.
+///
+/// The first block of a list has no neighbour to collapse with, so it gets
+/// nothing: its own top margin collapses with the page's, as CSS does.
+fn collapsed_gap_above(previous: Option<BlockKind>, kind: BlockKind) -> f32 {
+    let (mt, _) = block_margins(kind);
+    match previous {
+        Some(previous) => {
+            let (_, mb) = block_margins(previous);
+            mb.max(mt)
+        }
+        None => 0.,
+    }
+}
+
+/// Quiet's `editor::render::children_of`: the wrapper around a block's
+/// children carries the theme's block gap, so the first child opens 13pt
+/// below its parent even though it has no sibling to collapse with.
+const CHILD_GAP: f32 = 13.;
+
+/// The room under a block's text that a click can still land in. Quiet
+/// has no such room — its text owns the whole block — but a caret placed
+/// by clicking below the last line is worth keeping, and the collapsed
+/// margin is measured from one text's edge to the next, so the padding
+/// comes out of the margin that follows it.
+const BLOCK_ROW_PAD: f32 = 4.;
+
+/// CSS `ease` (`cubic-bezier(.25, .1, .25, 1)`), Quiet's `design::motion::ease`.
+/// The rail and floating layers use it so chrome feels like it was already
+/// waiting nearby rather than snapping on.
 fn rail_easing(progress: f32) -> f32 {
-    progress * progress * (3.0 - 2.0 * progress)
+    let t = progress.clamp(0., 1.);
+    if t == 0. || t == 1. {
+        return t;
+    }
+    let (x1, y1, x2, y2) = (0.25, 0.1, 0.25, 1.);
+    let curve = |a: f32, b: f32, s: f32| {
+        3. * a * s * (1. - s) * (1. - s) + 3. * b * s * s * (1. - s) + s * s * s
+    };
+    let (mut lo, mut hi) = (0f32, 1f32);
+    for _ in 0..20 {
+        let mid = (lo + hi) / 2.;
+        if curve(x1, x2, mid) < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    curve(y1, y2, (lo + hi) / 2.)
+}
+
+/// Quiet's `design::motion::Enter`: a floating layer fades in and slides 8px
+/// from the side it hangs off over `duration-100`, on CSS `ease`. GPUI's
+/// `with_animation` runs once from when the keyed element first appears.
+fn enter_layer<E: Styled + IntoElement + 'static>(
+    key: impl Into<ElementId>,
+    element: E,
+    slide_x: f32,
+    slide_y: f32,
+) -> impl IntoElement {
+    element.with_animation(
+        key,
+        Animation::new(Duration::from_millis(110)).with_easing(rail_easing),
+        move |layer, progress| {
+            let layer = layer.opacity(progress);
+            // Absolutely positioned layers keep their own anchors; only
+            // relative layers may slide from an offset.
+            let layer = if slide_x != 0. {
+                layer.left(px(slide_x * (1. - progress)))
+            } else {
+                layer
+            };
+            if slide_y != 0. {
+                layer.top(px(slide_y * (1. - progress)))
+            } else {
+                layer
+            }
+        },
+    )
 }
 
 /// The page's path from the root down to this page's parent, root first.
@@ -1596,21 +1722,22 @@ fn columns_layout_item_ids(blocks: &[Block], layout_id: BlockId) -> Vec<BlockId>
 mod view_tests {
     use super::{
         MOTION_HOVER_SETTLE, NavigationHistory, NavigationStop, OrganizerTaskDrag, PageForest,
-        Palette, QUICK_NOTE_RECEIPT_MS, Session, SlashAction, apply_replacements, block_menu_actions,
-        capture_tag_replacement, capture_tags, centered_document_column, columns_layout_item_ids,
-        database_filter_value_from_text, database_group_identity, database_group_label,
-        database_property_kind_choices, document_word_counts, enter_splits_block,
-        evaluate_database_formula, evaluate_database_rollup, find_matches_in,
-        gallery_columns_for_width, interpolated_sidebar_width, keep_unsent_draft, key_bindings,
-        link_ranges_for_removal, link_target_range, mention_date_matches, next_menu_selection,
-        next_palette_selection, next_search_selection, notes_auto_input_enabled,
-        order_database_groups, organizer_notes_copy_payload, organizer_tag_matches_path,
-        organizer_tag_tree_rows, organizer_tags_exclude, organizer_task_drop_accepted,
-        overlay_origin, page_breadcrumb, palette_contrast, palette_matches, parse_mcp_port,
-        parse_organizer_tags, periodic_snapshot_failure_notice, push_history, rail_easing,
-        readable_hint, settings_matches, settings_section_visible, slash_items, slash_query,
-        sort_organizer_notes, sort_organizer_tasks, sync_peer_is_recent, sync_targets,
-        sync_targets_any_address, system_palette_id_for_appearance, toc_headings,
+        Palette, QUICK_NOTE_RECEIPT_MS, Session, SlashAction, apply_replacements, block_margins,
+        block_menu_actions, capture_tag_replacement, capture_tags, centered_document_column,
+        collapsed_gap_above, columns_layout_item_ids, database_filter_value_from_text,
+        database_group_identity, database_group_label, database_property_kind_choices,
+        document_word_counts, enter_splits_block, evaluate_database_formula,
+        evaluate_database_rollup, find_matches_in, gallery_columns_for_width, heading_margins,
+        interpolated_sidebar_width, keep_unsent_draft, key_bindings, link_ranges_for_removal,
+        link_target_range, mention_date_matches, next_menu_selection, next_palette_selection,
+        next_search_selection, notes_auto_input_enabled, order_database_groups,
+        organizer_notes_copy_payload, organizer_tag_matches_path, organizer_tag_tree_rows,
+        organizer_tags_exclude, organizer_task_drop_accepted, overlay_origin, page_breadcrumb,
+        palette_contrast, palette_matches, parse_mcp_port, parse_organizer_tags,
+        periodic_snapshot_failure_notice, push_history, rail_easing, readable_hint,
+        settings_matches, settings_section_visible, slash_items, slash_query, sort_organizer_notes,
+        sort_organizer_tasks, sync_peer_is_recent, sync_targets, sync_targets_any_address,
+        system_palette_id_for_appearance, toc_headings,
     };
     use gpui::{
         AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
@@ -3267,17 +3394,18 @@ mod view_tests {
         assert_eq!(rail_easing(0.), 0.);
         assert_eq!(rail_easing(1.), 1.);
         assert!(
-            (rail_easing(0.5) - 0.5).abs() < 1e-6,
-            "the midpoint stays the midpoint"
+            (rail_easing(0.5) - 0.8024).abs() < 2e-3,
+            "CSS ease at x = .5 is y ≈ .8024, got {}",
+            rail_easing(0.5)
         );
         assert!(
-            rail_easing(0.25) < 0.25,
-            "the fade has to leave the floor slowly, got {}",
+            rail_easing(0.25) > 0.25,
+            "CSS ease is front-loaded, got {}",
             rail_easing(0.25)
         );
         assert!(
-            rail_easing(0.75) > 0.75,
-            "and reach the ceiling slowly, got {}",
+            rail_easing(0.75) > 0.9,
+            "and settles close to the ceiling by three quarters, got {}",
             rail_easing(0.75)
         );
         for step in 1..100 {
@@ -3287,15 +3415,62 @@ mod view_tests {
                 "the ramp must never run backwards: {progress}"
             );
         }
-        // Control leg: both shape assertions are decided by the curve, not by
-        // the endpoints — a straight line passes 0/0, 1/1 and 0.5 and would
-        // otherwise look like it satisfies the same gate.
+        // Control leg: the shape assertion is decided by the curve, not by the
+        // endpoints — a straight line passes 0/0 and 1/1 but misses the ease.
         let linear = |progress: f32| progress;
         assert!(
-            !(linear(0.25) < 0.25),
-            "a linear ramp must fail the slow-start leg"
+            !(linear(0.25) > 0.30),
+            "a linear ramp must fail the front-loaded leg"
         );
-        assert!(!(linear(0.75) > 0.75), "and the slow-finish leg too");
+    }
+
+    /// Quiet's `theme::heading_metrics` and `BODY_SIZE`: the sizes and line
+    /// boxes the document is set in. A heading's line box is a third tighter
+    /// than the body's, so these cannot be one ratio.
+    #[test]
+    fn the_typography_is_quiets_scale() {
+        assert_eq!(heading_margins(BlockKind::Heading1), (48., 16.));
+        assert_eq!(heading_margins(BlockKind::Heading2), (36., 16.));
+        assert_eq!(heading_margins(BlockKind::Heading3), (28., 12.));
+        // A decorated block keeps a little more air than text; a table
+        // keeps the theme's 16.
+        assert_eq!(block_margins(BlockKind::Code), (16., 16.));
+        assert_eq!(block_margins(BlockKind::Callout), (16., 16.));
+        assert_eq!(block_margins(BlockKind::Table), (16., 16.));
+        assert_eq!(block_margins(BlockKind::Paragraph), (13., 13.));
+    }
+
+    /// Quiet's `editor::render::visible_with_gaps`: the space above a block
+    /// is the larger of the block above's bottom margin and this one's top
+    /// margin.
+    #[test]
+    fn the_block_margins_collapse_the_way_quiet_collapses_them() {
+        // Two paragraphs: 13 and 13, so 13.
+        assert_eq!(
+            collapsed_gap_above(Some(BlockKind::Paragraph), BlockKind::Paragraph),
+            13.
+        );
+        // A heading opens its own 48; the paragraph under it does not
+        // inherit it, because 16 (the heading's bottom) wins over 13.
+        assert_eq!(
+            collapsed_gap_above(Some(BlockKind::Heading1), BlockKind::Paragraph),
+            16.
+        );
+        // The heading after a paragraph takes the larger of the two: its own
+        // 48, not the paragraph's 13.
+        assert_eq!(
+            collapsed_gap_above(Some(BlockKind::Paragraph), BlockKind::Heading1),
+            48.
+        );
+        // The first block of a list has no neighbour to collapse with, so
+        // it gets nothing: its own top margin collapses with the page's.
+        assert_eq!(collapsed_gap_above(None, BlockKind::Heading1), 0.);
+        assert_eq!(collapsed_gap_above(None, BlockKind::Paragraph), 0.);
+        // Control leg: the collapse is the larger of the pair, not the sum.
+        assert_ne!(
+            collapsed_gap_above(Some(BlockKind::Heading1), BlockKind::Paragraph),
+            16. + 13.
+        );
     }
 
     /// Adds paragraphs to the open page and returns the ids it created, in list
@@ -3324,6 +3499,128 @@ mod view_tests {
         window.update(|window, app| workspace.update(app, |this, cx| this.sync_inputs(window, cx)));
         window.run_until_parked();
         ids
+    }
+
+    /// The blocks the document is actually set in: a paragraph at Quiet's
+    /// 15/22 and a heading at its own 21/27. The line box is absolute, so
+    /// the heading's is a third tighter than the body's.
+    #[gpui::test]
+    fn the_document_is_set_in_quiets_scale(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-typography-scale");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let ids = window.update(|_, app| {
+            workspace.update(app, |this, _| {
+                let before = this.session.blocks().len();
+                for (kind, text) in [
+                    (BlockKind::Paragraph, "正文"),
+                    (BlockKind::Heading1, "标题"),
+                ] {
+                    this.session.execute(super::Command::AppendBlock {
+                        kind,
+                        text: text.to_owned(),
+                    });
+                }
+                this.session.blocks()[before..]
+                    .iter()
+                    .map(|block| block.id)
+                    .collect::<Vec<_>>()
+            })
+        });
+        window.update(|window, app| workspace.update(app, |this, cx| this.sync_inputs(window, cx)));
+        window.run_until_parked();
+        let (paragraph, heading) = (ids[0], ids[1]);
+        let sizes = window.read(|app| {
+            let workspace = workspace.read(app);
+            [paragraph, heading]
+                .map(|id| {
+                    let input = workspace
+                        .inputs
+                        .get(&id.0)
+                        .expect("the block has an input once it is on screen");
+                    let input = input.read(app);
+                    (input.font_size, input.line_height())
+                })
+        });
+        assert_eq!(
+            sizes[0],
+            (15., 22.),
+            "the body is Quiet's 15pt on a 22pt line"
+        );
+        assert_eq!(
+            sizes[1],
+            (21., 27.),
+            "a first heading is Quiet's 21pt on a 27pt line"
+        );
+    }
+
+    /// The space between two blocks is Quiet's collapsed margin: 13pt
+    /// between paragraphs, and a heading opens its own 48pt above it while
+    /// the paragraph under it keeps only the heading's 16.
+    #[gpui::test]
+    fn the_block_gaps_follow_quiets_collapsed_margins(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-block-gaps");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let ids = window.update(|_, app| {
+            workspace.update(app, |this, _| {
+                let before = this.session.blocks().len();
+                for (kind, text) in [
+                    (BlockKind::Paragraph, "第一段"),
+                    (BlockKind::Paragraph, "第二段"),
+                    (BlockKind::Heading1, "标题"),
+                    (BlockKind::Paragraph, "标题之后"),
+                ] {
+                    this.session.execute(super::Command::AppendBlock {
+                        kind,
+                        text: text.to_owned(),
+                    });
+                }
+                this.session.blocks()[before..]
+                    .iter()
+                    .map(|block| block.id)
+                    .collect::<Vec<_>>()
+            })
+        });
+        window.update(|window, app| workspace.update(app, |this, cx| this.sync_inputs(window, cx)));
+        window.run_until_parked();
+        // The gap is measured from one text's edge to the next text's edge,
+        // which is what Quiet's margins mean. The row's own padding below
+        // its text is part of that space, so the measurement takes it out.
+        let text_bounds = |id: BlockId| {
+            let bounds = window
+                .read(|app| {
+                    workspace
+                        .read(app)
+                        .inputs
+                        .get(&id.0)
+                        .and_then(|input| input.read(app).bounds())
+                })
+                .unwrap_or_else(|| panic!("block {id:?} has painted text"));
+            bounds
+        };
+        let gap = |above: BlockId, below: BlockId| {
+            let above = text_bounds(above);
+            let below = text_bounds(below);
+            f32::from(below.origin.y - (above.origin.y + above.size.height))
+        };
+        assert!(
+            (gap(ids[0], ids[1]) - 13.).abs() < 0.5,
+            "two paragraphs sit 13pt apart, got {}",
+            gap(ids[0], ids[1])
+        );
+        assert!(
+            (gap(ids[1], ids[2]) - 48.).abs() < 0.5,
+            "a heading opens its own 48pt, got {}",
+            gap(ids[1], ids[2])
+        );
+        assert!(
+            (gap(ids[2], ids[3]) - 16.).abs() < 0.5,
+            "the paragraph under a heading keeps only the heading's 16, got {}",
+            gap(ids[2], ids[3])
+        );
     }
 
     fn rail_bounds(
@@ -6595,11 +6892,10 @@ mod view_tests {
         );
     }
 
-    /// The navigation strip is sized only through `ui_scale::px`, so at the
-    /// user's 150% it keeps its proportions: 45px buttons centred in the
-    /// 60px strip, still 18px right of the sidebar. This is the geometry the
-    /// old self-drawn title bar buttons got wrong by wrapping bounds in `px`
-    /// a second time.
+    /// The unified bar is sized only through `ui_scale::px`, so at the user's
+    /// 150% it keeps its proportions: 28px buttons at 6px from the top,
+    /// beside the sidebar toggle. This is the geometry the old self-drawn
+    /// title bar buttons got wrong by wrapping bounds in `px` a second time.
     #[gpui::test]
     fn the_content_navigation_bar_follows_the_ui_scale(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -6628,25 +6924,23 @@ mod view_tests {
             control(window, "navigate-back"),
             control(window, "navigate-forward"),
         );
-        let sidebar_width = window.read(|app| workspace.read(app).sidebar_width);
         // The test module's `px` is GPUI's raw pixel unit; the expected
         // geometry has to go through the UI scale the same way the view does.
         let scaled = quire_gpui::ui_scale::px;
-        assert_eq!(back.size, size(scaled(30.), scaled(30.)));
-        assert_eq!(forward.size, size(scaled(30.), scaled(30.)));
-        assert_eq!(back.origin, point(scaled(sidebar_width + 18.), scaled(45.)));
-        assert_eq!(
-            forward.origin,
-            point(scaled(sidebar_width + 18. + 34.), scaled(45.))
-        );
+        assert_eq!(back.size, size(scaled(28.), scaled(28.)));
+        assert_eq!(forward.size, size(scaled(28.), scaled(28.)));
+        let nav_y = (scaled(40.) - px(1.) - scaled(28.)) / 2.;
+        assert_eq!(back.origin, point(scaled(54.), nav_y));
+        assert_eq!(forward.origin, point(scaled(84.), nav_y));
         // The scale is process-wide; leave it as the rest of the suite
         // expects to find it.
         quire_gpui::ui_scale::set(1.);
     }
 
-    /// The title bar keeps the three caption buttons the system handles —
-    /// 38×40 regions with a 6px gap, ending 8px short of the window's right
-    /// edge — and the route the system's close message takes saves first.
+    /// The unified top bar keeps the three caption buttons the system handles
+    /// — Quiet's 32×32 rounded ghost buttons with 7px side margins, 1px
+    /// divider and Snap Layouts hit areas — and the route the system's close
+    /// message takes saves first.
     #[gpui::test]
     fn the_title_bar_window_buttons_are_the_systems_and_close_saves_first(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -6667,37 +6961,29 @@ mod view_tests {
             control(window, "window-maximize"),
             control(window, "window-close"),
         );
-        assert_eq!(close.size, size(px(38.), px(40.)));
+        assert_eq!(close.size, size(px(32.), px(32.)));
         assert_eq!(
             maximize.origin,
-            point(close.origin.x - px(44.), close.origin.y)
+            point(close.origin.x - px(46.), close.origin.y)
         );
         assert_eq!(
             minimize.origin,
-            point(maximize.origin.x - px(44.), close.origin.y)
+            point(maximize.origin.x - px(46.), close.origin.y)
         );
         let window_width = window.update(|window, _| window.bounds().size.width);
-        assert_eq!(close.origin.x + close.size.width, window_width - px(8.));
-        // The sidebar toggle is the only control the title bar keeps at the
-        // left (centred in the bar's 39px of content height); the back and
-        // forward arrows sit in the content navigation bar.
+        assert_eq!(close.origin.x + close.size.width, window_width - px(7.));
+        // The sidebar toggle opens the unified 40px bar, followed by the
+        // history arrows and the breadcrumb — no second navigation row.
         let toggle = control(window, "sidebar-toggle");
-        assert_eq!(toggle.origin, point(px(8.), px(4.5)));
-        // The arrows open the content column: 30px square, right of the
-        // sidebar, inset 18px like the organizer list heading, inside the
-        // 40px navigation strip under the title bar.
+        assert_eq!(toggle.origin, point(px(14.), px(4.5)));
         let (back, forward) = (
             control(window, "navigate-back"),
             control(window, "navigate-forward"),
         );
-        let sidebar_width = window.read(|app| workspace.read(app).sidebar_width);
-        assert_eq!(back.size, size(px(30.), px(30.)));
-        assert_eq!(forward.size, size(px(30.), px(30.)));
-        assert_eq!(back.origin, point(px(sidebar_width + 18.), px(45.)));
-        assert_eq!(
-            forward.origin,
-            point(px(sidebar_width + 18. + 34.), px(45.))
-        );
+        assert_eq!(back.size, size(px(28.), px(28.)));
+        assert_eq!(forward.size, size(px(28.), px(28.)));
+        assert_eq!(back.origin, point(px(54.), px(5.5)));
+        assert_eq!(forward.origin, point(px(84.), px(5.5)));
 
         // The test platform has no caption machinery, so a click on these
         // regions goes nowhere here — Windows handles the real ones. The path
@@ -8075,6 +8361,10 @@ pub struct Workspace {
     /// Guards the fade-out cleanup: a newer exit must not be cleared by the
     /// timer of an older one.
     document_rail_exit_seq: u64,
+    /// The block that just landed from a drag, and the generation of its drop.
+    /// Its row carries a short accent flash (Quiet's `drop_flash_el`).
+    block_drop_flash: Option<(BlockId, u64)>,
+    block_drop_flash_seq: u64,
     /// The ids currently occupying document list rows, kept as a set so the
     /// scroll handler can tell row inputs from table-cell inputs in O(1).
     document_row_ids: HashSet<u64>,
@@ -8326,9 +8616,13 @@ impl Workspace {
             .filter_map(|id| id.parse::<u64>().ok())
             .collect::<Vec<_>>();
         quire_gpui::ui_scale::set(ui_zoom);
+        // Quiet's `theme::TITLE`: 34/55.25 bold.
         let title_input =
-            cx.new(|cx| TextInput::new(session.page.title.clone(), Vec::new(), 38., window, cx));
-        title_input.update(cx, |input, _| input.font_weight = FontWeight::BOLD);
+            cx.new(|cx| TextInput::new(session.page.title.clone(), Vec::new(), 34., window, cx));
+        title_input.update(cx, |input, _| {
+            input.font_weight = FontWeight::BOLD;
+            input.line_height = 55.25;
+        });
         let version_name_input =
             cx.new(|cx| TextInput::new(String::new(), Vec::new(), 12., window, cx));
         version_name_input.update(cx, |input, _| {
@@ -8655,6 +8949,8 @@ impl Workspace {
             document_rail_hover: None,
             document_rail_exit: None,
             document_rail_exit_seq: 0,
+            block_drop_flash: None,
+            block_drop_flash_seq: 0,
             document_row_ids: HashSet::new(),
             selected_database_views: HashMap::new(),
             database_columns_open: None,
@@ -11538,20 +11834,26 @@ impl Workspace {
         if !self.session.editable(block.id) {
             return None;
         }
-        let font = match block.kind {
-            BlockKind::Heading1 => 28.,
-            BlockKind::Heading2 => 22.,
-            BlockKind::Heading3 => 18.,
-            _ if self.session.page.small_text => 13.,
-            _ => 15.5,
+        // Quiet's `theme::heading_metrics` and `BODY_SIZE`/`body_line`: the
+        // body's 15/22 and each heading's own size and line box. The line
+        // box is absolute, not a ratio: a first heading's 21/27 is a third
+        // tighter than the body's 15/22.
+        let (font, line_height) = match block.kind {
+            BlockKind::Heading1 => (21., 27.),
+            BlockKind::Heading2 => (19., 25.),
+            BlockKind::Heading3 => (18., 24.),
+            // The code block is a `pre`: 13/20, the body's own face at a
+            // step down.
+            BlockKind::Code => (13., 20.),
+            _ if self.session.page.small_text => (13., 18.),
+            _ => (15., 22.),
         };
-        let weight = if matches!(
-            block.kind,
-            BlockKind::Heading1 | BlockKind::Heading2 | BlockKind::Heading3
-        ) {
-            FontWeight::BOLD
-        } else {
-            FontWeight::NORMAL
+        let weight = match block.kind {
+            BlockKind::Heading1 | BlockKind::Heading2 => FontWeight::BOLD,
+            // Quiet's `heading_weight`: the first two are bold, the rest
+            // one step down.
+            BlockKind::Heading3 => FontWeight::SEMIBOLD,
+            _ => FontWeight::NORMAL,
         };
         let input = if let Some(input) = self.inputs.get(&block.id.0) {
             input.clone()
@@ -11593,6 +11895,7 @@ impl Workspace {
         ];
         input.update(cx, |input, cx| {
             input.font_size = font;
+            input.line_height = line_height;
             input.font_weight = weight;
             input.text_color =
                 Some(block_text_color.unwrap_or_else(|| Palette::color(&self.palette.fg)));
@@ -13818,6 +14121,8 @@ impl Workspace {
             id,
             index: index as i32,
         });
+        self.block_drop_flash_seq = self.block_drop_flash_seq.wrapping_add(1);
+        self.block_drop_flash = Some((id, self.block_drop_flash_seq));
         self.sync_inputs(window, cx);
         if let Some(caret) = caret {
             self.focus(id, caret, window, cx);
@@ -21981,27 +22286,40 @@ impl Workspace {
             return None;
         }
         let id = block.id;
-        // The row's own hover hitbox ends at its left edge; the rail lives
-        // 42px further left. Hold the chrome for whichever of the two owns
-        // the pointer so crossing that gap does not remove the buttons.
+        // The row's own hover hitbox ends at its left edge; the 42px handle
+        // lives 44px further left. Hold the chrome for whichever of the two
+        // owns the pointer so crossing that gap does not remove the buttons.
         let hovered = self.document_hover == Some(id.0) || self.document_rail_hover == Some(id.0);
         let fading = !hovered && self.document_rail_exit == Some(id.0);
         if !hovered && !fading {
             return None;
         }
+        let border = Palette::color(&p.border);
+        let face = Palette::color(&p.elevated);
+        let hover_fill = Palette::color(&p.elevated2);
+        let ink = Palette::color(&p.fg);
+        let empty = block.text.trim().is_empty();
+        let active = self.block_menu_open.is_some_and(|(open, _)| open == id);
+        let make_insert = || {
+            if empty {
+                crate::icons::icon("plus", 12., ink)
+            } else {
+                crate::icons::block_kind_icon(block.kind, ink)
+            }
+        };
+        let make_grip = || crate::icons::icon("grip-vertical", 12., muted);
         let gutter = div()
             .id(SharedString::from(format!("block-rail-{id:?}")))
             .absolute()
-            .left(px(-42.))
-            // The hover strip runs the full row height, not just the 16px the
-            // two buttons occupy: on a wrapped paragraph the pointer may leave
+            .left(px(-44.))
+            // The hover strip runs the full row height, not just the 26px the
+            // handle occupies: on a wrapped paragraph the pointer may leave
             // the text on row two and travel to buttons that sit beside row one.
             .top_0()
             .bottom_0()
             .pt(px(2.))
             .flex()
             .items_start()
-            .gap(px(1.))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 this.track_document_rail_hover(*hovered, id.0, cx)
             }));
@@ -22009,12 +22327,22 @@ impl Workspace {
             return Some(
                 gutter
                     .child(
-                        rail_button("+", px(12.), muted)
-                            .debug_selector(move || format!("rail-insert-{id:?}")),
-                    )
-                    .child(
-                        rail_button("⋮⋮", px(11.), muted)
-                            .debug_selector(move || format!("rail-handle-{id:?}")),
+                        div()
+                            .flex()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(border.opacity(0.8))
+                            .bg(face)
+                            .child(
+                                rail_button(24., muted)
+                                    .debug_selector(move || format!("rail-insert-{id:?}"))
+                                    .child(make_insert()),
+                            )
+                            .child(
+                                rail_button(18., muted)
+                                    .debug_selector(move || format!("rail-handle-{id:?}"))
+                                    .child(make_grip()),
+                            ),
                     )
                     .with_animation(
                         SharedString::from(format!("block-rail-out-{id:?}")),
@@ -22025,7 +22353,7 @@ impl Workspace {
             );
         }
         let locked = self.session.page.locked;
-        let title = if block.text.trim().is_empty() {
+        let title = if empty {
             block.kind.as_str().to_owned()
         } else {
             block.text.chars().take(64).collect::<String>()
@@ -22035,28 +22363,31 @@ impl Workspace {
             page: self.session.page.id,
             title,
         };
-        let preview_background = Palette::color(&p.elevated).opacity(0.84);
+        let preview_background = Palette::color(&p.bg);
         let preview_foreground = Palette::color(&p.fg);
-        let preview_border = Palette::color(&p.border).opacity(0.7);
-        let hover_background = Palette::color(&p.elevated);
-        let hover_foreground = Palette::color(&p.fg);
-        let insert = rail_button("+", px(12.), muted)
+        let preview_border = Palette::color(&p.border);
+        let preview_muted = Palette::color(&p.muted);
+        let insert = rail_button(24., muted)
             .debug_selector(move || format!("rail-insert-{id:?}"))
             .id(SharedString::from(format!("rail-insert-{id:?}")))
+            .rounded_l(px(5.))
             .cursor_pointer()
-            .hover(move |button| button.bg(hover_background).text_color(hover_foreground))
+            .hover(move |button| button.bg(hover_fill))
+            .child(make_insert())
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.insert_block_after_and_open_menu(id, window, cx)
             }));
-        let handle = rail_button("⋮⋮", px(11.), muted)
+        let handle = rail_button(18., muted)
             .debug_selector(move || format!("rail-handle-{id:?}"))
             .id(SharedString::from(format!("rail-handle-{id:?}")))
+            .rounded_r(px(5.))
             .cursor(if locked {
                 CursorStyle::Arrow
             } else {
                 CursorStyle::OpenHand
             })
-            .hover(move |button| button.bg(hover_background).text_color(hover_foreground))
+            .hover(move |button| button.bg(hover_fill))
+            .child(make_grip())
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let position = event.position();
                 this.toggle_block_context_menu(
@@ -22073,13 +22404,26 @@ impl Workspace {
                         background: preview_background,
                         foreground: preview_foreground,
                         border: preview_border,
+                        muted: preview_muted,
                     })
                 })
             });
         Some(
             gutter
-                .child(insert)
-                .child(handle)
+                .child(
+                    div()
+                        .flex()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(if active {
+                            Palette::color(&p.accent).opacity(0.6)
+                        } else {
+                            border
+                        })
+                        .bg(face)
+                        .child(insert)
+                        .child(handle),
+                )
                 .with_animation(
                     SharedString::from(format!("block-rail-in-{id:?}")),
                     Animation::new(MOTION_HOVER).with_easing(rail_easing),
@@ -22183,6 +22527,45 @@ impl Workspace {
         .detach();
     }
 
+    /// How deep the block sits in the page's nesting: the number of
+    /// ancestors above it. Quiet's bullet and list markers change with
+    /// the level, so the depth is needed to draw them.
+    fn block_depth(&self, block: &Block) -> usize {
+        let mut depth = 0;
+        let mut parent = block.parent;
+        while let Some(parent_id) = parent {
+            let Some(parent_block) = self.session.document.block(parent_id) else {
+                break;
+            };
+            depth += 1;
+            parent = parent_block.parent;
+        }
+        depth
+    }
+    /// The block before this one at the same level, so the gap between
+    /// the two can collapse the way Quiet's does. A block hidden under a
+    /// fold is skipped: it is not drawn, so it cannot hold a margin open.
+    fn previous_visible_sibling_kind(
+        &self,
+        block: &Block,
+        block_index: usize,
+    ) -> Option<BlockKind> {
+        let blocks = self.session.blocks();
+        blocks[..block_index].iter().rev().find_map(|candidate| {
+            if candidate.parent != block.parent {
+                return None;
+            }
+            let mut parent = candidate.parent;
+            while let Some(parent_id) = parent {
+                let parent_block = self.session.document.block(parent_id)?;
+                if parent_block.folded {
+                    return None;
+                }
+                parent = parent_block.parent;
+            }
+            Some(candidate.kind)
+        })
+    }
     fn render_document_block(
         &mut self,
         index: usize,
@@ -22206,7 +22589,10 @@ impl Workspace {
             .position(|candidate| candidate.id == block.id)
             .unwrap_or(index);
         let prefix = match block.kind {
-            BlockKind::Bullet => "•".to_owned(),
+            // The bullet is drawn rather than typeset, so the dot's size
+            // and its place on the line do not depend on how the font
+            // renders `•`.
+            BlockKind::Bullet => String::new(),
             BlockKind::Numbered => {
                 let count = self.session.blocks()[..block_index]
                     .iter()
@@ -22218,13 +22604,9 @@ impl Workspace {
                     + 1;
                 format!("{count}.")
             }
-            BlockKind::Todo => {
-                if block.checked {
-                    "☑".to_owned()
-                } else {
-                    "☐".to_owned()
-                }
-            }
+            // The task box is drawn, not typeset: a rounded square with a
+            // hairline rim, accent-filled with a white check when done.
+            BlockKind::Todo => String::new(),
             BlockKind::Toggle => if block.folded { "▸" } else { "▾" }.to_owned(),
             _ => String::new(),
         };
@@ -22232,7 +22614,24 @@ impl Workspace {
         let block_id = block.id;
         let is_todo = block.kind == BlockKind::Todo;
         let is_toggle = block.kind == BlockKind::Toggle;
+        let is_bullet = block.kind == BlockKind::Bullet;
         let kind = block.kind;
+        // Quiet's collapsed margin above this block, measured from one
+        // text's edge to the next. The row keeps a little room below its
+        // text so a click there still finds the block, and that room is
+        // part of the space the next block starts at, so the margin above
+        // carries the rest.
+        let previous_kind =
+            self.previous_visible_sibling_kind(block, block_index);
+        let gap = match previous_kind {
+            Some(previous) => collapsed_gap_above(Some(previous), kind),
+            // The first child of a block opens the theme's block gap below
+            // its parent; the first block of the page has the title above
+            // it and needs nothing.
+            None if block.parent.is_some() => CHILD_GAP,
+            None => 0.,
+        };
+        let gap_above = (gap - BLOCK_ROW_PAD).max(0.);
         let embed_editing = kind == BlockKind::Embed
             && input
                 .as_ref()
@@ -22959,7 +23358,14 @@ impl Workspace {
                     })
                     .items_start()
                     .gap(px(8.))
-                    .py(px(4.))
+                    // Quiet's collapsed margin: the space above this
+                    // block is the larger of the block above's bottom
+                    // margin and this one's top margin. The row keeps a
+                    // little room below its text so a click there still
+                    // finds the block, and that room is taken out of the
+                    // margin that follows.
+                    .pt(px(gap_above))
+                    .pb(px(BLOCK_ROW_PAD))
                     .when(block.parent.is_some(), |row| row.ml(px(18.)))
                     .when(block.background != ColorKind::Default, |row| {
                         row.bg(self.palette.block_bg(block.background.slot()))
@@ -22969,30 +23375,37 @@ impl Workspace {
                         row.when(block.background == ColorKind::Default, |row| {
                             row.bg(Palette::color(&p.elevated))
                         })
-                        .rounded(px(5.))
+                        // Quiet's `pre.radius`: a `pre` is a card, not a chip.
+                        .rounded(px(6.))
                         .px(px(8.))
+                        .py(px(6.))
                     })
+                    // Quiet's `blockquote`: a 4pt bar at the column's edge,
+                    // with the text 16pt in from it.
                     .when(kind == BlockKind::Quote, |row| {
-                        row.border_l_2()
+                        row.border_l_4()
                             .border_color(Palette::color(&p.border))
-                            .pl(px(12.))
+                            .pl(px(16.))
                     })
                     .when(kind == BlockKind::Callout, |row| {
                         row.when(block.background == ColorKind::Default, |row| {
                             row.bg(Palette::color(&p.elevated))
                         })
-                        .rounded(px(5.))
-                        .px(px(10.))
+                        // Quiet's `callout.radius` and `callout.pad-x/y`.
+                        .rounded(px(4.))
+                        .px(px(14.))
+                        .py(px(12.))
                     })
-                    .when(!prefix.is_empty(), |row| {
+                    .when(!prefix.is_empty() || is_todo || is_bullet, |row| {
+                        let label = prefix.clone();
                         row.child(
                             div()
                                 .id(SharedString::from(format!("todo-{block_id:?}")))
                                 .w(px(18.))
                                 .flex_shrink_0()
                                 .text_color(muted)
-                                .when(is_todo || is_toggle, |prefix| {
-                                    prefix.cursor_pointer().on_click(cx.listener(
+                                .when(is_todo || is_toggle, |column| {
+                                    column.cursor_pointer().on_click(cx.listener(
                                         move |this, _, window, cx| {
                                             if is_todo {
                                                 this.toggle_todo(block_id, window, cx)
@@ -23002,7 +23415,51 @@ impl Workspace {
                                         },
                                     ))
                                 })
-                                .child(prefix),
+                                .when(is_todo, |column| {
+                                    // Quiet's task box: a rounded square,
+                                    // hairline rim, accent-filled with a
+                                    // white check once it is done.
+                                    let done = block.checked;
+                                    column
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .size(px(17.))
+                                                .rounded(px(5.))
+                                                .border_1()
+                                                .when(done, |box_| {
+                                                    box_.border_color(accent).bg(accent)
+                                                })
+                                                .when(!done, |box_| {
+                                                    box_.border_color(Palette::color(&p.border))
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .when(done, |box_| {
+                                                    box_.child(crate::icons::icon(
+                                                        "todo-check",
+                                                        13.,
+                                                        rgb(0xffffff).into(),
+                                                    ))
+                                                }),
+                                        )
+                                })
+                                .when(is_bullet, |column| {
+                                    // Quiet's bullet: a dot the colour of
+                                    // the text, hollow on the second level.
+                                    let depth = self.block_depth(block);
+                                    let dot = div().size(px(5.)).flex_none();
+                                    let dot = match depth % 3 {
+                                        0 => dot.rounded_full().bg(text),
+                                        1 => dot.rounded_full().border_1().border_color(text),
+                                        _ => dot.size(px(4.5)).rounded(px(1.)).bg(text),
+                                    };
+                                    column.flex().items_center().child(dot)
+                                })
+                                .when(!is_todo && !is_bullet, |column| column.child(label)),
                         )
                     })
                     .child(
@@ -26348,10 +26805,10 @@ impl Workspace {
                                 };
                                 let drag_enabled =
                                     !self.session.page.locked && !self.closing;
-                                let preview_background =
-                                    Palette::color(&p.elevated).opacity(0.84);
+                                let preview_background = Palette::color(&p.bg);
                                 let preview_foreground = Palette::color(&p.fg);
-                                let preview_border = Palette::color(&p.border).opacity(0.7);
+                                let preview_border = Palette::color(&p.border);
+                                let preview_muted = Palette::color(&p.muted);
                                 // The three row shapes finish as plain `Div`
                                 // or `Stateful<Div>`; the macro keeps one drag
                                 // body for both without boxing the row first.
@@ -26364,6 +26821,7 @@ impl Workspace {
                                                     background: preview_background,
                                                     foreground: preview_foreground,
                                                     border: preview_border,
+                                                    muted: preview_muted,
                                                 })
                                             })
                                         })
@@ -26750,7 +27208,21 @@ impl Workspace {
                                     )
                                 },
                             )
-                            .children(slash_options)
+                            .children(if slash_options.is_empty() {
+                                Vec::new()
+                            } else {
+                                vec![enter_layer(
+                                    "slash-menu-enter",
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(1.))
+                                        .children(slash_options),
+                                    0.,
+                                    -6.,
+                                )
+                                .into_any_element()]
+                            })
                             .children(mention_options),
                     )
                     .when(
@@ -26766,9 +27238,9 @@ impl Workspace {
                                     block.text.chars().take(64).collect()
                                 },
                             };
-                            let preview_background = Palette::color(&p.elevated).opacity(0.84);
+                            let preview_background = Palette::color(&p.bg);
                             let preview_foreground = Palette::color(&p.fg);
-                            let preview_border = Palette::color(&p.border).opacity(0.7);
+                            let preview_border = Palette::color(&p.border);
                             row.child(
                                 div()
                                     .id(SharedString::from(format!(
@@ -26797,6 +27269,7 @@ impl Workspace {
                                             background: preview_background,
                                             foreground: preview_foreground,
                                             border: preview_border,
+                                            muted,
                                         })
                                     }),
                             )
@@ -26808,9 +27281,22 @@ impl Workspace {
                         let before = block_index;
                         let after = block_index.saturating_add(1);
                         let line = accent;
+                        let drop_line = |edge: &'static str, top: bool| {
+                            let mut bar = div()
+                                .absolute()
+                                .left(px(0.))
+                                .right(px(0.))
+                                .h(px(2.))
+                                .rounded(px(1.))
+                                .bg(line)
+                                .group_drag_over::<EditorBlockDrag>(edge, |style| style.opacity(1.));
+                            bar = if top { bar.top_0() } else { bar.bottom_0() };
+                            bar.opacity(0.)
+                        };
                         row.child(
                             div()
                                 .id(SharedString::from(format!("block-drop-before-{block_id:?}")))
+                                .group("block-drop-before")
                                 .absolute()
                                 .top(px(0.))
                                 .left(px(0.))
@@ -26824,11 +27310,12 @@ impl Workspace {
                                 })
                                 .drag_over::<EditorBlockDrag>(move |style, drag, _, _| {
                                     if drag.page == page {
-                                        style.border_t_2().border_color(line)
+                                        style.bg(line.opacity(0.07))
                                     } else {
                                         style
                                     }
                                 })
+                                .child(drop_line("block-drop-before", true))
                                 .on_drop(cx.listener(move |this, drag: &EditorBlockDrag, window, cx| {
                                     if drag.page == this.session.page.id {
                                         this.move_block_to_index(drag.block, before, window, cx);
@@ -26838,6 +27325,7 @@ impl Workspace {
                         .child(
                             div()
                                 .id(SharedString::from(format!("block-drop-after-{block_id:?}")))
+                                .group("block-drop-after")
                                 .absolute()
                                 .bottom(px(0.))
                                 .left(px(0.))
@@ -26851,11 +27339,12 @@ impl Workspace {
                                 })
                                 .drag_over::<EditorBlockDrag>(move |style, drag, _, _| {
                                     if drag.page == page {
-                                        style.border_b_2().border_color(line)
+                                        style.bg(line.opacity(0.07))
                                     } else {
                                         style
                                     }
                                 })
+                                .child(drop_line("block-drop-after", false))
                                 .on_drop(cx.listener(move |this, drag: &EditorBlockDrag, window, cx| {
                                     if drag.page == this.session.page.id {
                                         this.move_block_to_index(drag.block, after, window, cx);
@@ -26863,6 +27352,27 @@ impl Workspace {
                                 })),
                         )
                     })
+                    .when(
+                        self.block_drop_flash
+                            .is_some_and(|(flash, _)| flash == block_id),
+                        |row| {
+                            let (_, seq) = self.block_drop_flash.unwrap();
+                            row.child(
+                                div()
+                                    .id("block-drop-flash")
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded(px(4.))
+                                    .bg(accent)
+                                    .with_animation(
+                                        ("block-drop-flash", seq),
+                                        Animation::new(Duration::from_millis(420))
+                                            .with_easing(rail_easing),
+                                        |overlay, progress| overlay.opacity(0.16 * (1. - progress)),
+                                    ),
+                            )
+                        },
+                    )
             .into_any_element()
     }
 
@@ -28651,11 +29161,13 @@ impl Render for Workspace {
                         .into_any_element(),
                 );
             }
-            div()
-                .id("block-context-menu-overlay")
-                .absolute()
-                .left(px(self.block_menu_at.0))
-                .top(px(self.block_menu_at.1))
+            enter_layer(
+                "block-menu-enter",
+                div()
+                    .id("block-context-menu-overlay")
+                    .absolute()
+                    .left(px(self.block_menu_at.0))
+                    .top(px(self.block_menu_at.1))
                 .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
                     this.dismiss_block_menu_after_mouse_down(menu_id, window, cx)
                 }))
@@ -28672,7 +29184,9 @@ impl Render for Workspace {
                 .border_color(Palette::color(&p.border))
                 .bg(Palette::color(&p.elevated))
                 .shadow_lg()
-                .children(rows)
+                .children(rows),
+                0., 0.,
+            )
         });
         let color_picker_overlay = self.color_picker.map(|(picker_id, background)| {
             div()
@@ -32208,65 +32722,6 @@ impl Render for Workspace {
                 )
                 .into_any_element()
         };
-        // History navigation sits with the route it changes, at the top of
-        // the content column, not in the window title bar. The 1px rule
-        // between the arrows and the breadcrumb splits "where I have been"
-        // from "where I am" without a second row.
-        let content_navigation = div()
-            .id("content-navigation")
-            .debug_selector(|| "content-navigation".to_owned())
-            .h(px(40.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .px(px(18.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(content_navigation_button(
-                        "navigate-back",
-                        "←",
-                        "返回 · Alt+←",
-                        can_go_back,
-                        false,
-                        &p,
-                        cx,
-                    ))
-                    .child(content_navigation_button(
-                        "navigate-forward",
-                        "→",
-                        "前进 · Alt+→",
-                        can_go_forward,
-                        true,
-                        &p,
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .w(px(1.))
-                    .h(px(16.))
-                    .mx(px(16.))
-                    .flex_shrink_0()
-                    .bg(Palette::color(&p.border)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    // The arrows sit at the muted step; the route is one
-                    // step brighter so it reads as the label, not more chrome.
-                    .text_color(Palette::color(&p.fg).opacity(0.84))
-                    .child("工作区")
-                    .child(div().text_color(muted).child("›"))
-                    .child(navigation_title),
-            );
         let content_column = div()
             .id("content-column")
             .flex()
@@ -32275,9 +32730,8 @@ impl Render for Workspace {
             .min_w_0()
             .min_h_0()
             // The history slide offsets the body by 16px while it runs; the
-            // clip keeps it from painting over the sidebar or the nav bar.
+            // clip keeps it from painting over the sidebar or the top bar.
             .overflow_hidden()
-            .child(content_navigation)
             .child({
                 let body = div()
                     .flex()
@@ -32422,18 +32876,19 @@ impl Render for Workspace {
             })
             .child(
                 div()
+                    .id("top-bar")
+                    .debug_selector(|| "content-navigation".to_owned())
                     .h(px(40.))
                     .flex_shrink_0()
                     .relative()
                     .flex()
                     .items_center()
-                    .gap(px(2.))
                     .pl(px(8.))
-                    .pr(px(8.))
                     .border_b_1()
                     .border_color(Palette::color(&p.border))
-                    .flex()
-                    .items_center()
+                    // The whole bar drags the window; interactive children call
+                    // `occlude()` so their own hitboxes and caption areas win.
+                    .window_control_area(WindowControlArea::Drag)
                     // The reference titlebar's rail-colored strip joins the
                     // sidebar into one continuous surface.
                     .child({
@@ -32462,135 +32917,169 @@ impl Render for Workspace {
                         }
                     })
                     .child(
-                        div()
-                            .id("sidebar-toggle")
-                            .debug_selector(|| "sidebar-toggle".to_owned())
-                            .w(px(30.))
-                            .h(px(30.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            // One step above the usual hover: the rail behind
-                            // the button is already `elevated` while the
-                            // sidebar is open, and the same colour would not show.
-                            .hover(|button| button.bg(Palette::color(&p.elevated2)))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_sidebar(window, cx);
-                            }))
-                            .text_color(muted)
-                            .child("◫"),
+                        chrome_button(
+                            "sidebar-toggle",
+                            "sidebar",
+                            "切换侧栏",
+                            30.,
+                            16.,
+                            muted,
+                            6.,
+                            true,
+                            &p,
+                            None,
+                        )
+                        .ml(px(6.))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_sidebar(window, cx);
+                        })),
                     )
-                    // The rest of the bar is the window's drag handle. The
-                    // route, and the arrows that walk it, live in the content
-                    // navigation bar at the top of the right-hand column.
+                    // History navigation lives with the route it changes: one
+                    // 40px bar for the whole window, as in Quiet, instead of a
+                    // second strip under a mostly empty title bar.
                     .child(
                         div()
-                            .flex_1()
-                            .h_full()
-                            .window_control_area(WindowControlArea::Drag),
-                    )
-                    .child(
-                        div()
+                            .ml(px(10.))
                             .flex()
                             .items_center()
-                            .gap(px(6.))
-                            // The three window buttons are the system's: the
-                            // regions are marked as caption buttons, so
-                            // Windows handles the click, the hover highlight
-                            // and Snap Layouts, and only the characters are
-                            // ours. Drawing them here instead was tried and
-                            // reverted — at a UI scale other than 100% the
-                            // drawn glyphs drifted away from their regions.
+                            .gap(px(2.))
                             .child(
-                                div()
-                                    .id("window-minimize")
-                                    .debug_selector(|| "window-minimize".to_owned())
-                                    .w(px(38.))
-                                    .h(px(40.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(muted)
-                                    .cursor_pointer()
-                                    .hover(|button| button.bg(Palette::color(&p.elevated)))
-                                    .window_control_area(WindowControlArea::Min)
-                                    .child("−"),
+                                chrome_button(
+                                    "navigate-back",
+                                    "chevron-left",
+                                    "返回 · Alt+←",
+                                    28.,
+                                    15.,
+                                    muted,
+                                    6.,
+                                    can_go_back,
+                                    &p,
+                                    None,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.navigate_page_history(false, window, cx);
+                                })),
                             )
                             .child(
-                                div()
-                                    .id("window-maximize")
-                                    .debug_selector(|| "window-maximize".to_owned())
-                                    .w(px(38.))
-                                    .h(px(40.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(muted)
-                                    .cursor_pointer()
-                                    .hover(|button| button.bg(Palette::color(&p.elevated)))
-                                    .window_control_area(WindowControlArea::Max)
-                                    .child({
-                                        let icon = div()
-                                            .relative()
-                                            .w(px(14.))
-                                            .h(px(14.))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center();
-                                        if maximized {
-                                            icon.child(
-                                                div()
-                                                    .absolute()
-                                                    .top(px(0.))
-                                                    .right(px(0.))
-                                                    .w(px(10.))
-                                                    .h(px(10.))
-                                                    .border_1()
-                                                    .border_color(muted),
-                                            )
-                                            .child(
-                                                div()
-                                                    .absolute()
-                                                    .left(px(0.))
-                                                    .bottom(px(0.))
-                                                    .w(px(10.))
-                                                    .h(px(10.))
-                                                    .bg(Palette::color(&p.elevated))
-                                                    .border_1()
-                                                    .border_color(muted),
-                                            )
-                                        } else {
-                                            icon.child(
-                                                div()
-                                                    .w(px(11.))
-                                                    .h(px(11.))
-                                                    .border_1()
-                                                    .border_color(muted),
-                                            )
-                                        }
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .id("window-close")
-                                    .debug_selector(|| "window-close".to_owned())
-                                    .w(px(38.))
-                                    .h(px(40.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(muted)
-                                    .hover(|button| {
-                                        button.bg(rgb(0xc42b1c)).text_color(rgb(0xffffff))
-                                    })
-                                    .window_control_area(WindowControlArea::Close)
-                                    .child("×"),
+                                chrome_button(
+                                    "navigate-forward",
+                                    "chevron-right",
+                                    "前进 · Alt+→",
+                                    28.,
+                                    15.,
+                                    muted,
+                                    6.,
+                                    can_go_forward,
+                                    &p,
+                                    None,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.navigate_page_history(true, window, cx);
+                                })),
                             ),
                     )
+                    .child(
+                        div()
+                            .w(px(1.))
+                            .h(px(16.))
+                            .mx(px(12.))
+                            .flex_shrink_0()
+                            .bg(Palette::color(&p.border)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_size(px(12.5))
+                            // The arrows sit at the muted step; the route is
+                            // one step brighter so it reads as the label.
+                            .text_color(Palette::color(&p.fg).opacity(0.88))
+                            .child("工作区")
+                            .child(div().text_color(muted).child("›"))
+                            .child(navigation_title),
+                    )
+                    .child(div().flex_1().min_w(px(16.)))
+                    // Quiet's `window_controls`: a 1px divider, then 32×32
+                    // rounded ghost buttons with SVG glyphs. The native caption
+                    // hit areas keep Snap Layouts and the WM_CLOSE save guard.
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .h(px(40.))
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(1.))
+                                    .h(px(18.))
+                                    .mx(px(12.))
+                                    .bg(Palette::color(&p.border)),
+                            )
+                            .child(
+                                div().mx(px(7.)).child(chrome_button(
+                                    "window-minimize",
+                                    "minus",
+                                    "最小化",
+                                    32.,
+                                    16.,
+                                    Palette::color(&p.fg),
+                                    8.,
+                                    true,
+                                    &p,
+                                    Some(WindowControlArea::Min),
+                                )),
+                            )
+                            .child(
+                                div().mx(px(7.)).child(chrome_button(
+                                    "window-maximize",
+                                    if maximized { "copy" } else { "expand" },
+                                    if maximized { "还原" } else { "最大化" },
+                                    32.,
+                                    15.,
+                                    Palette::color(&p.fg),
+                                    8.,
+                                    true,
+                                    &p,
+                                    Some(WindowControlArea::Max),
+                                )),
+                            )
+                            .child({
+                                let close = div().mx(px(7.)).child(chrome_button(
+                                    "window-close",
+                                    "x",
+                                    "关闭",
+                                    32.,
+                                    16.,
+                                    Palette::color(&p.fg),
+                                    8.,
+                                    true,
+                                    &p,
+                                    Some(WindowControlArea::Close),
+                                ));
+                                if maximized {
+                                    div()
+                                        .h_full()
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .occlude()
+                                        .window_control_area(WindowControlArea::Close)
+                                        .child(close)
+                                        .into_any_element()
+                                } else {
+                                    close.into_any_element()
+                                }
+                            }),
+                    )
                     .when(self.page_options_open, |header| {
-                        header.child(
+                        header.child(enter_layer(
+                            "page-options-enter",
                             div()
                                 .id("page-options-popover")
                                 .on_mouse_down_out(cx.listener(|_, _, window, cx| {
@@ -32606,7 +33095,7 @@ impl Render for Workspace {
                                 .track_focus(&self.page_options_focus)
                                 .absolute()
                                 .top(px(40.))
-                                .right(px(142.))
+                                .right(px(168.))
                                 .w(px(720.))
                                 .flex_wrap()
                                 .flex()
@@ -32819,7 +33308,8 @@ impl Render for Workspace {
                                         }))
                                         .child("保存  Ctrl+S"),
                                 ),
-                        )
+                            0., 0.,
+                        ))
                     }),
             )
             .when(!self.organizer_open && self.format_bar_open, |root| {
