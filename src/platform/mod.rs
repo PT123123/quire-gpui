@@ -645,7 +645,7 @@ fn retire_legacy_instance(pid: u32) {
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const PROCESS_TERMINATE: u32 = 0x0001;
     unsafe extern "system" {
-        fn EnumWindows(callback: extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
+        fn EnumWindows(callback: unsafe extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
         fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
         fn IsWindowVisible(hwnd: isize) -> i32;
         fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
@@ -654,11 +654,13 @@ fn retire_legacy_instance(pid: u32) {
         fn CloseHandle(handle: isize) -> i32;
     }
     unsafe extern "system" fn close_window_for_pid(hwnd: isize, lparam: isize) -> i32 {
-        let target = *(lparam as *const u32);
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid == target && IsWindowVisible(hwnd) != 0 {
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        unsafe {
+            let target = *(lparam as *const u32);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == target && IsWindowVisible(hwnd) != 0 {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
         }
         1
     }
