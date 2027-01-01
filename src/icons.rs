@@ -125,6 +125,30 @@ const ICONS: &[(&str, &str)] = &[
         "icons/link.svg",
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M7.5 10.5L10.5 7.5M6.75 12.25L5.5 13.5C4.4 14.6 2.6 14.6 1.5 13.5C0.4 12.4 0.4 10.6 1.5 9.5L3.5 7.5M11.25 5.75L12.5 4.5C13.6 3.4 15.4 3.4 16.5 4.5C17.6 5.6 17.6 7.4 16.5 8.5L14.5 10.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>"#,
     ),
+    (
+        "icons/palette.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M9 2.75C5.55 2.75 2.75 5.55 2.75 9C2.75 12.45 5.55 15.25 9 15.25C9.7 15.25 10.25 14.7 10.25 14C10.25 13.65 10.12 13.35 9.9 13.1C9.7 12.88 9.6 12.62 9.6 12.32C9.6 11.65 10.12 11.15 10.8 11.15H12.15C13.85 11.15 15.25 9.75 15.25 8.15C15.25 5.15 12.45 2.75 9 2.75Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><circle cx="5.75" cy="9.9" r="0.9" fill="currentColor"/><circle cx="7.3" cy="6.9" r="0.9" fill="currentColor"/><circle cx="10.4" cy="6.4" r="0.9" fill="currentColor"/></svg>"#,
+    ),
+    (
+        "icons/trash.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M3.25 5.25H14.75M7 5.25V3.9C7 3.55 7.3 3.25 7.65 3.25H10.35C10.7 3.25 11 3.55 11 3.9V5.25M4.75 5.25L5.45 14C5.5 14.6 6 15.05 6.6 15.05H11.4C12 15.05 12.5 14.6 12.55 14L13.25 5.25M7.5 8V12.1M10.5 8V12.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/swap.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M3.25 6.5H14.75M12.25 4L14.75 6.5L12.25 9M14.75 11.5H3.25M5.75 9L3.25 11.5L5.75 14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/plus-square.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="2.75" y="2.75" width="12.5" height="12.5" rx="2.2" stroke="currentColor" stroke-width="1.4"/><path d="M9 5.9V12.1M5.9 9H12.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/fill.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="2.75" y="2.75" width="12.5" height="12.5" rx="2.2" stroke="currentColor" stroke-width="1.4"/><path d="M2.75 11.25H15.25V12.8C15.25 14.15 14.15 15.25 12.8 15.25H5.2C3.85 15.25 2.75 14.15 2.75 12.8V11.25Z" fill="currentColor"/></svg>"#,
+    ),
+    (
+        "icons/toggle.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="2.75" y="3.5" width="12.5" height="11" rx="2.2" stroke="currentColor" stroke-width="1.4"/><path d="M7.25 6.75L10.25 9L7.25 11.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
 ];
 
 /// In-memory asset source for the app and the UI test harness alike.
@@ -159,8 +183,14 @@ pub(crate) fn icon(name: &str, size: f32, color: Hsla) -> Svg {
 
 /// The type glyph shown in a block's hover handle (Quiet's `kind_icon`).
 pub(crate) fn block_kind_icon(kind: quire_core::core::types::BlockKind, color: Hsla) -> Svg {
+    icon(block_kind_icon_name(kind), 12., color)
+}
+
+/// Asset name of the glyph that stands for a block kind, shared by the hover
+/// handle and the block menu's quick-type grid.
+pub(crate) fn block_kind_icon_name(kind: quire_core::core::types::BlockKind) -> &'static str {
     use quire_core::core::types::BlockKind as K;
-    let name = match kind {
+    match kind {
         K::Paragraph => "type",
         K::Heading1 => "heading-1",
         K::Heading2 => "heading-2",
@@ -174,13 +204,12 @@ pub(crate) fn block_kind_icon(kind: quire_core::core::types::BlockKind, color: H
         K::Callout => "callout",
         K::Page | K::Toc => "doc",
         K::Link | K::Embed => "link",
-        K::Toggle => "caret-right",
+        K::Toggle => "toggle",
         K::Image => "image",
         K::File => "doc",
         K::Table | K::Database => "table",
         K::Columns | K::Column => "columns-2",
         K::Math => "code",
         K::TableCell | K::Synced => "type",
-    };
-    icon(name, 12., color)
+    }
 }

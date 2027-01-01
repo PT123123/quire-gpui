@@ -14475,8 +14475,8 @@ impl Workspace {
             self.block_menu_at = overlay_origin(
                 at.0,
                 at.1,
-                184.,
-                250.,
+                236.,
+                380.,
                 (
                     f32::from(window.bounds().size.width),
                     f32::from(window.bounds().size.height),
@@ -29185,28 +29185,36 @@ impl Render for Workspace {
                     .enumerate()
                     .map(|(index, (label, _, action))| {
                         let action = *action;
+                        let glyph = match action {
+                            SlashAction::Convert(kind) => {
+                                crate::icons::block_kind_icon_name(kind)
+                            }
+                            SlashAction::LinkDatabase => "table",
+                        };
                         div()
                             .id(SharedString::from(format!(
                                 "block-menu-kind-{menu_id:?}-{action:?}"
                             )))
                             .w_full()
-                            .h(px(28.))
-                            .px(px(9.))
+                            .h(px(30.))
+                            .px(px(8.))
                             .flex()
                             .items_center()
-                            .rounded(px(4.))
+                            .gap(px(10.))
+                            .rounded(px(6.))
                             .cursor_pointer()
-                            .text_size(px(12.))
+                            .text_size(px(13.))
                             .text_color(text)
-                            .hover(|item| item.bg(Palette::color(&p.bg).opacity(0.3)))
+                            .hover(|item| item.bg(sidebar_hover))
                             .when(self.block_menu_selection == index + 1, |item| {
-                                item.bg(Palette::color(&p.bg).opacity(0.38))
+                                item.bg(sidebar_active)
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.close_block_context_menu(window);
                                 this.select_slash_action(menu_id, action, window, cx);
                             }))
-                            .child(*label)
+                            .child(crate::icons::icon(glyph, 16., muted))
+                            .child(label.to_string())
                             .into_any_element()
                     })
                     .collect::<Vec<_>>()
@@ -29226,25 +29234,29 @@ impl Render for Workspace {
                                 "block-menu-image-width-{menu_id:?}-{percent}"
                             )))
                             .w_full()
-                            .h(px(28.))
-                            .px(px(9.))
+                            .h(px(30.))
+                            .px(px(8.))
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .rounded(px(4.))
+                            .gap(px(10.))
+                            .rounded(px(6.))
                             .cursor_pointer()
-                            .text_size(px(12.))
+                            .text_size(px(13.))
                             .text_color(text)
-                            .hover(|item| item.bg(Palette::color(&p.bg).opacity(0.3)))
+                            .hover(|item| item.bg(sidebar_hover))
                             .when(self.block_menu_selection == index + 1, |item| {
-                                item.bg(Palette::color(&p.bg).opacity(0.38))
+                                item.bg(sidebar_active)
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.close_block_context_menu(window);
                                 this.set_image_width(menu_id, percent, window, cx);
                             }))
+                            .child(crate::icons::icon("image", 16., muted))
                             .child(format!("{percent}%"))
-                            .when(is_selected, |row| row.child("✓"))
+                            .child(div().flex_1())
+                            .when(is_selected, |row| {
+                                row.child(crate::icons::icon("todo-check", 14., accent))
+                            })
                             .into_any_element()
                     })
                     .collect::<Vec<_>>()
@@ -29264,23 +29276,32 @@ impl Render for Workspace {
                                 target.0
                             )))
                             .w_full()
-                            .h(px(28.))
-                            .px(px(9.))
+                            .h(px(30.))
+                            .px(px(8.))
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .rounded(px(4.))
+                            .gap(px(10.))
+                            .rounded(px(6.))
                             .cursor_pointer()
-                            .text_size(px(12.))
+                            .text_size(px(13.))
                             .text_color(text)
-                            .hover(|item| item.bg(Palette::color(&p.bg).opacity(0.3)))
+                            .hover(|item| item.bg(sidebar_hover))
                             .when(self.block_menu_selection == index + 1, |item| {
-                                item.bg(Palette::color(&p.bg).opacity(0.38))
+                                item.bg(sidebar_active)
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.move_selected_blocks_to(target, window, cx);
                             }))
-                            .child(page.title.clone())
+                            .child(crate::icons::icon("doc", 16., muted))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(page.title.clone()),
+                            )
                             .into_any_element()
                     })
                     .collect::<Vec<_>>()
@@ -29293,49 +29314,142 @@ impl Render for Workspace {
                             .as_deref()
                             .is_some_and(block_clipboard_pasteable),
                 );
-                actions
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (label, action))| {
+                let mut rows: Vec<AnyElement> = Vec::new();
+                let rule = || {
+                    div()
+                        .h(px(1.))
+                        .mx(px(6.))
+                        .my(px(4.))
+                        .bg(Palette::color(&p.fg).opacity(0.09))
+                };
+                // Quick-type grid at the top of the menu, like the reference:
+                // two rows of six glyph tiles that switch the block's kind in
+                // one click instead of walking the Convert submenu.
+                let quick: [[BlockKind; 6]; 2] = [
+                    [
+                        BlockKind::Paragraph,
+                        BlockKind::Heading1,
+                        BlockKind::Heading2,
+                        BlockKind::Heading3,
+                        BlockKind::Callout,
+                        BlockKind::Toggle,
+                    ],
+                    [
+                        BlockKind::Numbered,
+                        BlockKind::Bullet,
+                        BlockKind::Todo,
+                        BlockKind::Code,
+                        BlockKind::Quote,
+                        BlockKind::Divider,
+                    ],
+                ];
+                for group in quick {
+                    rows.push(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .children(group.into_iter().map(|kind| {
+                                let active = current_kind == Some(kind);
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "block-menu-quick-{menu_id:?}-{kind:?}"
+                                    )))
+                                    .flex_1()
+                                    .h(px(30.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .when(active, |tile| tile.bg(sidebar_active))
+                                    .hover(|tile| tile.bg(sidebar_hover))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.close_block_context_menu(window);
+                                        if this.session.document.block(menu_id).map(|b| b.kind)
+                                            != Some(kind)
+                                        {
+                                            this.select_slash_kind(menu_id, kind, window, cx);
+                                        }
+                                    }))
+                                    .child(crate::icons::icon(
+                                        crate::icons::block_kind_icon_name(kind),
+                                        16.,
+                                        if active { text } else { muted },
+                                    ))
+                                    .into_any_element()
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                rows.push(rule().into_any_element());
+                for (index, (label, action)) in actions.into_iter().enumerate() {
+                    if action == 3 || action == 7 {
+                        rows.push(rule().into_any_element());
+                    }
+                    let (glyph, chevron) = match action {
+                        0 => ("swap", true),
+                        1 => ("palette", true),
+                        2 => ("fill", true),
+                        3 => ("copy", false),
+                        4 => ("trash", false),
+                        6 => ("copy", false),
+                        7 => ("plus-square", false),
+                        8 => ("image", true),
+                        9 => ("grip-vertical", false),
+                        _ => ("doc", false),
+                    };
+                    let ink = if action == 4 {
+                        Hsla::from(rgb(0xe5534b))
+                    } else {
+                        text
+                    };
+                    rows.push(
                         div()
                             .id(SharedString::from(format!(
                                 "block-menu-action-{menu_id:?}-{action}"
                             )))
                             .w_full()
-                            .h(px(28.))
-                            .px(px(9.))
+                            .h(px(30.))
+                            .px(px(8.))
                             .flex()
                             .items_center()
-                            .rounded(px(4.))
+                            .gap(px(10.))
+                            .rounded(px(6.))
                             .cursor_pointer()
-                            .text_size(px(12.))
-                            .text_color(if action == 4 {
-                                Hsla::from(rgb(0xe5534b))
-                            } else {
-                                text
-                            })
-                            .hover(|item| item.bg(Palette::color(&p.bg).opacity(0.3)))
+                            .text_size(px(13.))
+                            .text_color(ink)
+                            .hover(|item| item.bg(sidebar_hover))
                             .when(self.block_menu_selection == index, |item| {
-                                item.bg(Palette::color(&p.bg).opacity(0.38))
+                                item.bg(sidebar_active)
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.run_block_context_action(menu_id, action, window, cx);
                             }))
-                            .child(label.to_owned())
-                            .into_any_element()
-                    })
-                    .collect::<Vec<_>>()
+                            .child(crate::icons::icon(
+                                glyph,
+                                16.,
+                                if action == 4 { ink } else { muted },
+                            ))
+                            .child(div().flex_1().min_w_0().child(label.to_owned()))
+                            .when(chevron, |row| {
+                                row.child(crate::icons::icon("chevron-right", 14., muted))
+                            })
+                            .into_any_element(),
+                    );
+                }
+                rows
             };
             let mut rows = rows;
             if mode == BlockMenuMode::MoveSelection && rows.is_empty() {
                 rows.push(
                     div()
                         .w_full()
-                        .h(px(28.))
-                        .px(px(9.))
+                        .h(px(30.))
+                        .px(px(8.))
                         .flex()
                         .items_center()
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .text_color(muted)
                         .child("没有可移动到的页面")
                         .into_any_element(),
@@ -29347,24 +29461,26 @@ impl Render for Workspace {
                     div()
                         .id(SharedString::from(format!("block-menu-back-{menu_id:?}")))
                         .w_full()
-                        .h(px(28.))
-                        .px(px(9.))
+                        .h(px(30.))
+                        .px(px(8.))
                         .flex()
                         .items_center()
-                        .rounded(px(4.))
+                        .gap(px(10.))
+                        .rounded(px(6.))
                         .cursor_pointer()
-                        .text_size(px(12.))
+                        .text_size(px(13.))
                         .text_color(muted)
-                        .hover(|item| item.bg(Palette::color(&p.bg).opacity(0.3)))
+                        .hover(|item| item.bg(sidebar_hover))
                         .when(self.block_menu_selection == 0, |item| {
-                            item.bg(Palette::color(&p.bg).opacity(0.38))
+                            item.bg(sidebar_active)
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.block_menu_open = Some((menu_id, BlockMenuMode::Actions));
                             this.block_menu_selection = 0;
                             cx.notify();
                         }))
-                        .child("‹  返回")
+                        .child(crate::icons::icon("chevron-left", 14., muted))
+                        .child("返回")
                         .into_any_element(),
                 );
             }
@@ -29379,14 +29495,14 @@ impl Render for Workspace {
                     this.dismiss_block_menu_after_mouse_down(menu_id, window, cx)
                 }))
                 .track_focus(&self.block_menu_focus)
-                .w(px(184.))
-                .max_h(px(320.))
+                .w(px(236.))
+                .max_h(px(380.))
                 .overflow_y_scroll()
-                .p(px(4.))
+                .p(px(6.))
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .rounded(px(7.))
+                .rounded(px(10.))
                 .border_1()
                 .border_color(Palette::color(&p.border))
                 .bg(Palette::color(&p.elevated))
@@ -33616,8 +33732,8 @@ impl Render for Workspace {
                                             this.block_menu_at = overlay_origin(
                                                 f32::from(event.position().x),
                                                 f32::from(event.position().y),
-                                                184.,
-                                                250.,
+                                                236.,
+                                                380.,
                                                 (
                                                     f32::from(window.bounds().size.width),
                                                     f32::from(window.bounds().size.height),
