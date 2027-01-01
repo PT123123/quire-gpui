@@ -544,3 +544,4 @@
 - 新行为：块菜单的转换改为独立的 `change_block_kind_for`，保留原块文本；页面转换继续用原文做子页标题，数据库转换用原文做数据库名，图片/文件转换保留文字作为 caption；只有真正的斜杠菜单仍走带前缀清理的旧路径。背景色/文字色面板改成 252pt 菜单式列表：标题、10 个带名称的颜色行（无背景/默认文字、灰、棕、橙、黄、绿、蓝、紫、粉、红）、16pt 色块、当前颜色勾选、键盘选中高亮；打开时选中当前颜色并钳制到窗口内，点击后立即应用、关闭、持久化并支持撤销。
 - 理由：用户 2027-01-02 反馈块菜单里的“转换为”和“改背景颜色”像没有实现好。这是可复现的数据丢失（转换清空文本）和可用性缺陷，不是外观偏好。
 - 验收：`view_tests::block_menu_conversion_keeps_the_blocks_text` 从真实渲染的块菜单点击“转换为… → 标题 1”，断言 `Heading1` 且“保留这段文字”完整；`view_tests::block_menu_background_picker_applies_a_named_color` 打开背景色面板并点击黄色色块，断言 `block.background == ColorKind::Yellow`、正文不变、面板关闭。完整 bin 串行 175 项中 169 过 / 6 失败，6 项是改动前已有的跨块拖选/导轨断言；斜杠菜单回归 `slash_insert_menu_filters_the_whole_line_while_conversion_ignores_the_prefix` 通过。旧的 `change_block_kind` 格式栏路径也改走同一保文本入口。
+- 交付复测（0.1.86）：隔离真窗里 `keepthis` 转成 H1 后文字保留并呈现标题样式；新背景色面板显示“无背景”勾选与 10 个具名颜色，点击“黄色”后块背景变为深黄褐色且正文保留。
