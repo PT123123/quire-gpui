@@ -2396,8 +2396,8 @@ mod view_tests {
             .debug_bounds(static_selector(format!("favorite-nav-{}", favorite_id.0)))
             .expect("an expanded favourites group must lay its row out");
         assert!(
-            (f32::from(favorite.size.height) - 28.).abs() < 0.5,
-            "the favourite row must keep its 28pt row height: {}",
+            (f32::from(favorite.size.height) - 26.).abs() < 0.5,
+            "the favourite row must keep its 26pt row height: {}",
             f32::from(favorite.size.height)
         );
         let header = window
@@ -4906,6 +4906,65 @@ mod view_tests {
         );
     }
 
+    /// A collapsed rail must still be reopenable: the sidebar's own toggle
+    /// disappears with it, so the content bar carries a reopen button.
+    #[gpui::test]
+    fn a_collapsed_sidebar_can_be_reopened_from_the_top_bar(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-rail-reopen");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let toggle = window
+            .debug_bounds("sidebar-toggle")
+            .expect("the expanded sidebar has its own toggle");
+        window.simulate_click(center(toggle), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(
+            !window.read(|app| workspace.read(app).sidebar_open),
+            "clicking the sidebar toggle collapses the rail"
+        );
+        // Settle the collapse animation: its timer clears `sidebar_transition`.
+        window.update(|_, app| {
+            workspace.update(app, |this, cx| {
+                this.sidebar_transition = None;
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        let collapsed = window.read(|app| {
+            let this = workspace.read(app);
+            (this.sidebar_open, this.sidebar_transition.is_some())
+        });
+        assert!(
+            window.debug_bounds("sidebar-reopen").is_some(),
+            "the collapsed frame must show the reopen button (state {collapsed:?})"
+        );
+        // gpui's test Frame::clear keeps stale debug_bounds entries, so assert
+        // the new button's presence rather than the old one's absence.
+        let reopen = window
+            .debug_bounds("sidebar-reopen")
+            .expect("the content bar must offer a reopen button");
+        let bar = window
+            .debug_bounds("content-navigation")
+            .expect("the content bar is laid out");
+        assert!(
+            reopen.origin.x >= bar.origin.x
+                && reopen.origin.x + reopen.size.width <= bar.origin.x + bar.size.width,
+            "the reopen button lives at the left of the content bar"
+        );
+        window.simulate_click(center(reopen), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(
+            window.read(|app| workspace.read(app).sidebar_open),
+            "clicking the reopen button expands the sidebar again"
+        );
+        assert!(
+            window.debug_bounds("sidebar-panel").is_some()
+                && window.debug_bounds("sidebar-toggle").is_some(),
+            "clicking the reopen button brings the sidebar back"
+        );
+    }
+
     #[test]
     fn notes_auto_input_defaults_on_and_honors_persisted_off_values() {
         assert!(notes_auto_input_enabled(None));
@@ -7066,14 +7125,13 @@ mod view_tests {
         // The test module's `px` is GPUI's raw pixel unit; the expected
         // geometry has to go through the UI scale the same way the view does.
         let scaled = quire_gpui::ui_scale::px;
-        assert_eq!(back.size, size(scaled(28.), scaled(28.)));
-        assert_eq!(forward.size, size(scaled(28.), scaled(28.)));
-        // No bottom border on the sidebar header now, so the 40px row centers
-        // the arrows without the old 1px border compensation.
-        let nav_y = (scaled(40.) - scaled(28.)) / 2.;
-        // Sidebar padding 8 + header padding 4 + Q tile 22 + gap 8 = 42.
-        assert_eq!(back.origin, point(scaled(42.), nav_y));
-        assert_eq!(forward.origin, point(scaled(72.), nav_y));
+        assert_eq!(back.size, size(scaled(24.), scaled(24.)));
+        assert_eq!(forward.size, size(scaled(24.), scaled(24.)));
+        // Compact 32px header with no bottom border centers the 24px arrows.
+        let nav_y = (scaled(32.) - scaled(24.)) / 2.;
+        // Sidebar padding 8 + header padding 4 + Q tile 18 + gap 6 = 36.
+        assert_eq!(back.origin, point(scaled(36.), nav_y));
+        assert_eq!(forward.origin, point(scaled(62.), nav_y));
         // The scale is process-wide; leave it as the rest of the suite
         // expects to find it.
         quire_gpui::ui_scale::set(1.);
@@ -7103,34 +7161,34 @@ mod view_tests {
             control(window, "window-maximize"),
             control(window, "window-close"),
         );
-        assert_eq!(close.size, size(px(32.), px(32.)));
+        assert_eq!(close.size, size(px(28.), px(28.)));
         assert_eq!(
             maximize.origin,
-            point(close.origin.x - px(46.), close.origin.y)
+            point(close.origin.x - px(30.), close.origin.y)
         );
         assert_eq!(
             minimize.origin,
-            point(maximize.origin.x - px(46.), close.origin.y)
+            point(maximize.origin.x - px(30.), close.origin.y)
         );
         let window_width = window.update(|window, _| window.bounds().size.width);
         assert_eq!(close.origin.x + close.size.width, window_width - px(7.));
-        // The history arrows share the sidebar's own 40px top row with the
+        // The history arrows share the sidebar's own 32px top row with the
         // workspace mark and the toggle; the content bar starts right of it.
         let (back, forward) = (
             control(window, "navigate-back"),
             control(window, "navigate-forward"),
         );
         let bar = control(window, "content-navigation");
-        assert_eq!(back.size, size(px(28.), px(28.)));
-        assert_eq!(forward.size, size(px(28.), px(28.)));
-        assert_eq!(back.origin.y, px(6.));
-        assert_eq!(forward.origin, point(back.origin.x + px(30.), px(6.)));
+        assert_eq!(back.size, size(px(24.), px(24.)));
+        assert_eq!(forward.size, size(px(24.), px(24.)));
+        assert_eq!(back.origin.y, px(4.));
+        assert_eq!(forward.origin, point(back.origin.x + px(26.), px(4.)));
         assert!(
             back.origin.x + back.size.width < bar.origin.x,
             "the arrows are inside the sidebar, not the content bar"
         );
         let toggle = control(window, "sidebar-toggle");
-        assert_eq!(toggle.origin.y, px(6.));
+        assert_eq!(toggle.origin.y, px(4.));
         assert!(
             toggle.origin.x < bar.origin.x,
             "the toggle is inside the sidebar header"
@@ -28576,7 +28634,7 @@ impl Render for Workspace {
                 };
                 div()
                     .id(ElementId::named_usize("page", page_id.0 as usize))
-                    .h(px(28.))
+                    .h(px(26.))
                     .pl(px(8. + depth as f32 * 12.))
                     .pr(px(8.))
                     .flex()
@@ -28610,8 +28668,8 @@ impl Render for Workspace {
                     .child(
                         div()
                             .id(ElementId::named_usize("expand-page", page_id.0 as usize))
-                            .w(px(18.))
-                            .h(px(18.))
+                            .w(px(16.))
+                            .h(px(16.))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
@@ -28625,8 +28683,8 @@ impl Render for Workspace {
                             })
                             .child(
                                 div()
-                                    .w(px(18.))
-                                    .h(px(18.))
+                                    .w(px(16.))
+                                    .h(px(16.))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -28641,7 +28699,7 @@ impl Render for Workspace {
                                             SidebarGlyph::Search // placeholder, won't render without has_children
                                         },
                                         muted,
-                                        px(14.),
+                                        px(12.),
                                     ))
                                     .when(!has_children, |d| d.invisible()),
                             ),
@@ -28671,8 +28729,8 @@ impl Render for Workspace {
                 div()
                     .id(SharedString::from(format!("favorite-nav-{}", page_id.0)))
                     .debug_selector(move || format!("favorite-nav-{}", page_id.0))
-                    .h(px(28.))
-                    .pl(px(34.))
+                    .h(px(26.))
+                    .pl(px(32.))
                     .pr(px(8.))
                     .flex()
                     .items_center()
@@ -28710,8 +28768,8 @@ impl Render for Workspace {
                 div()
                     .id(SharedString::from(format!("recent-nav-{}", page_id.0)))
                     .debug_selector(move || format!("recent-nav-{}", page_id.0))
-                    .h(px(28.))
-                    .pl(px(34.))
+                    .h(px(26.))
+                    .pl(px(32.))
                     .pr(px(8.))
                     .flex()
                     .items_center()
@@ -33030,7 +33088,7 @@ impl Render for Workspace {
                 div()
                     .id("top-bar")
                     .debug_selector(|| "content-navigation".to_owned())
-                    .h(px(40.))
+                    .h(px(32.))
                     .flex_shrink_0()
                     .relative()
                     .flex()
@@ -33041,20 +33099,42 @@ impl Render for Workspace {
                     // The whole bar drags the window; interactive children call
                     // `occlude()` so their own hitboxes and caption areas win.
                     .window_control_area(WindowControlArea::Drag)
+                    // When the rail is collapsed its own toggle disappears with
+                    // it; keep a reopen button at the left of this bar so the
+                    // sidebar can always be brought back.
+                    .when(!self.sidebar_open, |bar| {
+                        bar.child(
+                            chrome_button(
+                                "sidebar-reopen",
+                                "sidebar",
+                                "展开侧栏",
+                                24.,
+                                13.,
+                                muted,
+                                5.,
+                                true,
+                                &p,
+                                None,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_sidebar(window, cx);
+                            })),
+                        )
+                    })
                     // History arrows live in the sidebar's own top row, and
                     // the route/options live here in the content-only bar.
                     .child(
                         div()
                             .id("top-bar-route")
                             .debug_selector(|| "top-bar-route".to_owned())
-                            .ml(px(14.))
+                            .ml(px(8.))
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(px(6.))
                             .min_w_0()
                             .flex_1()
                             .overflow_hidden()
-                            .child(crate::icons::icon("folder", 16., muted))
+                            .child(crate::icons::icon("folder", 14., muted))
                             .child(
                                 div()
                                     .flex()
@@ -33069,8 +33149,8 @@ impl Render for Workspace {
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .truncate()
-                                            .text_size(px(14.))
-                                            .font_weight(FontWeight::BOLD)
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(Palette::color(&p.fg))
                                             .child(if self.theme_picker_open {
                                                 "设置".to_owned()
@@ -33091,10 +33171,10 @@ impl Render for Workspace {
                                             "page-options-toggle",
                                             "more-horizontal",
                                             "页面选项",
-                                            28.,
-                                            15.,
+                                            24.,
+                                            13.,
                                             muted,
-                                            6.,
+                                            5.,
                                             true,
                                             &p,
                                             None,
@@ -33114,18 +33194,20 @@ impl Render for Workspace {
                             .absolute()
                             .top_0()
                             .right_0()
-                            .h(px(40.))
+                            .h(px(32.))
+                            .pr(px(7.))
                             .flex()
                             .items_center()
+                            .gap(px(2.))
                             .child(
                                 div().child(chrome_button(
                                     "window-minimize",
                                     "minus",
                                     "最小化",
-                                    32.,
-                                    16.,
+                                    28.,
+                                    13.,
                                     Palette::color(&p.fg),
-                                    8.,
+                                    6.,
                                     true,
                                     &p,
                                     Some(WindowControlArea::Min),
@@ -33136,10 +33218,10 @@ impl Render for Workspace {
                                     "window-maximize",
                                     if maximized { "copy" } else { "expand" },
                                     if maximized { "还原" } else { "最大化" },
-                                    32.,
-                                    15.,
+                                    28.,
+                                    13.,
                                     Palette::color(&p.fg),
-                                    8.,
+                                    6.,
                                     true,
                                     &p,
                                     Some(WindowControlArea::Max),
@@ -33150,10 +33232,10 @@ impl Render for Workspace {
                                     "window-close",
                                     "x",
                                     "关闭",
-                                    32.,
-                                    16.,
+                                    28.,
+                                    13.,
                                     Palette::color(&p.fg),
-                                    8.,
+                                    6.,
                                     true,
                                     &p,
                                     Some(WindowControlArea::Close),
@@ -33190,8 +33272,8 @@ impl Render for Workspace {
                                 }))
                                 .track_focus(&self.page_options_focus)
                                 .absolute()
-                                .top(px(40.))
-                                .left(px(60.))
+                                .top(px(32.))
+                                .left(px(52.))
                                 .w(px(720.))
                                 .flex_wrap()
                                 .flex()
@@ -33633,30 +33715,30 @@ impl Render for Workspace {
                             .child(
                                 div()
                                     .id("sidebar-workspace-header")
-                                    .h(px(40.))
+                                    .h(px(32.))
                                     .px(px(4.))
                                     .mb(px(4.))
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.))
+                                    .gap(px(6.))
                                     .window_control_area(WindowControlArea::Drag)
                                     // ZCode's left rail top row: the app mark,
                                     // the history arrows, then the sidebar
                                     // toggle on the right. The sidebar is a
                                     // full-height rail, so this row is its own
-                                    // 40px head rather than a slice of a
+                                    // 32px head rather than a slice of a
                                     // window-wide bar.
                                     .child(
                                         div()
-                                            .size(px(22.))
-                                            .rounded(px(6.))
+                                            .size(px(18.))
+                                            .rounded(px(5.))
                                             .bg(Palette::color(&p.fg).opacity(0.92))
                                             .flex()
                                             .items_center()
                                             .justify_center()
                                             .text_color(Palette::color(&p.bg))
                                             .font_weight(FontWeight::BOLD)
-                                            .text_size(px(12.))
+                                            .text_size(px(10.))
                                             .child("Q"),
                                     )
                                     .child(
@@ -33669,10 +33751,10 @@ impl Render for Workspace {
                                                     "navigate-back",
                                                     "chevron-left",
                                                     "返回 · Alt+←",
-                                                    28.,
-                                                    15.,
+                                                    24.,
+                                                    13.,
                                                     muted,
-                                                    6.,
+                                                    5.,
                                                     can_go_back,
                                                     &p,
                                                     None,
@@ -33686,10 +33768,10 @@ impl Render for Workspace {
                                                     "navigate-forward",
                                                     "chevron-right",
                                                     "前进 · Alt+→",
-                                                    28.,
-                                                    15.,
+                                                    24.,
+                                                    13.,
                                                     muted,
-                                                    6.,
+                                                    5.,
                                                     can_go_forward,
                                                     &p,
                                                     None,
@@ -33705,10 +33787,10 @@ impl Render for Workspace {
                                             "sidebar-toggle",
                                             "sidebar",
                                             "收起侧栏",
-                                            28.,
-                                            15.,
+                                            24.,
+                                            13.,
                                             muted,
-                                            6.,
+                                            5.,
                                             true,
                                             &p,
                                             None,
@@ -33731,7 +33813,7 @@ impl Render for Workspace {
                                 div()
                                     .id("sidebar-organizer-notes")
                                     .debug_selector(|| "sidebar-organizer-notes".to_owned())
-                                    .h(px(28.))
+                                    .h(px(26.))
                                     .px(px(8.))
                                     .flex()
                                     .items_center()
@@ -33756,8 +33838,8 @@ impl Render for Workspace {
                                     )
                                     .child(
                                         div()
-                                            .w(px(18.))
-                                            .h(px(18.))
+                                            .w(px(16.))
+                                            .h(px(16.))
                                             .flex()
                                             .flex_shrink_0()
                                             .items_center()
@@ -33769,7 +33851,7 @@ impl Render for Workspace {
                                                 } else {
                                                     muted
                                                 },
-                                                px(15.),
+                                                px(13.),
                                             )),
                                     )
                                     .child(div().text_size(px(13.)).child("笔记")),
@@ -33778,7 +33860,7 @@ impl Render for Workspace {
                                 div()
                                     .id("sidebar-organizer-tasks")
                                     .debug_selector(|| "sidebar-organizer-tasks".to_owned())
-                                    .h(px(28.))
+                                    .h(px(26.))
                                     .px(px(8.))
                                     .flex()
                                     .items_center()
@@ -33803,8 +33885,8 @@ impl Render for Workspace {
                                     )
                                     .child(
                                         div()
-                                            .w(px(18.))
-                                            .h(px(18.))
+                                            .w(px(16.))
+                                            .h(px(16.))
                                             .flex()
                                             .flex_shrink_0()
                                             .items_center()
@@ -33816,7 +33898,7 @@ impl Render for Workspace {
                                                 } else {
                                                     muted
                                                 },
-                                                px(15.),
+                                                px(13.),
                                             )),
                                     )
                                     .child(div().text_size(px(13.)).child("任务")),
@@ -33847,8 +33929,8 @@ impl Render for Workspace {
                                                 }))
                                                 .child(
                                                     div()
-                                                        .w(px(18.))
-                                                        .h(px(18.))
+                                                        .w(px(16.))
+                                                        .h(px(16.))
                                                         .flex()
                                                         .flex_shrink_0()
                                                         .items_center()
@@ -33860,7 +33942,7 @@ impl Render for Workspace {
                                                                 SidebarGlyph::ChevronDown
                                                             },
                                                             muted,
-                                                            px(14.),
+                                                            px(12.),
                                                         )),
                                                 )
                                                 .child(div().text_size(px(11.)).child("收藏")),
@@ -33886,8 +33968,8 @@ impl Render for Workspace {
                                                 }))
                                                 .child(
                                                     div()
-                                                        .w(px(18.))
-                                                        .h(px(18.))
+                                                        .w(px(16.))
+                                                        .h(px(16.))
                                                         .flex()
                                                         .flex_shrink_0()
                                                         .items_center()
@@ -33899,7 +33981,7 @@ impl Render for Workspace {
                                                                 SidebarGlyph::ChevronDown
                                                             },
                                                             muted,
-                                                            px(14.),
+                                                            px(12.),
                                                         )),
                                                 )
                                                 .child(div().text_size(px(11.)).child("最近")),
@@ -33910,7 +33992,7 @@ impl Render for Workspace {
                                         div()
                                             .id("sidebar-search")
                                             .debug_selector(|| "sidebar-search".to_owned())
-                                            .h(px(28.))
+                                            .h(px(26.))
                                             .px(px(8.))
                                             .flex()
                                             .items_center()
@@ -33930,8 +34012,8 @@ impl Render for Workspace {
                                             )
                                             .child(
                                                 div()
-                                                    .w(px(18.))
-                                                    .h(px(18.))
+                                                    .w(px(16.))
+                                                    .h(px(16.))
                                                     .flex()
                                                     .flex_shrink_0()
                                                     .items_center()
@@ -33939,7 +34021,7 @@ impl Render for Workspace {
                                                     .child(sidebar_glyph(
                                                         SidebarGlyph::Search,
                                                         muted,
-                                                        px(15.),
+                                                        px(13.),
                                                     )),
                                             )
                                             .child(div().text_size(px(13.)).child("搜索"))
@@ -33979,7 +34061,7 @@ impl Render for Workspace {
                             .child(
                                 div()
                                     .id("sidebar-settings")
-                                    .h(px(28.))
+                                    .h(px(26.))
                                     .px(px(8.))
                                     .mb(px(4.))
                                     .flex()
@@ -34007,8 +34089,8 @@ impl Render for Workspace {
                                     )
                                     .child(
                                         div()
-                                            .w(px(18.))
-                                            .h(px(18.))
+                                            .w(px(16.))
+                                            .h(px(16.))
                                             .flex()
                                             .flex_shrink_0()
                                             .items_center()
@@ -34016,7 +34098,7 @@ impl Render for Workspace {
                                             .child(sidebar_glyph(
                                                 SidebarGlyph::Settings,
                                                 muted,
-                                                px(15.),
+                                                px(13.),
                                             )),
                                     )
                                     .child(div().text_size(px(13.)).child("设置")),
