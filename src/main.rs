@@ -243,13 +243,19 @@ fn run() -> Result<()> {
     if !smoke && let Err(error) = platform::register_start_at_login() {
         eprintln!("Quire GPUI: 开机自启注册失败：{error}");
     }
-    // Single instance per database: an already-running workspace is asked to
-    // show its main window and this process exits quietly. A --import-library
-    // run must not do that — the merge has to report what it did, or fail loudly,
+    // Single instance per database: a newer build asks the running one to save
+    // and quit so the new version takes over; an equal or older build merely
+    // shows the existing window and exits quietly. A --import-library run must
+    // not do either — the merge has to report what it did, or fail loudly,
     // rather than exit 0 while a window nobody asked for keeps the library open.
-    if import_library.is_none() && platform::activate_running_instance(&path) {
-        eprintln!("Quire GPUI already runs for this database; asked it to show its window");
-        return Ok(());
+    if import_library.is_none() && !smoke {
+        let version = env!("CARGO_PKG_VERSION");
+        if platform::replace_running_instance(&path, version) {
+            eprintln!("Quire GPUI {version} took over from the previous instance");
+        } else if platform::activate_running_instance(&path) {
+            eprintln!("Quire GPUI already runs for this database; asked it to show its window");
+            return Ok(());
+        }
     }
     let mut session = match Session::open(&path) {
         Ok(session) => session,
@@ -458,9 +464,16 @@ fn run() -> Result<()> {
     {
         let handoff_tx = shell_tx.clone();
         let handoff_path = path.clone();
-        platform::listen_for_secondary_launches(&handoff_path, move || {
-            let _ = handoff_tx.send(platform::ShellEvent::ShowMain);
-        });
+        let quit_tx = handoff_tx.clone();
+        platform::listen_for_secondary_launches(
+            &handoff_path,
+            move || {
+                let _ = handoff_tx.send(platform::ShellEvent::ShowMain);
+            },
+            move || {
+                let _ = quit_tx.send(platform::ShellEvent::Quit);
+            },
+        );
     }
     let platform_services = platform::install(shell_tx);
     let tray_available = platform_services.tray_available;
@@ -677,7 +690,14 @@ mod window_geometry_tests {
         let scratch = quire_core::testing::ScratchDir::new("gpui-single-instance");
         let path = scratch.path().join("quire.db");
         let (tx, rx) = std::sync::mpsc::channel();
-        listen_for_secondary_launches(&path, move || tx.send(()).expect("receiver alive"));
+        let quit_tx = tx.clone();
+        listen_for_secondary_launches(
+            &path,
+            move || tx.send(()).expect("receiver alive"),
+            move || {
+                let _ = quit_tx.send(());
+            },
+        );
         // The server pipe appears asynchronously; retry until the handoff lands.
         let mut delivered = false;
         for _ in 0..50 {
@@ -697,6 +717,55 @@ mod window_geometry_tests {
         );
         // A database nobody listens for is not a running instance.
         assert!(!activate_running_instance(&scratch.path().join("other.db")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_newer_build_asks_the_running_instance_to_quit() {
+        use crate::platform::{activate_running_instance, listen_for_secondary_launches};
+        use std::time::Duration;
+
+        let scratch = quire_core::testing::ScratchDir::new("gpui-version-handoff");
+        let path = scratch.path().join("quire.db");
+        let (show_tx, show_rx) = std::sync::mpsc::channel();
+        let (quit_tx, quit_rx) = std::sync::mpsc::channel();
+        listen_for_secondary_launches(
+            &path,
+            move || {
+                let _ = show_tx.send(());
+            },
+            move || {
+                let _ = quit_tx.send(());
+            },
+        );
+        // The server recreates its pipe after every message, so retry each
+        // handoff until the listener instance is accepting clients again.
+        let retry = |send: &dyn Fn() -> bool| {
+            for _ in 0..50 {
+                if send() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        };
+        // Older/equal build: only shows the existing window.
+        assert!(retry(&|| crate::platform::write_handoff(
+            &path,
+            b"show replace:0.0.1"
+        )));
+        assert!(show_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        assert!(quit_rx.try_recv().is_err());
+        // Plain "show" from an old build still wakes the window.
+        assert!(retry(&|| activate_running_instance(&path)));
+        assert!(show_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        // Newer build: the listener asks for graceful quit instead of showing.
+        assert!(retry(&|| crate::platform::write_handoff(
+            &path,
+            b"show replace:99.0.0"
+        )));
+        assert!(quit_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        assert!(show_rx.try_recv().is_err());
     }
 
     #[test]

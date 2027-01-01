@@ -474,10 +474,96 @@ pub fn handoff_pipe_name(path: &Path) -> String {
     format!("\\\\.\\pipe\\quire-gpui-show-{hash:016x}")
 }
 
+/// Parse `major.minor.patch` for deciding which of two running builds wins.
+fn version_tuple(version: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = version.trim().split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+#[cfg(windows)]
+pub(crate) fn write_handoff(path: &Path, command: &[u8]) -> bool {
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const OPEN_EXISTING: u32 = 3;
+    const INVALID_HANDLE_VALUE: isize = -1;
+    unsafe extern "system" {
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            security: *const core::ffi::c_void,
+            disposition: u32,
+            flags: u32,
+            template: *const core::ffi::c_void,
+        ) -> isize;
+        fn WriteFile(
+            handle: isize,
+            buffer: *const u8,
+            count: u32,
+            written: *mut u32,
+            overlapped: *const core::ffi::c_void,
+        ) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    let name = handoff_pipe_name(path)
+        .encode_utf16()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let mut written = 0u32;
+    let delivered = unsafe {
+        WriteFile(
+            handle,
+            command.as_ptr(),
+            command.len() as u32,
+            &mut written,
+            std::ptr::null(),
+        )
+    } != 0
+        && written as usize == command.len();
+    unsafe { CloseHandle(handle) };
+    delivered
+}
+
 /// A second launch asks the running instance to show its main window and
 /// exits, instead of failing on the database lock. Returns true when the
 /// handoff was delivered.
 pub fn activate_running_instance(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        write_handoff(path, b"show")
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// A newer launch asks the running instance to save and quit so this build can
+/// take over the database. The command starts with `show` so an older build
+/// that does not understand `replace:` still merely shows its window instead of
+/// ignoring the message. Returns true only once the old instance's pipe is
+/// gone, i.e. it has exited and released the database.
+pub fn replace_running_instance(path: &Path, version: &str) -> bool {
     #[cfg(windows)]
     {
         const GENERIC_WRITE: u32 = 0x4000_0000;
@@ -493,51 +579,57 @@ pub fn activate_running_instance(path: &Path) -> bool {
                 flags: u32,
                 template: *const core::ffi::c_void,
             ) -> isize;
-            fn WriteFile(
-                handle: isize,
-                buffer: *const u8,
-                count: u32,
-                written: *mut u32,
-                overlapped: *const core::ffi::c_void,
-            ) -> i32;
             fn CloseHandle(handle: isize) -> i32;
+        }
+        let command = format!("show replace:{version}");
+        if !write_handoff(path, command.as_bytes()) {
+            return false;
         }
         let name = handoff_pipe_name(path)
             .encode_utf16()
             .chain(Some(0))
             .collect::<Vec<_>>();
-        let handle = unsafe {
-            CreateFileW(
-                name.as_ptr(),
-                GENERIC_WRITE,
-                0,
-                std::ptr::null(),
-                OPEN_EXISTING,
-                0,
-                std::ptr::null(),
-            )
-        };
-        if handle == INVALID_HANDLE_VALUE {
-            return false;
+        // Wait for the old instance to finish its shutdown save and drop the
+        // listener pipe. A build that refused to yield (older or equal version)
+        // leaves the pipe alive, so this returns false and the caller can fall
+        // back to showing that instance.
+        for _ in 0..100 {
+            let handle = unsafe {
+                CreateFileW(
+                    name.as_ptr(),
+                    GENERIC_WRITE,
+                    0,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            if handle == INVALID_HANDLE_VALUE {
+                return true;
+            }
+            unsafe { CloseHandle(handle) };
+            std::thread::sleep(std::time::Duration::from_millis(40));
         }
-        let mut written = 0u32;
-        let delivered =
-            unsafe { WriteFile(handle, b"show".as_ptr(), 4, &mut written, std::ptr::null()) } != 0
-                && written == 4;
-        unsafe { CloseHandle(handle) };
-        delivered
+        false
     }
     #[cfg(not(windows))]
     {
-        let _ = path;
+        let _ = (path, version);
         false
     }
 }
 
 /// The first launch listens for later ones on the same database and shows the
-/// main window when a handoff arrives. A listener that cannot start is not
+/// main window when a handoff arrives. A `show replace:<version>` command from
+/// a newer build calls `quit` instead, so the new build can start cleanly
+/// after the old one has saved and exited. A listener that cannot start is not
 /// fatal: a later launch then falls back to the database lock error.
-pub fn listen_for_secondary_launches(path: &Path, show: impl Fn() + Send + 'static) {
+pub fn listen_for_secondary_launches(
+    path: &Path,
+    show: impl Fn() + Send + 'static,
+    quit: impl Fn() + Send + 'static,
+) {
     #[cfg(windows)]
     {
         const PIPE_ACCESS_INBOUND: u32 = 0x0000_0001;
@@ -584,7 +676,7 @@ pub fn listen_for_secondary_launches(path: &Path, show: impl Fn() + Send + 'stat
                             PIPE_TYPE_BYTE | PIPE_WAIT,
                             PIPE_UNLIMITED_INSTANCES,
                             32,
-                            32,
+                            128,
                             0,
                             std::ptr::null(),
                         )
@@ -597,7 +689,7 @@ pub fn listen_for_secondary_launches(path: &Path, show: impl Fn() + Send + 'stat
                             || GetLastError() == ERROR_PIPE_CONNECTED
                     };
                     if connected {
-                        let mut buffer = [0u8; 8];
+                        let mut buffer = [0u8; 128];
                         let mut read = 0u32;
                         let received = unsafe {
                             ReadFile(
@@ -608,8 +700,21 @@ pub fn listen_for_secondary_launches(path: &Path, show: impl Fn() + Send + 'stat
                                 std::ptr::null(),
                             )
                         } != 0;
-                        if received && buffer[..read as usize].starts_with(b"show") {
-                            show();
+                        let message = &buffer[..read as usize];
+                        if received && message.starts_with(b"show") {
+                            let newer = message
+                                .strip_prefix(b"show replace:")
+                                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                                .and_then(version_tuple)
+                                .is_some_and(|incoming| {
+                                    version_tuple(env!("CARGO_PKG_VERSION"))
+                                        .is_some_and(|running| incoming > running)
+                                });
+                            if newer {
+                                quit();
+                            } else {
+                                show();
+                            }
                         }
                     }
                     unsafe {
@@ -624,6 +729,20 @@ pub fn listen_for_secondary_launches(path: &Path, show: impl Fn() + Send + 'stat
     }
     #[cfg(not(windows))]
     {
-        let _ = (path, show);
+        let _ = (path, show, quit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::version_tuple;
+
+    #[test]
+    fn version_tuples_order_patch_releases() {
+        assert_eq!(version_tuple("0.1.75"), Some((0, 1, 75)));
+        assert!(version_tuple("0.1.75") > version_tuple("0.1.74"));
+        assert!(version_tuple("0.2.0") > version_tuple("0.1.99"));
+        assert_eq!(version_tuple("0.1.75-beta"), None);
+        assert_eq!(version_tuple("nope"), None);
     }
 }
