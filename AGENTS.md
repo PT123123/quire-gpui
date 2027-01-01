@@ -30,7 +30,7 @@
 10. ADR-001 的两条旧结论已用本机实测撤回，别重新踩一遍：发布版 `gpui 0.2.2` **能装能编能起窗**（探针 1 已过，不是"只能 git 依赖"）；独立 gpui 应用**不需要** Zed 全仓库的工具链（无 Spectre libs、无 CMake/wasmtime 照样构建）。反过来也别把 0.2.2 当成最新——它停在 2025-10-22，IME 那串议题在它之后。
 11. 复刻外观与行为，但**修掉明确缺陷**（旧版自己声明了意图却没做到，如 docs/14 第 5 条的文字裁切）。每处修复写 `docs/DIFFERENCES.md`：旧行为、新行为、理由、验收证据。"觉得这样更好看"不是缺陷。
 12. 交接资料到此够用：**下一轮的产出是跑起来的程序与其验证记录**，不是新文档。除阻塞实现的更正外，不再扩充 `docs/`；把发现写进已有的 PLAN/DELIVERY-STATUS/DIFFERENCES 行内，不另起规格文件。
-13. Windows 上跑验证统一走 `tools/run-tests-hidden.ps1`（或 `just test`），由它用隐藏的单个 cargo 进程执行；不要逐条直接 `cargo test`。GPUI 测试本身是 headless，弹 cmd、抢焦点的是 cargo 的控制台窗口。应用/测试里启动控制台子进程（如 `reg`）必须带 `CREATE_NO_WINDOW`。
+13. Windows 上跑测试统一走 `tools/run-tests-hidden.ps1`（或 `just test`），由它用隐藏的单个 cargo 进程执行；不要逐条直接 `cargo test`。`cargo check`、`cargo build`、`cargo fmt`、`cargo clippy` 等验证/构建命令也走 `tools/run-cargo-hidden.ps1`，不要直接从可见控制台或 `Start-Process` 平级地拉起 cargo。隐藏进程必须设 `CreateNoWindow = $true`；在 `UseShellExecute = $false` 时 `WindowStyle = Hidden` 会被忽略，只设它仍然会弹窗。GPUI 测试本身是 headless，弹 cmd、抢焦点的是 cargo 及其子进程的控制台窗口。应用/测试里启动控制台子进程（如 `reg`）必须带 `CREATE_NO_WINDOW`。
 
 ## 第一竖切（本轮唯一目标）
 

@@ -523,3 +523,10 @@
 - 新行为：页面树/收藏/最近行在鼠标悬停或当前页时显示 26×26 的 `more-horizontal` 按钮，按下就在光标处打开与行右键同一个页面菜单；笔记行新增同样的 ⋯，任务行的文字 ⋯ 换成同一图标。笔记和任务列表可直接用 Ctrl/Cmd 点击切换一行、Shift 点击从 anchor 连续选择当前可见/排序后的范围，普通点击在多选模式下收敛为单行，anchor 在多次 Ctrl 切换间保留。右键多选时打开批量菜单：笔记是复制/转为任务/取消多选/移入回收站，任务是复制/完成/取消多选/移入回收站；右键未选中的行先按该项收拢选择再打开批量菜单。菜单统一为 252pt 宽、38pt 行高、14pt 圆角、8pt 内边距、17pt 图标、13.5pt 文字，页面、侧栏固定项、块、笔记/任务、清单及颜色子菜单、斜杠和 @ 建议都使用同一 `menu_panel/menu_row` 规格；打开前按实际动作与分隔线数量计算高度并钳制到窗口。
 - 理由：用户 2027-01-02 指出其他文档悬停有三点、笔记/任务应像文件系统一样用 Ctrl/Shift 多选并在多选后右键出批量菜单，同时认为整个程序菜单不够好看。旧实现把“进入多选”当成一个必须先按的模态开关，右键又复用单行菜单，既难发现也不符合文件管理器的手感；菜单规格分散导致长菜单尺寸和视觉不统一。
 - 验收：`view_tests::a_page_row_more_button_opens_the_page_context_menu` 验证按三点会打开同一页面菜单；`ctrl_and_shift_click_select_a_visible_note_range`、`ctrl_click_toggles_one_note_out_of_a_range`、`ctrl_and_shift_click_select_a_visible_task_range` 验证 Ctrl 切换、Shift 连选、anchor 保留和可见顺序；`a_right_click_on_a_multi_selection_opens_batch_note_actions` 验证多选右键显示批量动作并把所选笔记批量转为任务。全量 lib 81 项全过；bin 串行 169 项中 163 过 / 6 失败，6 项仍为改动前已有的跨块拖选/导轨失败。完整菜单视觉的真窗检查与随版本部署记录见 `docs/DELIVERY-STATUS.md`。
+
+## 测试与验证命令不再弹控制台窗口（2027-01-02）
+
+- 旧行为：`tools/run-tests-hidden.ps1` 以 `CreateNoWindow = $false` 启动 cargo，只靠 `WindowStyle = Hidden`；`UseShellExecute = $false` 时后者被 Windows 忽略，因此每次测试/构建仍会出现可见控制台。上一轮为了编译检查还多次直接调用 `cargo check`，同样各自弹窗。此前用 CUA 目测“没有控制台”漏掉了启动瞬间的窗口。
+- 新行为：测试入口设 `CreateNoWindow = $true`；新增 `tools/run-cargo-hidden.ps1` 供 `cargo check/build/fmt/clippy` 使用，同样不创建控制台并隐藏窗口；`AGENTS.md` 禁止再从可见控制台直接验证型 cargo。应用内已有的 `system_palette_id` `reg` 子进程仍使用 `CREATE_NO_WINDOW`。
+- 理由：用户 2027-01-02 反馈测试仍连续弹出没有意义的 CMD/终端窗口，要求以后测试不再弹窗。
+- 验收：用一个独立 PowerShell 观察器每 10ms 调用 `EnumWindows`，只统计检查开始后出现的新窗口（忽略检查开始前就存在的 Windows Terminal 自身 UI）。通过测试入口运行会调用 `reg` 的调色板测试、完整 lib 81 项、完整 bin 串行 169 项（163 过 / 6 个既有失败），以及通过新入口运行 `check --all-targets`，监控结果均为 `VISIBLE_CONSOLE_LIKE=0`、`ALL_NEW_VISIBLE=0`。这次改的是验证工具和约定，不改变应用运行行为，也不重新发版。

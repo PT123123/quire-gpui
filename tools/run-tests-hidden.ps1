@@ -11,6 +11,8 @@ param(
 # console window, which activates and steals focus from the running Quire
 # window. The tests themselves use GPUI's headless TestPlatform; it is the
 # cargo window that pops, not a test window.
+# CreateNoWindow must stay true: with UseShellExecute=false, WindowStyle is
+# ignored, so setting Hidden alone still gives cargo a visible console.
 $ErrorActionPreference = "Stop"
 $repoPath = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 $cargoPath = (Get-Command cargo.exe -ErrorAction Stop).Source
@@ -39,7 +41,7 @@ $startInfo.Arguments = ($cargoArgs | ForEach-Object {
 }) -join ' '
 $startInfo.WorkingDirectory = $repoPath
 $startInfo.UseShellExecute = $false
-$startInfo.CreateNoWindow = $false
+$startInfo.CreateNoWindow = $true
 $startInfo.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
 $startInfo.RedirectStandardOutput = $true
 $startInfo.RedirectStandardError = $true
