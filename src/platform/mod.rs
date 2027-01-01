@@ -558,59 +558,224 @@ pub fn activate_running_instance(path: &Path) -> bool {
     }
 }
 
+/// Open the handoff pipe, ask the server for its PID, write a command, and
+/// return that PID. Polling the PID (rather than reopening the pipe) avoids
+/// racing the server's single pipe instance while it handles the message.
+#[cfg(windows)]
+fn write_handoff_and_pid(path: &Path, command: &[u8]) -> Option<u32> {
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const OPEN_EXISTING: u32 = 3;
+    const INVALID_HANDLE_VALUE: isize = -1;
+    unsafe extern "system" {
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            security: *const core::ffi::c_void,
+            disposition: u32,
+            flags: u32,
+            template: *const core::ffi::c_void,
+        ) -> isize;
+        fn GetNamedPipeServerProcessId(handle: isize, process_id: *mut u32) -> i32;
+        fn WriteFile(
+            handle: isize,
+            buffer: *const u8,
+            count: u32,
+            written: *mut u32,
+            overlapped: *const core::ffi::c_void,
+        ) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    let name = handoff_pipe_name(path)
+        .encode_utf16()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut pid = 0u32;
+    let has_pid = unsafe { GetNamedPipeServerProcessId(handle, &mut pid) } != 0 && pid != 0;
+    let mut written = 0u32;
+    let delivered = unsafe {
+        WriteFile(
+            handle,
+            command.as_ptr(),
+            command.len() as u32,
+            &mut written,
+            std::ptr::null(),
+        )
+    } != 0
+        && written as usize == command.len();
+    unsafe { CloseHandle(handle) };
+    if delivered && has_pid {
+        Some(pid)
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn process_exited(handle: isize) -> bool {
+    const WAIT_OBJECT_0: u32 = 0;
+    unsafe extern "system" {
+        fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
+    }
+    unsafe { WaitForSingleObject(handle, 0) == WAIT_OBJECT_0 }
+}
+
+/// Ask a legacy build (one that only understands `show`) to save its state and
+/// exit, so a newer release can take over the database instead of being
+/// dismissed itself. `WM_CLOSE` triggers `system_close` -> `schedule_save(true)`;
+/// after the flush window the process is terminated if it is still alive.
+#[cfg(windows)]
+fn retire_legacy_instance(pid: u32) {
+    const WM_CLOSE: u32 = 0x0010;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    unsafe extern "system" {
+        fn EnumWindows(callback: extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn TerminateProcess(handle: isize, code: u32) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    unsafe extern "system" fn close_window_for_pid(hwnd: isize, lparam: isize) -> i32 {
+        let target = *(lparam as *const u32);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == target && IsWindowVisible(hwnd) != 0 {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+        1
+    }
+    unsafe {
+        EnumWindows(close_window_for_pid, &pid as *const u32 as isize);
+    }
+    // Let the old instance flush its WAL and drop the tray/hotkey handles.
+    let handle = unsafe { OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle != 0 {
+        for _ in 0..20 {
+            if process_exited(handle) {
+                unsafe { CloseHandle(handle) };
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        unsafe { CloseHandle(handle) };
+    }
+    let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+    if handle != 0 {
+        unsafe {
+            TerminateProcess(handle, 0);
+            CloseHandle(handle);
+        }
+    }
+}
+
+/// Read the other instance's image path from its PID and check whether its
+/// workshop folder carries a higher version than this build. A launch of an
+/// older release must never terminate a newer one that is already running.
+#[cfg(windows)]
+fn other_build_is_newer(pid: u32) -> bool {
+    use std::os::windows::ffi::OsStringExt;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn QueryFullProcessImageNameW(
+            handle: isize,
+            flags: u32,
+            buffer: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle == 0 {
+        return false;
+    }
+    let mut buffer = [0u16; 1024];
+    let mut size = buffer.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) } != 0;
+    unsafe { CloseHandle(handle) };
+    if !ok {
+        return false;
+    }
+    let path = std::ffi::OsString::from_wide(&buffer[..size as usize])
+        .to_string_lossy()
+        .into_owned();
+    let Some((_, tail)) = path.rsplit_once("quire-gpui-") else {
+        return false;
+    };
+    let candidate: String = tail
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    version_tuple(&candidate).is_some_and(|other| {
+        version_tuple(env!("CARGO_PKG_VERSION"))
+            .is_some_and(|mine| other > mine)
+    })
+}
+
 /// A newer launch asks the running instance to save and quit so this build can
 /// take over the database. The command starts with `show` so an older build
 /// that does not understand `replace:` still merely shows its window instead of
-/// ignoring the message. Returns true only once the old instance's pipe is
-/// gone, i.e. it has exited and released the database.
+/// ignoring the message. Builds with the version protocol quit gracefully via
+/// `cx.quit()`; legacy builds are asked to save via `WM_CLOSE` and then retired
+/// so the new version always wins. Returns true only once the old process is
+/// gone and the database is free.
 pub fn replace_running_instance(path: &Path, version: &str) -> bool {
     #[cfg(windows)]
     {
-        const GENERIC_WRITE: u32 = 0x4000_0000;
-        const OPEN_EXISTING: u32 = 3;
-        const INVALID_HANDLE_VALUE: isize = -1;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
         unsafe extern "system" {
-            fn CreateFileW(
-                name: *const u16,
-                access: u32,
-                share: u32,
-                security: *const core::ffi::c_void,
-                disposition: u32,
-                flags: u32,
-                template: *const core::ffi::c_void,
-            ) -> isize;
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
             fn CloseHandle(handle: isize) -> i32;
         }
         let command = format!("show replace:{version}");
-        if !write_handoff(path, command.as_bytes()) {
+        let Some(pid) = write_handoff_and_pid(path, command.as_bytes()) else {
             return false;
+        };
+        let handle = unsafe { OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle == 0 {
+            return true;
         }
-        let name = handoff_pipe_name(path)
-            .encode_utf16()
-            .chain(Some(0))
-            .collect::<Vec<_>>();
-        // Wait for the old instance to finish its shutdown save and drop the
-        // listener pipe. A build that refused to yield (older or equal version)
-        // leaves the pipe alive, so this returns false and the caller can fall
-        // back to showing that instance.
-        for _ in 0..100 {
-            let handle = unsafe {
-                CreateFileW(
-                    name.as_ptr(),
-                    GENERIC_WRITE,
-                    0,
-                    std::ptr::null(),
-                    OPEN_EXISTING,
-                    0,
-                    std::ptr::null(),
-                )
-            };
-            if handle == INVALID_HANDLE_VALUE {
+        // Give a version-aware instance time to finish its own graceful
+        // shutdown (force_flush + drop tray/hotkey handles).
+        for _ in 0..15 {
+            if process_exited(handle) {
+                unsafe { CloseHandle(handle) };
                 return true;
             }
-            unsafe { CloseHandle(handle) };
             std::thread::sleep(std::time::Duration::from_millis(40));
         }
+        // Still alive: a legacy build that ignored `replace:`. Never retire a
+        // newer workshop build — let it keep its instance instead.
+        if !other_build_is_newer(pid) {
+            retire_legacy_instance(pid);
+            for _ in 0..50 {
+                if process_exited(handle) {
+                    unsafe { CloseHandle(handle) };
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        }
+        unsafe { CloseHandle(handle) };
         false
     }
     #[cfg(not(windows))]

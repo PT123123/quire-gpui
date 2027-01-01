@@ -4833,12 +4833,12 @@ mod view_tests {
             route.origin.y >= top_bar.origin.y && route.bottom() <= top_bar.bottom(),
             "the route row sits inside the unified bar"
         );
-        let back = window
-            .debug_bounds("navigate-back")
-            .expect("the back arrow is laid out");
+        let sidebar = window
+            .debug_bounds("sidebar-panel")
+            .expect("the sidebar panel is laid out");
         assert!(
-            route.origin.x >= back.origin.x + back.size.width,
-            "the route starts after the history arrows, like ZCode's bar"
+            route.origin.x >= sidebar.origin.x + sidebar.size.width,
+            "the route lives in the content bar, right of the full-height sidebar"
         );
         window.update(|window, app| {
             workspace.update(app, |this, cx| {
@@ -4857,9 +4857,10 @@ mod view_tests {
         );
     }
 
-    /// The ZCode-shaped rail: its own top row holds the workspace mark and the
-    /// sidebar toggle, below it the new-task row with the Ctrl+N hint. The
-    /// toggle moved out of the window bar, so the bar starts with the arrows.
+    /// The ZCode-shaped rail: a complete full-height column from y=0 whose own
+    /// 40px top row holds the workspace mark and the history arrows, with the
+    /// new-task row and Ctrl+N hint below it. The content bar starts at the
+    /// rail's right edge, so nothing cuts across the sidebar.
     #[gpui::test]
     fn the_sidebar_header_is_the_zcode_rail(cx: &mut TestAppContext) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-rail-zcode");
@@ -4875,6 +4876,20 @@ mod view_tests {
         let new_task = window
             .debug_bounds("sidebar-new-task")
             .expect("the new-task row must be laid out");
+        let bar = window
+            .debug_bounds("content-navigation")
+            .expect("the unified bar is laid out");
+        assert_eq!(
+            sidebar.origin.y,
+            px(0.),
+            "the sidebar starts at the very top of the window"
+        );
+        assert_eq!(
+            bar.origin.x,
+            sidebar.origin.x + sidebar.size.width,
+            "the content bar begins at the sidebar's right edge"
+        );
+        assert_eq!(bar.origin.y, px(0.), "the content bar is the first row");
         assert!(
             toggle.origin.x >= sidebar.origin.x + px(20.),
             "the toggle lives inside the sidebar header, past the workspace mark"
@@ -4883,28 +4898,31 @@ mod view_tests {
             new_task.origin.y >= toggle.origin.y,
             "the new-task row hangs below the header row"
         );
-        let bar = window
-            .debug_bounds("content-navigation")
-            .expect("the unified bar is laid out");
         assert!(
             toggle.origin.x >= sidebar.origin.x
                 && toggle.origin.x < sidebar.origin.x + sidebar.size.width,
             "the toggle is inside the sidebar column"
         );
         assert!(
-            toggle.origin.y >= bar.origin.y + bar.size.height,
-            "the toggle is in the sidebar header, below the window bar (bar bottom {}, toggle top {})",
-            f32::from(bar.origin.y + bar.size.height),
-            f32::from(toggle.origin.y)
+            toggle.origin.y < bar.origin.y + bar.size.height,
+            "the toggle shares the 40px header row with the content bar"
         );
-        // The window bar's left edge now belongs to the back arrow: the toggle
-        // no longer shares the bar with it.
-        let back = window
-            .debug_bounds("navigate-back")
-            .expect("the back arrow is laid out");
+        let (back, forward) = (
+            window
+                .debug_bounds("navigate-back")
+                .expect("the back arrow is laid out"),
+            window
+                .debug_bounds("navigate-forward")
+                .expect("the forward arrow is laid out"),
+        );
         assert!(
-            back.origin.y < toggle.origin.y || back.origin.x + back.size.width <= toggle.origin.x,
-            "the arrows sit in the top bar while the toggle sits in the rail"
+            back.origin.y < bar.origin.y + bar.size.height
+                && back.origin.x + back.size.width < sidebar.origin.x + sidebar.size.width,
+            "the history arrows sit in the sidebar's own top row"
+        );
+        assert!(
+            forward.origin.x > back.origin.x + back.size.width,
+            "forward follows back"
         );
         // Clicking the rail row adds a page, the same door Ctrl+N opens.
         let before = window.read(|app| workspace.read(app).session.pages.len());
@@ -7080,8 +7098,9 @@ mod view_tests {
         assert_eq!(back.size, size(scaled(28.), scaled(28.)));
         assert_eq!(forward.size, size(scaled(28.), scaled(28.)));
         let nav_y = (scaled(40.) - px(1.) - scaled(28.)) / 2.;
-        assert_eq!(back.origin, point(scaled(14.), nav_y));
-        assert_eq!(forward.origin, point(scaled(44.), nav_y));
+        // Sidebar padding 8 + header padding 4 + Q tile 22 + gap 8 = 42.
+        assert_eq!(back.origin, point(scaled(42.), nav_y));
+        assert_eq!(forward.origin, point(scaled(72.), nav_y));
         // The scale is process-wide; leave it as the rest of the suite
         // expects to find it.
         quire_gpui::ui_scale::set(1.);
@@ -7122,20 +7141,26 @@ mod view_tests {
         );
         let window_width = window.update(|window, _| window.bounds().size.width);
         assert_eq!(close.origin.x + close.size.width, window_width - px(7.));
-        // The unified 40px bar opens with the history arrows (the sidebar
-        // toggle moved into the sidebar's own top row, ZCode-style).
+        // The history arrows share the sidebar's own 40px top row with the
+        // workspace mark and the toggle; the content bar starts right of it.
         let (back, forward) = (
             control(window, "navigate-back"),
             control(window, "navigate-forward"),
         );
+        let bar = control(window, "content-navigation");
         assert_eq!(back.size, size(px(28.), px(28.)));
         assert_eq!(forward.size, size(px(28.), px(28.)));
-        assert_eq!(back.origin, point(px(14.), px(5.5)));
-        assert_eq!(forward.origin, point(px(44.), px(5.5)));
-        let toggle = control(window, "sidebar-toggle");
+        assert_eq!(back.origin.y, px(6.));
+        assert_eq!(forward.origin, point(back.origin.x + px(30.), px(6.)));
         assert!(
-            toggle.origin.y > px(40.),
-            "the toggle now sits in the sidebar header below the bar"
+            back.origin.x + back.size.width < bar.origin.x,
+            "the arrows are inside the sidebar, not the content bar"
+        );
+        let toggle = control(window, "sidebar-toggle");
+        assert_eq!(toggle.origin.y, px(6.));
+        assert!(
+            toggle.origin.x < bar.origin.x,
+            "the toggle is inside the sidebar header"
         );
 
         // The test platform has no caption machinery, so a click on these
@@ -32910,44 +32935,7 @@ impl Render for Workspace {
                 )
                 .into_any_element()
         };
-        let content_column = div()
-            .id("content-column")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            // The history slide offsets the body by 16px while it runs; the
-            // clip keeps it from painting over the sidebar or the top bar.
-            .overflow_hidden()
-            .child({
-                let body = div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(page_content);
-                if let Some((key, forward)) = navigation_slide {
-                    // Back slides the new view in from the right, forward
-                    // from the left: the motion points the way the history
-                    // moved, so "going back" is legible without reading the
-                    // breadcrumb.
-                    let enter_from = if forward { -16. } else { 16. };
-                    body.with_animation(
-                        ("content-navigation-slide", key),
-                        Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
-                        move |body, progress| {
-                            body.relative()
-                                .left(px(enter_from * (1. - progress)))
-                                .opacity(progress)
-                        },
-                    )
-                    .into_any_element()
-                } else {
-                    body.into_any_element()
-                }
-            });
-        div()
+        let root = div()
             .key_context("Quire")
             .size_full()
             .relative()
@@ -33062,6 +33050,13 @@ impl Render for Workspace {
                         ),
                 )
             })
+            ;
+        // The content chrome (top bar, format bar, find bar...) belongs to the
+        // right-hand column only, so the sidebar is a full-height rail from
+        // y=0 and is never cut by a window-wide bar.
+        let content_bars = div()
+            .flex_col()
+            .flex_shrink_0()
             .child(
                 div()
                     .id("top-bar")
@@ -33077,54 +33072,8 @@ impl Render for Workspace {
                     // The whole bar drags the window; interactive children call
                     // `occlude()` so their own hitboxes and caption areas win.
                     .window_control_area(WindowControlArea::Drag)
-                    // The sidebar toggle is gone from this bar (user request):
-                    // it lives in the sidebar's own top row, and the bar's left
-                    // side is now the history arrows, exactly like ZCode's.
-                    .child(
-                        div()
-                            .ml(px(6.))
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .child(
-                                chrome_button(
-                                    "navigate-back",
-                                    "chevron-left",
-                                    "返回 · Alt+←",
-                                    28.,
-                                    15.,
-                                    muted,
-                                    6.,
-                                    can_go_back,
-                                    &p,
-                                    None,
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.navigate_page_history(false, window, cx);
-                                })),
-                            )
-                            .child(
-                                chrome_button(
-                                    "navigate-forward",
-                                    "chevron-right",
-                                    "前进 · Alt+→",
-                                    28.,
-                                    15.,
-                                    muted,
-                                    6.,
-                                    can_go_forward,
-                                    &p,
-                                    None,
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.navigate_page_history(true, window, cx);
-                                })),
-                            ),
-                    )
-                    // The bar's middle is the page itself: a folder glyph and
-                    // the page title (or the organizer section's name), with a
-                    // trailing ellipsis that opens the same page options menu
-                    // the ⋯ button used to expose.
+                    // History arrows live in the sidebar's own top row, and
+                    // the route/options live here in the content-only bar.
                     .child(
                         div()
                             .id("top-bar-route")
@@ -33139,49 +33088,56 @@ impl Render for Workspace {
                             .child(crate::icons::icon("folder", 16., muted))
                             .child(
                                 div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(Palette::color(&p.fg))
-                                    .child(if self.theme_picker_open {
-                                        "设置".to_owned()
-                                    } else if self.organizer_open {
-                                        if self.organizer_tasks {
-                                            "任务".to_owned()
-                                        } else {
-                                            "笔记".to_owned()
-                                        }
-                                    } else if self.session.page.title.trim().is_empty() {
-                                        "未命名".to_owned()
-                                    } else {
-                                        self.session.page.title.clone()
-                                    }),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .flex_none()
+                                    .max_w(px(720.))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .truncate()
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(Palette::color(&p.fg))
+                                            .child(if self.theme_picker_open {
+                                                "设置".to_owned()
+                                            } else if self.organizer_open {
+                                                if self.organizer_tasks {
+                                                    "任务".to_owned()
+                                                } else {
+                                                    "笔记".to_owned()
+                                                }
+                                            } else if self.session.page.title.trim().is_empty() {
+                                                "未命名".to_owned()
+                                            } else {
+                                                self.session.page.title.clone()
+                                            }),
+                                    )
+                                    .child(
+                                        chrome_button(
+                                            "page-options-toggle",
+                                            "more-horizontal",
+                                            "页面选项",
+                                            28.,
+                                            15.,
+                                            muted,
+                                            6.,
+                                            true,
+                                            &p,
+                                            None,
+                                        )
+                                        .when(self.page_options_open, |button| {
+                                            button.bg(Palette::color(&p.elevated2))
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_page_options(window, cx);
+                                        })),
+                                    ),
                             ),
-                    )
-                    .child(
-                        chrome_button(
-                            "page-options-toggle",
-                            "more-horizontal",
-                            "页面选项",
-                            28.,
-                            15.,
-                            muted,
-                            6.,
-                            true,
-                            &p,
-                            None,
-                        )
-                        .mr(px(118.))
-                        .when(self.page_options_open, |button| {
-                            button.bg(Palette::color(&p.elevated2))
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_page_options(window, cx);
-                        })),
                     )
                     // Compact window controls: no divider, tight spacing.
                     .child(
@@ -33266,7 +33222,7 @@ impl Render for Workspace {
                                 .track_focus(&self.page_options_focus)
                                 .absolute()
                                 .top(px(40.))
-                                .right(px(168.))
+                                .left(px(60.))
                                 .w(px(720.))
                                 .flex_wrap()
                                 .flex()
@@ -33646,13 +33602,51 @@ impl Render for Workspace {
                                 .child("完成"),
                         ),
                 )
-            })
-            .child(
-                div()
+            });
+        let content_column = div()
+            .id("content-column")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            // The history slide offsets the body by 16px while it runs; the
+            // clip keeps it from painting over the sidebar or the top bar.
+            .overflow_hidden()
+            .child(content_bars)
+            .child({
+                let body = div()
                     .flex()
                     .flex_1()
+                    .min_w_0()
                     .min_h_0()
-                    .when(self.sidebar_open || sidebar_transition.is_some(), |body| {
+                    .child(page_content);
+                if let Some((key, forward)) = navigation_slide {
+                    // Back slides the new view in from the right, forward
+                    // from the left: the motion points the way the history
+                    // moved, so "going back" is legible without reading the
+                    // breadcrumb.
+                    let enter_from = if forward { -16. } else { 16. };
+                    body.with_animation(
+                        ("content-navigation-slide", key),
+                        Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
+                        move |body, progress| {
+                            body.relative()
+                                .left(px(enter_from * (1. - progress)))
+                                .opacity(progress)
+                        },
+                    )
+                    .into_any_element()
+                } else {
+                    body.into_any_element()
+                }
+            });
+        root.child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .when(self.sidebar_open || sidebar_transition.is_some(), |body| {
                         let sidebar = div()
                             .id("sidebar-panel")
                             .debug_selector(|| "sidebar-panel".to_owned())
@@ -33675,10 +33669,15 @@ impl Render for Workspace {
                                     .flex()
                                     .items_center()
                                     .gap(px(8.))
-                                    // ZCode's left rail top row: the app mark on
-                                    // the left, the sidebar toggle on the right.
-                                    // The mark is the workspace's initial in the
-                                    // accent tile the header used to carry.
+                                    .border_b_1()
+                                    .border_color(Palette::color(&p.border))
+                                    .window_control_area(WindowControlArea::Drag)
+                                    // ZCode's left rail top row: the app mark,
+                                    // the history arrows, then the sidebar
+                                    // toggle on the right. The sidebar is a
+                                    // full-height rail, so this row is its own
+                                    // 40px head rather than a slice of a
+                                    // window-wide bar.
                                     .child(
                                         div()
                                             .size(px(22.))
@@ -33691,6 +33690,46 @@ impl Render for Workspace {
                                             .font_weight(FontWeight::BOLD)
                                             .text_size(px(12.))
                                             .child("Q"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(2.))
+                                            .child(
+                                                chrome_button(
+                                                    "navigate-back",
+                                                    "chevron-left",
+                                                    "返回 · Alt+←",
+                                                    28.,
+                                                    15.,
+                                                    muted,
+                                                    6.,
+                                                    can_go_back,
+                                                    &p,
+                                                    None,
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.navigate_page_history(false, window, cx);
+                                                })),
+                                            )
+                                            .child(
+                                                chrome_button(
+                                                    "navigate-forward",
+                                                    "chevron-right",
+                                                    "前进 · Alt+→",
+                                                    28.,
+                                                    15.,
+                                                    muted,
+                                                    6.,
+                                                    can_go_forward,
+                                                    &p,
+                                                    None,
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.navigate_page_history(true, window, cx);
+                                                })),
+                                            ),
                                     )
                                     .child(div().flex_1())
                                     .child(
