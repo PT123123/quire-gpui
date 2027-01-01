@@ -397,7 +397,6 @@ enum SidebarGlyph {
     TodoCheck,
     ChevronRight,
     ChevronDown,
-    NewTask,
 }
 
 fn sidebar_glyph(glyph: SidebarGlyph, color: Hsla, size: Pixels) -> impl IntoElement {
@@ -408,7 +407,7 @@ fn sidebar_glyph(glyph: SidebarGlyph, color: Hsla, size: Pixels) -> impl IntoEle
             let sx = size.width / 24.;
             let sy = size.height / 24.;
             let point_at = |x: f32, y: f32| point(origin.x + sx * x, origin.y + sy * y);
-            let mut path = PathBuilder::stroke(px(1.8));
+            let mut path = PathBuilder::stroke(px(1.5));
             match glyph {
                 SidebarGlyph::Search => {
                     path.move_to(point_at(11., 4.));
@@ -471,36 +470,6 @@ fn sidebar_glyph(glyph: SidebarGlyph, color: Hsla, size: Pixels) -> impl IntoEle
                     path.move_to(point_at(4., 8.));
                     path.line_to(point_at(12., 16.));
                     path.line_to(point_at(20., 8.));
-                }
-                SidebarGlyph::NewTask => {
-                    // ZCode's new-task mark: a speech bubble with a tail at the
-                    // lower left and a plus punched through the middle. The
-                    // corners are rounded with short diagonal runs (gpui's
-                    // PathBuilder only takes a single control point per
-                    // curve_to, so a true arc is overkill at 18px).
-                    let corner = |path: &mut PathBuilder, x: f32, y: f32, cx: f32, cy: f32| {
-                        path.line_to(point_at(x, y));
-                        path.curve_to(point_at(cx, cy), point_at(x + (cx - x) * 0.4, y + (cy - y) * 0.4));
-                    };
-                    path = PathBuilder::stroke(px(1.7));
-                    path.move_to(point_at(7.5, 4.));
-                    path.line_to(point_at(17.5, 4.));
-                    corner(&mut path, 20., 4., 21.5, 6.5);
-                    path.line_to(point_at(21.5, 9.));
-                    corner(&mut path, 21.5, 15., 21.5, 16.5);
-                    path.line_to(point_at(19.5, 18.));
-                    path.line_to(point_at(9.5, 18.));
-                    path.line_to(point_at(5.5, 21.25));
-                    path.line_to(point_at(5.5, 18.));
-                    path.line_to(point_at(4.5, 18.));
-                    corner(&mut path, 1.5, 12., 1.5, 9.5);
-                    path.line_to(point_at(1.5, 6.5));
-                    corner(&mut path, 6.5, 4., 7.5, 4.);
-                    path.close();
-                    path.move_to(point_at(11.5, 8.25));
-                    path.line_to(point_at(11.5, 13.75));
-                    path.move_to(point_at(8.75, 11.));
-                    path.line_to(point_at(14.25, 11.));
                 }
             }
             path.build().expect("static sidebar glyph path")
@@ -4859,8 +4828,8 @@ mod view_tests {
 
     /// The ZCode-shaped rail: a complete full-height column from y=0 whose own
     /// 40px top row holds the workspace mark and the history arrows, with the
-    /// new-task row and Ctrl+N hint below it. The content bar starts at the
-    /// rail's right edge, so nothing cuts across the sidebar.
+    /// organizer entries right below it. The content bar starts at the rail's
+    /// right edge, so nothing cuts across the sidebar.
     #[gpui::test]
     fn the_sidebar_header_is_the_zcode_rail(cx: &mut TestAppContext) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-rail-zcode");
@@ -4873,9 +4842,13 @@ mod view_tests {
         let sidebar = window
             .debug_bounds("sidebar-panel")
             .expect("the sidebar panel must be laid out");
-        let new_task = window
-            .debug_bounds("sidebar-new-task")
-            .expect("the new-task row must be laid out");
+        let notes = window
+            .debug_bounds("sidebar-organizer-notes")
+            .expect("the notes row must be laid out");
+        assert!(
+            window.debug_bounds("add-page").is_none(),
+            "the standalone new-page row is gone; Ctrl+N and the context menu create pages"
+        );
         let bar = window
             .debug_bounds("content-navigation")
             .expect("the unified bar is laid out");
@@ -4895,8 +4868,8 @@ mod view_tests {
             "the toggle lives inside the sidebar header, past the workspace mark"
         );
         assert!(
-            new_task.origin.y >= toggle.origin.y,
-            "the new-task row hangs below the header row"
+            notes.origin.y >= toggle.origin.y,
+            "the organizer rows hang below the header row"
         );
         assert!(
             toggle.origin.x >= sidebar.origin.x
@@ -4924,14 +4897,12 @@ mod view_tests {
             forward.origin.x > back.origin.x + back.size.width,
             "forward follows back"
         );
-        // Clicking the rail row adds a page, the same door Ctrl+N opens.
-        let before = window.read(|app| workspace.read(app).session.pages.len());
-        window.simulate_click(center(new_task), gpui::Modifiers::none());
+        // Clicking the notes entry opens the organizer, as before.
+        window.simulate_click(center(notes), gpui::Modifiers::none());
         window.run_until_parked();
-        let after = window.read(|app| workspace.read(app).session.pages.len());
         assert!(
-            after > before,
-            "clicking the new-task row must add a page ({before} -> {after})"
+            window.read(|app| workspace.read(app).organizer_open),
+            "clicking the notes row must open the organizer"
         );
     }
 
@@ -7097,7 +7068,9 @@ mod view_tests {
         let scaled = quire_gpui::ui_scale::px;
         assert_eq!(back.size, size(scaled(28.), scaled(28.)));
         assert_eq!(forward.size, size(scaled(28.), scaled(28.)));
-        let nav_y = (scaled(40.) - px(1.) - scaled(28.)) / 2.;
+        // No bottom border on the sidebar header now, so the 40px row centers
+        // the arrows without the old 1px border compensation.
+        let nav_y = (scaled(40.) - scaled(28.)) / 2.;
         // Sidebar padding 8 + header padding 4 + Q tile 22 + gap 8 = 42.
         assert_eq!(back.origin, point(scaled(42.), nav_y));
         assert_eq!(forward.origin, point(scaled(72.), nav_y));
@@ -27749,6 +27722,11 @@ impl Render for Workspace {
         let muted = Palette::color(&p.muted);
         let accent = Palette::color(&p.accent);
         let elevated = Palette::color(&p.elevated);
+        // Sidebar washes are foreground-tinted: a soft white lift in dark
+        // themes, a soft ink wash in light ones. Tinting with `bg` used to
+        // darken the rail into a black smudge on hover and selection.
+        let sidebar_hover = Palette::color(&p.fg).opacity(if p.light { 0.045 } else { 0.07 });
+        let sidebar_active = Palette::color(&p.fg).opacity(if p.light { 0.085 } else { 0.12 });
         // Breadcrumb path for the top bar
         let organizer_selection_visible = self.organizer_open
             && !self.theme_picker_open
@@ -28598,15 +28576,16 @@ impl Render for Workspace {
                 };
                 div()
                     .id(ElementId::named_usize("page", page_id.0 as usize))
-                    .h(px(30.))
+                    .h(px(28.))
                     .pl(px(8. + depth as f32 * 12.))
                     .pr(px(8.))
                     .flex()
                     .items_center()
-                    .rounded(px(5.))
-                    .when(selected, |row| row.bg(rgba(0xffffff14)).text_color(accent))
+                    .gap(px(8.))
+                    .rounded(px(6.))
+                    .when(selected, |row| row.bg(sidebar_active).text_color(text))
                     .when(!selected, |row| row.text_color(muted))
-                    .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.24)))
+                    .hover(|row| row.bg(sidebar_hover))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -28631,8 +28610,8 @@ impl Render for Workspace {
                     .child(
                         div()
                             .id(ElementId::named_usize("expand-page", page_id.0 as usize))
-                            .w(px(16.))
-                            .h(px(16.))
+                            .w(px(18.))
+                            .h(px(18.))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
@@ -28646,8 +28625,8 @@ impl Render for Workspace {
                             })
                             .child(
                                 div()
-                                    .w(px(16.))
-                                    .h(px(16.))
+                                    .w(px(18.))
+                                    .h(px(18.))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -28662,7 +28641,7 @@ impl Render for Workspace {
                                             SidebarGlyph::Search // placeholder, won't render without has_children
                                         },
                                         muted,
-                                        px(16.),
+                                        px(14.),
                                     ))
                                     .when(!has_children, |d| d.invisible()),
                             ),
@@ -28676,15 +28655,7 @@ impl Render for Workspace {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.activate_page(page_id, window, cx)
                             }))
-                            .child(format!(
-                                "{}  {}",
-                                if page.icon.is_empty() {
-                                    "▤"
-                                } else {
-                                    &page.icon
-                                },
-                                page.title
-                            )),
+                            .child(page.title.clone()),
                     )
             })
             .collect::<Vec<_>>();
@@ -28701,15 +28672,15 @@ impl Render for Workspace {
                     .id(SharedString::from(format!("favorite-nav-{}", page_id.0)))
                     .debug_selector(move || format!("favorite-nav-{}", page_id.0))
                     .h(px(28.))
-                    .px(px(8.))
+                    .pl(px(34.))
+                    .pr(px(8.))
                     .flex()
                     .items_center()
-                    .gap(px(7.))
-                    .rounded(px(5.))
+                    .rounded(px(6.))
                     .cursor_pointer()
-                    .when(selected, |row| row.bg(rgba(0xffffff14)).text_color(accent))
+                    .when(selected, |row| row.bg(sidebar_active).text_color(text))
                     .when(!selected, |row| row.text_color(muted))
-                    .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.24)))
+                    .hover(|row| row.bg(sidebar_hover))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -28719,7 +28690,6 @@ impl Render for Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_page(page_id, window, cx)
                     }))
-                    .child("★")
                     .child(page.title.clone())
             })
             .collect::<Vec<_>>();
@@ -28741,14 +28711,14 @@ impl Render for Workspace {
                     .id(SharedString::from(format!("recent-nav-{}", page_id.0)))
                     .debug_selector(move || format!("recent-nav-{}", page_id.0))
                     .h(px(28.))
-                    .px(px(8.))
+                    .pl(px(34.))
+                    .pr(px(8.))
                     .flex()
                     .items_center()
-                    .gap(px(7.))
-                    .rounded(px(5.))
+                    .rounded(px(6.))
                     .cursor_pointer()
                     .text_color(muted)
-                    .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.24)))
+                    .hover(|row| row.bg(sidebar_hover))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -28758,7 +28728,6 @@ impl Render for Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_page(page_id, window, cx)
                     }))
-                    .child("◷")
                     .child(title)
             })
             .collect::<Vec<_>>();
@@ -33666,11 +33635,10 @@ impl Render for Workspace {
                                     .id("sidebar-workspace-header")
                                     .h(px(40.))
                                     .px(px(4.))
+                                    .mb(px(4.))
                                     .flex()
                                     .items_center()
                                     .gap(px(8.))
-                                    .border_b_1()
-                                    .border_color(Palette::color(&p.border))
                                     .window_control_area(WindowControlArea::Drag)
                                     // ZCode's left rail top row: the app mark,
                                     // the history arrows, then the sidebar
@@ -33759,60 +33727,6 @@ impl Render for Workspace {
                                         }),
                                     ),
                             )
-                            // ZCode's "新建任务" row: same place, same weight —
-                            // a plus-in-a-bubble glyph, the label, and the
-                            // Ctrl+N hint flush right.
-                            .child(
-                                div()
-                                    .id("sidebar-new-task")
-                                    .debug_selector(|| "sidebar-new-task".to_owned())
-                                    .h(px(34.))
-                                    .px(px(8.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .rounded(px(5.))
-                                    .cursor_pointer()
-                                    .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.24)))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.add_page(window, cx)
-                                    }))
-                                    .child(
-                                        div()
-                                            .w(px(18.))
-                                            .h(px(18.))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(sidebar_glyph(
-                                                SidebarGlyph::NewTask,
-                                                muted,
-                                                px(18.),
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .text_size(px(13.))
-                                            .text_color(Palette::color(&p.fg).opacity(0.9))
-                                            .child("新建任务"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(muted)
-                                            .opacity(0.75)
-                                            .child("Ctrl+N"),
-                                    ),
-                            )
-                            // Separator: header vs clickable tabs
-                            .child(
-                                div()
-                                    .h(px(1.))
-                                    .bg(Palette::color(&p.border))
-                                    .mx(px(8.))
-                                    .my(px(4.)),
-                            )
                             .child(
                                 div()
                                     .id("sidebar-organizer-notes")
@@ -33821,7 +33735,8 @@ impl Render for Workspace {
                                     .px(px(8.))
                                     .flex()
                                     .items_center()
-                                    .rounded(px(5.))
+                                    .gap(px(8.))
+                                    .rounded(px(6.))
                                     .cursor_pointer()
                                     .text_color(if organizer_selection_visible && !self.organizer_tasks {
                                         text
@@ -33829,9 +33744,9 @@ impl Render for Workspace {
                                         Palette::color(&p.fg).opacity(0.78)
                                     })
                                     .when(organizer_selection_visible && !self.organizer_tasks, |row| {
-                                        row.bg(Palette::color(&p.elevated2).opacity(0.55))
+                                        row.bg(sidebar_active)
                                     })
-                                    .hover(|row| row.bg(Palette::color(&p.elevated2).opacity(0.45)))
+                                    .hover(|row| row.bg(sidebar_hover))
                                     .on_click(cx.listener(|this, _, window, cx| this.open_organizer_tab(false, true, window, cx)))
                                     .on_mouse_down(
                                         MouseButton::Right,
@@ -33841,9 +33756,10 @@ impl Render for Workspace {
                                     )
                                     .child(
                                         div()
-                                            .w(px(16.))
-                                            .h(px(16.))
+                                            .w(px(18.))
+                                            .h(px(18.))
                                             .flex()
+                                            .flex_shrink_0()
                                             .items_center()
                                             .justify_center()
                                             .child(sidebar_glyph(
@@ -33853,7 +33769,7 @@ impl Render for Workspace {
                                                 } else {
                                                     muted
                                                 },
-                                                px(16.),
+                                                px(15.),
                                             )),
                                     )
                                     .child(div().text_size(px(13.)).child("笔记")),
@@ -33866,7 +33782,8 @@ impl Render for Workspace {
                                     .px(px(8.))
                                     .flex()
                                     .items_center()
-                                    .rounded(px(5.))
+                                    .gap(px(8.))
+                                    .rounded(px(6.))
                                     .cursor_pointer()
                                     .text_color(if organizer_selection_visible && self.organizer_tasks {
                                         text
@@ -33874,9 +33791,9 @@ impl Render for Workspace {
                                         Palette::color(&p.fg).opacity(0.78)
                                     })
                                     .when(organizer_selection_visible && self.organizer_tasks, |row| {
-                                        row.bg(Palette::color(&p.elevated2).opacity(0.55))
+                                        row.bg(sidebar_active)
                                     })
-                                    .hover(|row| row.bg(Palette::color(&p.elevated2).opacity(0.45)))
+                                    .hover(|row| row.bg(sidebar_hover))
                                     .on_click(cx.listener(|this, _, window, cx| this.open_organizer_tab(true, true, window, cx)))
                                     .on_mouse_down(
                                         MouseButton::Right,
@@ -33886,9 +33803,10 @@ impl Render for Workspace {
                                     )
                                     .child(
                                         div()
-                                            .w(px(16.))
-                                            .h(px(16.))
+                                            .w(px(18.))
+                                            .h(px(18.))
                                             .flex()
+                                            .flex_shrink_0()
                                             .items_center()
                                             .justify_center()
                                             .child(sidebar_glyph(
@@ -33898,22 +33816,15 @@ impl Render for Workspace {
                                                 } else {
                                                     muted
                                                 },
-                                                px(16.),
+                                                px(15.),
                                             )),
                                     )
                                     .child(div().text_size(px(13.)).child("任务")),
                             )
-                            // Separator before page tree section
-                            .child(
-                                div()
-                                    .h(px(1.))
-                                    .bg(Palette::color(&p.border))
-                                    .mx(px(8.))
-                                    .my(px(6.)),
-                            )
                             .child(
                                 div()
                                     .id("page-list-scroll")
+                                    .mt(px(10.))
                                     .flex_1()
                                     .h_full()
                                     .overflow_y_scroll()
@@ -33922,25 +33833,24 @@ impl Render for Workspace {
                                             div()
                                                 .id("sidebar-favorites-toggle")
                                                 .debug_selector(|| "sidebar-favorites-toggle".to_owned())
-                                                .h(px(24.))
+                                                .h(px(26.))
                                                 .px(px(8.))
                                                 .flex()
                                                 .items_center()
-                                                .rounded(px(5.))
+                                                .gap(px(8.))
+                                                .rounded(px(6.))
                                                 .cursor_pointer()
-                                                .text_size(px(11.))
                                                 .text_color(muted)
-                                                .hover(|row| {
-                                                    row.bg(Palette::color(&p.bg).opacity(0.35))
-                                                })
+                                                .hover(|row| row.bg(sidebar_hover))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.toggle_favorites_collapsed(window, cx);
                                                 }))
                                                 .child(
                                                     div()
-                                                        .w(px(16.))
-                                                        .h(px(16.))
+                                                        .w(px(18.))
+                                                        .h(px(18.))
                                                         .flex()
+                                                        .flex_shrink_0()
                                                         .items_center()
                                                         .justify_center()
                                                         .child(sidebar_glyph(
@@ -33950,10 +33860,10 @@ impl Render for Workspace {
                                                                 SidebarGlyph::ChevronDown
                                                             },
                                                             muted,
-                                                            px(16.),
+                                                            px(14.),
                                                         )),
                                                 )
-                                                .child(div().text_size(px(13.)).child("收藏")),
+                                                .child(div().text_size(px(11.)).child("收藏")),
                                         )
                                         .when(!favorites_collapsed, |list| list.children(favorite_rows))
                                     })
@@ -33962,25 +33872,24 @@ impl Render for Workspace {
                                             div()
                                                 .id("sidebar-recents-toggle")
                                                 .debug_selector(|| "sidebar-recents-toggle".to_owned())
-                                                .h(px(24.))
+                                                .h(px(26.))
                                                 .px(px(8.))
                                                 .flex()
                                                 .items_center()
-                                                .rounded(px(5.))
+                                                .gap(px(8.))
+                                                .rounded(px(6.))
                                                 .cursor_pointer()
-                                                .text_size(px(11.))
                                                 .text_color(muted)
-                                                .hover(|row| {
-                                                    row.bg(Palette::color(&p.bg).opacity(0.35))
-                                                })
+                                                .hover(|row| row.bg(sidebar_hover))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.toggle_recents_collapsed(window, cx);
                                                 }))
                                                 .child(
                                                     div()
-                                                        .w(px(16.))
-                                                        .h(px(16.))
+                                                        .w(px(18.))
+                                                        .h(px(18.))
                                                         .flex()
+                                                        .flex_shrink_0()
                                                         .items_center()
                                                         .justify_center()
                                                         .child(sidebar_glyph(
@@ -33990,10 +33899,10 @@ impl Render for Workspace {
                                                                 SidebarGlyph::ChevronDown
                                                             },
                                                             muted,
-                                                            px(16.),
+                                                            px(14.),
                                                         )),
                                                 )
-                                                .child(div().text_size(px(13.)).child("最近")),
+                                                .child(div().text_size(px(11.)).child("最近")),
                                         )
                                         .when(!recents_collapsed, |list| list.children(recent_rows))
                                     })
@@ -34003,15 +33912,13 @@ impl Render for Workspace {
                                             .debug_selector(|| "sidebar-search".to_owned())
                                             .h(px(28.))
                                             .px(px(8.))
-                                            .mt(px(6.))
                                             .flex()
                                             .items_center()
-                                            .rounded(px(5.))
+                                            .gap(px(8.))
+                                            .rounded(px(6.))
                                             .cursor_pointer()
                                             .text_color(muted)
-                                            .hover(|row| {
-                                                row.bg(Palette::color(&p.bg).opacity(0.3))
-                                            })
+                                            .hover(|row| row.bg(sidebar_hover))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.open_search(&SearchPages, window, cx);
                                             }))
@@ -34023,27 +33930,20 @@ impl Render for Workspace {
                                             )
                                             .child(
                                                 div()
-                                                    .w(px(16.))
-                                                    .h(px(16.))
+                                                    .w(px(18.))
+                                                    .h(px(18.))
                                                     .flex()
+                                                    .flex_shrink_0()
                                                     .items_center()
                                                     .justify_center()
                                                     .child(sidebar_glyph(
                                                         SidebarGlyph::Search,
                                                         muted,
-                                                        px(16.),
+                                                        px(15.),
                                                     )),
                                             )
                                             .child(div().text_size(px(13.)).child("搜索"))
                                             .child(div().flex_1()),
-                                    )
-                                    // Separator: Organizer tabs / search vs page tree
-                                    .child(
-                                        div()
-                                            .h(px(1.))
-                                            .bg(Palette::color(&p.border))
-                                            .mx(px(8.))
-                                            .my(px(6.)),
                                     )
                                     // Page tree section header (non-clickable)
                                     .child(
@@ -34052,7 +33952,7 @@ impl Render for Workspace {
                                             .debug_selector(|| "workspace-root-drop-target".to_owned())
                                             .h(px(24.))
                                             .px(px(8.))
-                                            .mt(px(6.))
+                                            .mt(px(10.))
                                             .flex()
                                             .items_center()
                                             .text_size(px(11.))
@@ -34072,25 +33972,7 @@ impl Render for Workspace {
                                             })
                                             .child("工作区"),
                                     )
-                                    .children(page_rows)
-                                    .child(
-                                        div()
-                                            .id("add-page")
-                                            .h(px(30.))
-                                            .px(px(8.))
-                                            .flex()
-                                            .items_center()
-                                            .rounded(px(5.))
-                                            .cursor_pointer()
-                                            .text_color(muted)
-                                            .hover(|row| {
-                                                row.bg(Palette::color(&p.bg).opacity(0.24))
-                                            })
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.add_page(window, cx)
-                                            }))
-                                            .child("＋  新建页面"),
-                                    ),
+                                    .children(page_rows),
                             )
                             // Settings sits at the very bottom (Notion /
                             // FlowUs placement), pinned under the tree scroll.
@@ -34102,7 +33984,8 @@ impl Render for Workspace {
                                     .mb(px(4.))
                                     .flex()
                                     .items_center()
-                                    .rounded(px(5.))
+                                    .gap(px(8.))
+                                    .rounded(px(6.))
                                     .cursor_pointer()
                                     .text_color(if self.theme_picker_open {
                                         text
@@ -34110,9 +33993,9 @@ impl Render for Workspace {
                                         muted
                                     })
                                     .when(self.theme_picker_open, |row| {
-                                        row.bg(Palette::color(&p.elevated2).opacity(0.55))
+                                        row.bg(sidebar_active)
                                     })
-                                    .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.3)))
+                                    .hover(|row| row.bg(sidebar_hover))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_theme_picker(window, cx);
                                     }))
@@ -34124,15 +34007,16 @@ impl Render for Workspace {
                                     )
                                     .child(
                                         div()
-                                            .w(px(16.))
-                                            .h(px(16.))
+                                            .w(px(18.))
+                                            .h(px(18.))
                                             .flex()
+                                            .flex_shrink_0()
                                             .items_center()
                                             .justify_center()
                                             .child(sidebar_glyph(
                                                 SidebarGlyph::Settings,
                                                 muted,
-                                                px(16.),
+                                                px(15.),
                                             )),
                                     )
                                     .child(div().text_size(px(13.)).child("设置")),
