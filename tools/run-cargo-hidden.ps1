@@ -1,17 +1,24 @@
 param(
-    [Parameter(ValueFromRemainingArguments = $true)]
-    [string[]]$CargoArgs
+    [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+    [string[]]$CargoArgs,
+    [string]$WorkingDirectory = ""
 )
 
 # Run an arbitrary cargo subcommand without creating a console window.
 # This is for validation/build commands (check, build, clippy, ...) that are
 # not covered by the test-only wrapper. Tests still go through
 # tools\run-tests-hidden.ps1, which also passes CreateNoWindow=true.
+# Usage: run-cargo-hidden.ps1 [-WorkingDirectory PATH] <cargo-args...>
 $ErrorActionPreference = "Stop"
 if (-not $CargoArgs -or $CargoArgs.Count -eq 0) {
     throw "usage: run-cargo-hidden.ps1 <cargo-args...>"
 }
 $repoPath = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
+$workPath = if ($WorkingDirectory) {
+    (Resolve-Path -LiteralPath $WorkingDirectory).Path
+} else {
+    $repoPath
+}
 $cargoPath = (Get-Command cargo.exe -ErrorAction Stop).Source
 
 $startInfo = New-Object System.Diagnostics.ProcessStartInfo
@@ -24,7 +31,7 @@ $startInfo.Arguments = ($CargoArgs | ForEach-Object {
         $_
     }
 }) -join ' '
-$startInfo.WorkingDirectory = $repoPath
+$startInfo.WorkingDirectory = $workPath
 $startInfo.UseShellExecute = $false
 # WindowStyle is ignored with UseShellExecute=false; this is the flag that
 # actually keeps cargo (and its rustc/test children) from creating a console.

@@ -47,6 +47,9 @@ $startInfo.RedirectStandardOutput = $true
 $startInfo.RedirectStandardError = $true
 $startInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
 $startInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+# A test run must not inspect or modify the machine's firewall or trigger
+# its UAC prompt. core::services::sync::firewall honours this marker.
+$startInfo.EnvironmentVariables["QUIRE_TESTING"] = "1"
 
 $process = New-Object System.Diagnostics.Process
 $process.StartInfo = $startInfo

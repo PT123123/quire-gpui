@@ -23,6 +23,14 @@ pub fn board_view_key(page: u64) -> String {
     format!("gpui.board.view.{page}")
 }
 
+/// Local presentation preference for the same board data. "canvas" is the
+/// spatial node graph; "outline" is the Mubu-like text flow derived from the
+/// same nodes and directed edges. It is per page and shell-local, like the
+/// show-as-board preference above.
+pub fn board_layout_key(page: u64) -> String {
+    format!("gpui.board.layout.{page}")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NodeRect {
     pub x: f32,

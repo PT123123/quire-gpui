@@ -530,3 +530,10 @@
 - 新行为：测试入口设 `CreateNoWindow = $true`；新增 `tools/run-cargo-hidden.ps1` 供 `cargo check/build/fmt/clippy` 使用，同样不创建控制台并隐藏窗口；`AGENTS.md` 禁止再从可见控制台直接验证型 cargo。应用内已有的 `system_palette_id` `reg` 子进程仍使用 `CREATE_NO_WINDOW`。
 - 理由：用户 2027-01-02 反馈测试仍连续弹出没有意义的 CMD/终端窗口，要求以后测试不再弹窗。
 - 验收：用一个独立 PowerShell 观察器每 10ms 调用 `EnumWindows`，只统计检查开始后出现的新窗口（忽略检查开始前就存在的 Windows Terminal 自身 UI）。通过测试入口运行会调用 `reg` 的调色板测试、完整 lib 81 项、完整 bin 串行 169 项（163 过 / 6 个既有失败），以及通过新入口运行 `check --all-targets`，监控结果均为 `VISIBLE_CONSOLE_LIKE=0`、`ALL_NEW_VISIBLE=0`。这次改的是验证工具和约定，不改变应用运行行为，也不重新发版。
+
+## 画板成为页面级对象，并补齐节点与大纲呈现（2027-01-02）
+
+- 旧行为：画板只能在进入某个文档页后再从标题栏的“画板”按钮打开；目录里没有画板类型，也没有“新建画板”的入口，只能先建普通页面再点开画板。画板节点只能从已有页面中逐个挑选，绑错页面时只能删掉节点重加（会丢位置和连线）；没有文字流/大纲式呈现。标题栏“画板”按钮本身仍保留，但它是唯一入口。
+- 新行为：**画板是一种页面视图**。工作区 `＋` 打开统一创建菜单（新建页面/新建画板），页面右键有“新建子画板”，命令面板有“新建画板”。新建画板会创建一个普通页面并挂上 core board，打开后直接是画板模式；该页面在页面树/收藏/最近中与普通页同级，保留标题、父子层级、收藏、锁定、搜索和删除，并带一个画板标记。`＋ 新建节点` 打开带名称输入和已有页面列表的面板：输入名称会创建子页面并立即绑定成节点，新建后仍在画板；下方列表可绑定已有页面。选中节点后可用“绑定页面”换绑，core 的 `BoardCatalog::set_node_page` 保持节点 UUID、形状、网格位置和全部连线，只写一条 `BoardNodeSet`。工具栏可在“画布”和“大纲”之间切换：大纲用画布顺序取根、把有向边变成缩进层级，节点标题和页面首段正文可以换行，页面已删除的节点/环/不可达节点仍然显示，不会消失。节点仍必须绑定一个页面；没有引入脱离页面的自由节点。
+- 理由：用户 2027-01-02 反馈“画板也应该像是页面一样，有相同的权重，可以放在目录中，而不是进入页面后在标题栏点画板”，并要求补齐添加页面时添加画板、新建节点、绑定页面以及幕布式展现方式。把画板放进现有页面树而不是再造一棵树，能让标题、层级、收藏、锁定、搜索、删除和拖拽/缩进直接复用并保持两边一致；节点必须有页面则保持现有 core 共享模型和同步格式不变。
+- 验收：core 新增的 `rebinding_a_node_keeps_identity_edges_and_rejects_duplicates`、`board_node_pages_and_rebinding_preserve_identity_edges_and_parent` 通过；GPUI 新增 `board_outline_rows_follow_edges_and_keep_cycles_visible`、`a_board_is_created_as_a_page_from_the_workspace_add_menu`、`a_board_picker_creates_a_node_page_and_rebinds_without_losing_edges`、`a_board_outline_is_the_same_graph_in_wrapping_rows`，覆盖从目录创建、页面树标记、创建节点页、换绑保留边/位置/形状、大纲根/子/环和布局切换。core 全套 334 lib + 22 backup + 3 board + 9 find + 70 markdown + 18 search + 52 storage 全绿；GPUI lib 82 项全绿，bin 串行 173 项中 167 过 / 6 个既有跨块拖选/导轨失败。本轮只改 GPUI 桌面端；同步线协议未变，Android 可继续同步这些页面和画板行，但 Android 的画板一等入口尚未跟进。

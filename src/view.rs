@@ -12,7 +12,7 @@ use quire_core::core::{
     types::{Block, BlockId, BlockKind, ColorKind, Lang, Mark, MarkKind},
 };
 use quire_gpui::board::{
-    NODE_CELL_HEIGHT, NODE_CELL_WIDTH, board_view_key,
+    NODE_CELL_HEIGHT, NODE_CELL_WIDTH, board_layout_key, board_view_key,
 };
 use quire_gpui::buffer::Buffer;
 use quire_gpui::session::Session;
@@ -550,6 +550,7 @@ enum PaletteCommand {
     Undo,
     Redo,
     NewPage,
+    NewBoard,
     SearchPages,
     ToggleSidebar,
     ToggleTheme,
@@ -847,6 +848,10 @@ const MENU_ROW_HEIGHT: f32 = 38.;
 const MENU_PANEL_PADDING: f32 = 8.;
 const MENU_GAP: f32 = 2.;
 const MENU_RULE_HEIGHT: f32 = 9.;
+/// Page context rows in visual order. Action 10 ("new child board") sits
+/// beside the new-child-page row, so keyboard selection cannot use the row
+/// index as the action code.
+const PAGE_CONTEXT_ACTION_ORDER: [usize; 11] = [0, 1, 10, 2, 3, 4, 5, 6, 7, 8, 9];
 
 /// Shared chrome for every pop-up menu (sidebar/page/block/organizer): an
 /// elevated card, inset pill rows with a leading glyph, hairline rules and a
@@ -894,6 +899,96 @@ fn selection_range<T: Copy + Eq + std::hash::Hash>(
     let start = anchor_index.min(target_index);
     let end = anchor_index.max(target_index);
     visible[start..=end].iter().copied().collect()
+}
+
+/// The Mubu-like outline is a presentation of the same directed graph:
+/// incoming edges become indentation, roots come first in their canvas order,
+/// and cycles/unreachable nodes follow as top-level rows instead of vanishing.
+fn board_outline_rows(board: &Board) -> Vec<(usize, u32)> {
+    let nodes = &board.nodes;
+    if nodes.is_empty() {
+        return Vec::new();
+    }
+    let mut ordered = (0..nodes.len()).collect::<Vec<_>>();
+    ordered.sort_by(|left, right| {
+        let left = &nodes[*left];
+        let right = &nodes[*right];
+        (left.row, left.col, left.uuid.as_str()).cmp(&(
+            right.row,
+            right.col,
+            right.uuid.as_str(),
+        ))
+    });
+    let index = nodes
+        .iter()
+        .enumerate()
+        .map(|(position, node)| (node.uuid.as_str(), position))
+        .collect::<HashMap<_, _>>();
+    let mut children = vec![Vec::<usize>::new(); nodes.len()];
+    let mut incoming = vec![0u32; nodes.len()];
+    for edge in &board.edges {
+        let (Some(from), Some(to)) = (
+            index.get(edge.from.as_str()).copied(),
+            index.get(edge.to.as_str()).copied(),
+        ) else {
+            continue;
+        };
+        if from == to {
+            continue;
+        }
+        children[from].push(to);
+        incoming[to] = incoming[to].saturating_add(1);
+    }
+    let rank = {
+        let mut rank = vec![0usize; nodes.len()];
+        for (position, node) in ordered.iter().enumerate() {
+            rank[*node] = position;
+        }
+        rank
+    };
+    for row in &mut children {
+        row.sort_by_key(|node| rank[*node]);
+        row.dedup();
+    }
+
+    let mut rows = Vec::with_capacity(nodes.len());
+    let mut visited = vec![false; nodes.len()];
+    let walk = |root: usize,
+                    depth: u32,
+                    rows: &mut Vec<(usize, u32)>,
+                    visited: &mut [bool]| {
+        let mut stack = vec![(root, depth)];
+        while let Some((node, depth)) = stack.pop() {
+            if visited[node] {
+                continue;
+            }
+            visited[node] = true;
+            rows.push((node, depth));
+            for child in children[node].iter().rev() {
+                if !visited[*child] {
+                    stack.push((*child, depth.saturating_add(1)));
+                }
+            }
+        }
+    };
+    let roots = ordered
+        .iter()
+        .copied()
+        .filter(|node| incoming[*node] == 0)
+        .collect::<Vec<_>>();
+    for root in roots {
+        if !visited[root] {
+            walk(root, 0, &mut rows, &mut visited);
+        }
+    }
+    // Cycles have no zero-incoming root; show each unvisited component from
+    // its earliest canvas node so no node is lost in the outline.
+    for &node in &ordered {
+        if !visited[node] {
+            walk(node, 0, &mut rows, &mut visited);
+        }
+    }
+    rows
 }
 
 fn menu_hairline(palette: &Palette) -> Hsla {
@@ -2005,7 +2100,7 @@ mod view_tests {
         Block, BlockId, BlockKind, ColorKind, Lang, Mark, MarkKind, OrderKey, Page, PageFont,
         PageId,
     };
-    use quire_gpui::board::board_view_key;
+    use quire_gpui::board::{board_layout_key, board_view_key};
     use std::collections::HashSet;
     use std::path::Path;
     use std::time::{Duration, Instant};
@@ -2928,6 +3023,388 @@ mod view_tests {
         );
     }
 
+    #[test]
+    fn board_outline_rows_follow_edges_and_keep_cycles_visible() {
+        let mut board = quire_core::core::board::Board {
+            uuid: "board".into(),
+            page: PageId(1),
+            rev: "1-desk".into(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+        };
+        let node = |uuid: &str, page: u64, col: u32, row: u32| {
+            quire_core::core::board::BoardNode {
+                uuid: uuid.into(),
+                board: "board".into(),
+                page: PageId(page),
+                shape: BoardShape::Rectangle,
+                col,
+                row,
+                rev: "2-desk".into(),
+            }
+        };
+        let edge = |from: &str, to: &str| quire_core::core::board::BoardEdge {
+            uuid: format!("{from}-{to}"),
+            board: "board".into(),
+            from: from.into(),
+            to: to.into(),
+            dashed: false,
+            arrow: true,
+            rev: "3-desk".into(),
+        };
+        board.nodes = vec![
+            node("d", 5, 0, 2),
+            node("b", 3, 1, 0),
+            node("a", 2, 0, 0),
+            node("c", 4, 0, 1),
+            node("isolated", 6, 0, 3),
+        ];
+        board.edges = vec![
+            edge("a", "b"),
+            edge("a", "c"),
+            edge("c", "d"),
+        ];
+        assert_eq!(
+            super::board_outline_rows(&board),
+            vec![(2, 0), (1, 1), (3, 1), (0, 2), (4, 0)],
+            "children indent under their parent; an unconnected node is its own root"
+        );
+
+        board.edges.clear();
+        board.edges.push(edge("a", "b"));
+        board.edges.push(edge("b", "a"));
+        assert!(
+            super::board_outline_rows(&board)
+                .iter()
+                .any(|(node, depth)| *node == 1 && *depth == 1),
+            "a cycle without a root must still appear instead of disappearing"
+        );
+    }
+
+    #[gpui::test]
+    fn a_board_is_created_as_a_page_from_the_workspace_add_menu(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-board-page-create");
+        let before = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .pages
+                .iter()
+                .filter(|page| !page.template)
+                .count()
+        });
+        let plus = window
+            .debug_bounds("new-page-or-board")
+            .expect("the workspace heading must expose one add menu");
+        window.simulate_mouse_down(
+            center(plus),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        window.run_until_parked();
+        window.simulate_mouse_up(
+            point(px(1.), px(1.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).fixed_context_menu.map(|(target, ..)| target)),
+            Some(5),
+            "the plus button opens the page/board creation menu"
+        );
+        let board_item = window
+            .debug_bounds("fixed-context-5-1")
+            .expect("the add menu must offer 新建画板");
+        window.simulate_click(center(board_item), gpui::Modifiers::none());
+        window.run_until_parked();
+
+        let state = window.read(|app| {
+            let this = workspace.read(app);
+            let id = this.session.page.id;
+            let page = this.session.pages.iter().find(|page| page.id == id);
+            (
+                id,
+                page.map(|page| page.title.clone()),
+                this.session.boards.has_board_for_page(id),
+                this.board_mode,
+                this.session
+                    .pages
+                    .iter()
+                    .filter(|page| !page.template)
+                    .count(),
+            )
+        });
+        assert_eq!(state.1.as_deref(), Some("未命名画板"));
+        assert!(state.2, "creating a board must create its core board row");
+        assert!(state.3, "the new board page opens directly as a board");
+        assert_eq!(state.4, before + 1);
+        assert!(window.debug_bounds("board-view").is_some());
+        assert!(
+            window
+                .debug_bounds(static_selector(format!(
+                    "page-board-badge-{}",
+                    state.0.0
+                )))
+                .is_some(),
+            "the page tree row must mark a board page like any other page row"
+        );
+    }
+
+    #[gpui::test]
+    fn a_board_picker_creates_a_node_page_and_rebinds_without_losing_edges(
+        cx: &mut TestAppContext,
+    ) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-board-node-picker");
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.add_board_page(None, window, cx);
+            })
+        });
+        window.run_until_parked();
+        let (owner, board) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.session.page.id,
+                this.session
+                    .boards
+                    .board_for_page(this.session.page.id)
+                    .unwrap()
+                    .uuid
+                    .clone(),
+            )
+        });
+        let add = window
+            .debug_bounds("board-add-node")
+            .expect("the board toolbar offers 新建节点");
+        window.simulate_click(center(add), gpui::Modifiers::none());
+        window.run_until_parked();
+        let picker = window.read(|app| {
+            let this = workspace.read(app);
+            (this.board_picker_open, this.board_picker_mode)
+        });
+        assert!(picker.0);
+        assert_eq!(picker.1, super::BoardPickerMode::Add);
+        assert!(window.debug_bounds("board-new-node-row").is_some());
+
+        let title = "研究节点";
+        window.update(|_, app| {
+            workspace.update(app, |this, cx| {
+                this.board_node_title_draft = title.into();
+                this.board_node_title_input.update(cx, |input, cx| {
+                    input.reset(title.into(), Vec::new(), title.len(), cx)
+                });
+                cx.notify();
+            })
+        });
+        window.run_until_parked();
+        let submit = window
+            .debug_bounds("board-create-node-submit")
+            .expect("the picker must expose a create-and-bind action");
+        window.simulate_click(center(submit), gpui::Modifiers::none());
+        window.run_until_parked();
+        let first = window.read(|app| {
+            let this = workspace.read(app);
+            let page = this
+                .session
+                .pages
+                .iter()
+                .find(|page| page.title == title)
+                .cloned()
+                .expect("the new node is a real page");
+            (
+                page.id,
+                page.parent,
+                this.session.page.id,
+                this.board_picker_open,
+                this.board_selection.clone(),
+            )
+        });
+        assert_eq!(first.1, Some(owner));
+        assert_eq!(
+            first.2, owner,
+            "creating a node must not navigate away from the board"
+        );
+        assert!(!first.3);
+        assert_eq!(first.4, Some(super::BoardSelection::Node(first.0.0)));
+
+        let (second, target) = window.update(|_, app| {
+            workspace.update(app, |this, _| {
+                let second = this
+                    .session
+                    .create_board_node_page(&board, "第二个节点".into(), BoardShape::Circle)
+                    .expect("second node page");
+                let target = this.session.create_page(None);
+                assert!(this.session.select_page(owner));
+                (second, target)
+            })
+        });
+        window.run_until_parked();
+        let before_rebind = window.update(|_, app| {
+            workspace.update(app, |this, _| {
+                let board = this.session.boards.board(&board).unwrap().clone();
+                let first_node = board
+                    .nodes
+                    .iter()
+                    .find(|node| node.page == first.0)
+                    .cloned()
+                    .unwrap();
+                let second_node = board
+                    .nodes
+                    .iter()
+                    .find(|node| node.page == second)
+                    .cloned()
+                    .unwrap();
+                assert!(
+                    this.session.board_set_edge(
+                        &board.uuid,
+                        &first_node.uuid,
+                        &second_node.uuid,
+                        true,
+                        true,
+                    )
+                );
+                (first_node, board)
+            })
+        });
+        window.run_until_parked();
+
+        let bind = window
+            .debug_bounds("board-bind-page")
+            .expect("a selected node exposes 绑定页面");
+        window.simulate_click(center(bind), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).board_picker_mode),
+            super::BoardPickerMode::Rebind(first.0.0)
+        );
+        let target_row = window
+            .debug_bounds(static_selector(format!("board-pick-page-{}", target.0)))
+            .expect("the replacement page is offered by the picker");
+        window.simulate_click(center(target_row), gpui::Modifiers::none());
+        window.run_until_parked();
+        let after = window.read(|app| {
+            let this = workspace.read(app);
+            let board = this.session.boards.board(&board).unwrap().clone();
+            let node = board
+                .nodes
+                .iter()
+                .find(|node| node.uuid == before_rebind.0.uuid)
+                .unwrap()
+                .clone();
+            (
+                node,
+                board.edges.clone(),
+                this.session.page.id,
+                this.board_picker_open,
+            )
+        });
+        assert_eq!(after.0.page, target);
+        assert_eq!(
+            (after.0.shape, after.0.col, after.0.row),
+            (
+                before_rebind.0.shape,
+                before_rebind.0.col,
+                before_rebind.0.row
+            ),
+            "rebinding keeps the node's shape and grid slot"
+        );
+        assert_eq!(after.1.len(), 1, "rebinding keeps every existing edge");
+        assert_eq!(after.2, owner);
+        assert!(!after.3);
+    }
+
+    #[gpui::test]
+    fn a_board_outline_is_the_same_graph_in_wrapping_rows(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-board-outline");
+        let db = scratch.path().join("quire.db");
+        let mut session = Session::open(&db).expect("isolated session");
+        let owner = session.page.id;
+        let first = session.create_page(None);
+        session.set_page_title("第一个节点".into());
+        let second = session.create_page(None);
+        session.set_page_title("第二个节点".into());
+        assert!(session.create_board_for_page(owner));
+        let board = session.boards.board_for_page(owner).unwrap().uuid.clone();
+        assert!(session.board_add_node(&board, first, BoardShape::Rectangle));
+        assert!(session.board_add_node(&board, second, BoardShape::Circle));
+        let nodes = session.boards.board(&board).unwrap().nodes.clone();
+        assert!(session.board_set_edge(
+            &board,
+            &nodes[0].uuid,
+            &nodes[1].uuid,
+            false,
+            true,
+        ));
+        session.persistence.force_flush().expect("board fixture");
+        drop(session);
+
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let outline = window
+            .debug_bounds("board-layout-outline")
+            .expect("the board toolbar exposes the outline presentation");
+        window.simulate_click(center(outline), gpui::Modifiers::none());
+        window.run_until_parked();
+        let state = window.read(|app| {
+            let this = workspace.read(app);
+            let nodes = this
+                .session
+                .boards
+                .board_for_page(owner)
+                .unwrap()
+                .nodes
+                .len();
+            let edges = this
+                .session
+                .boards
+                .board_for_page(owner)
+                .unwrap()
+                .edges
+                .len();
+            (
+                this.board_layout,
+                this.session.setting(&board_layout_key(owner.0)).map(str::to_owned),
+                nodes,
+                edges,
+            )
+        });
+        assert_eq!(state.0, super::BoardLayout::Outline);
+        assert_eq!(state.1.as_deref(), Some("outline"));
+        assert_eq!((state.2, state.3), (2, 1));
+        assert!(window.debug_bounds("board-outline-scroll").is_some());
+        for page in [first, second] {
+            assert!(
+                window
+                    .debug_bounds(static_selector(format!(
+                        "board-outline-node-{}",
+                        page.0
+                    )))
+                    .is_some(),
+                "every board node must remain visible in the outline"
+            );
+        }
+        let canvas = window
+            .debug_bounds("board-layout-canvas")
+            .expect("the outline toolbar still offers canvas");
+        window.simulate_click(center(canvas), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).board_layout),
+            super::BoardLayout::Canvas
+        );
+        assert_eq!(
+            window.read(|app| {
+                workspace
+                    .read(app)
+                    .session
+                    .setting(&board_layout_key(owner.0))
+                    .map(str::to_owned)
+            }),
+            Some("canvas".to_owned())
+        );
+    }
+
     #[gpui::test]
     fn the_board_renders_fixed_nodes_and_persists_links(cx: &mut TestAppContext) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-board");
@@ -3228,7 +3705,7 @@ mod view_tests {
         );
 
         let add = window
-            .debug_bounds("board-add-page")
+            .debug_bounds("board-add-node")
             .expect("the empty board toolbar can add a node");
         window.simulate_click(center(add), gpui::Modifiers::none());
         window.run_until_parked();
@@ -9559,6 +10036,20 @@ enum BoardSelection {
     Edge(String),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum BoardLayout {
+    #[default]
+    Canvas,
+    Outline,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum BoardPickerMode {
+    #[default]
+    Add,
+    Rebind(u64),
+}
+
 #[derive(Clone)]
 struct BoardNodeDrag {
     page: u64,
@@ -9591,9 +10082,12 @@ pub struct Workspace {
     /// preference was loaded last.
     board_loaded_page: quire_core::core::types::PageId,
     board_mode: bool,
+    board_focus: FocusHandle,
     board_selection: Option<BoardSelection>,
     board_connect_from: Option<u64>,
     board_picker_open: bool,
+    board_picker_mode: BoardPickerMode,
+    board_layout: BoardLayout,
     board_new_shape: BoardShape,
     board_edge_dashed: bool,
     board_edge_arrow: bool,
@@ -9619,6 +10113,7 @@ pub struct Workspace {
     task_due_input: Entity<TextInput>,
     organizer_tags_input: Entity<TextInput>,
     subtask_title_input: Entity<TextInput>,
+    board_node_title_input: Entity<TextInput>,
     database_cell_input: Entity<TextInput>,
     database_form_inputs: HashMap<(u64, u64, u64), Entity<TextInput>>,
     database_form_subscriptions: HashMap<(u64, u64, u64), Subscription>,
@@ -9642,6 +10137,8 @@ pub struct Workspace {
     task_due_subscription: Option<Subscription>,
     organizer_tags_subscription: Option<Subscription>,
     subtask_title_subscription: Option<Subscription>,
+    board_node_title_subscription: Option<Subscription>,
+    board_node_title_draft: String,
     database_cell_subscription: Option<Subscription>,
     database_formula_subscription: Option<Subscription>,
     database_option_subscription: Option<Subscription>,
@@ -10073,6 +10570,11 @@ impl Workspace {
         let task_title_input =
             cx.new(|cx| TextInput::new(String::new(), Vec::new(), 14., window, cx));
         task_title_input.update(cx, |input, _| input.placeholder = Some("添加任务".into()));
+        let board_node_title_input =
+            cx.new(|cx| TextInput::new(String::new(), Vec::new(), 13., window, cx));
+        board_node_title_input.update(cx, |input, _| {
+            input.placeholder = Some("新节点名称，例如：竞品分析".into())
+        });
         let task_list_name_input =
             cx.new(|cx| TextInput::new(String::new(), Vec::new(), 12., window, cx));
         task_list_name_input.update(cx, |input, _| input.placeholder = Some("清单名称".into()));
@@ -10210,6 +10712,7 @@ impl Workspace {
         let page_context_focus = cx.focus_handle();
         let fixed_context_focus = cx.focus_handle();
         let organizer_context_focus = cx.focus_handle();
+        let board_focus = cx.focus_handle();
         let block_menu_focus = cx.focus_handle();
         let block_color_focus = cx.focus_handle();
         let block_sort_focus = cx.focus_handle();
@@ -10241,6 +10744,15 @@ impl Workspace {
             // this device never wrote the local view preference.
             _ => board_exists,
         };
+        let board_layout = if session
+            .setting(&board_layout_key(board_loaded_page.0))
+            .as_deref()
+            == Some("outline")
+        {
+            BoardLayout::Outline
+        } else {
+            BoardLayout::Canvas
+        };
         let mut this = Self {
             session,
             version_name_input,
@@ -10256,9 +10768,12 @@ impl Workspace {
             title_edit_original: None,
             board_loaded_page,
             board_mode,
+            board_focus,
             board_selection: None,
             board_connect_from: None,
             board_picker_open: false,
+            board_picker_mode: BoardPickerMode::Add,
+            board_layout,
             board_new_shape: BoardShape::Rectangle,
             board_edge_dashed: false,
             board_edge_arrow: true,
@@ -10282,6 +10797,7 @@ impl Workspace {
             task_due_input,
             organizer_tags_input,
             subtask_title_input,
+            board_node_title_input,
             database_cell_input,
             database_form_inputs: HashMap::new(),
             database_form_subscriptions: HashMap::new(),
@@ -10306,6 +10822,8 @@ impl Workspace {
             task_due_subscription: None,
             organizer_tags_subscription: None,
             subtask_title_subscription: None,
+            board_node_title_subscription: None,
+            board_node_title_draft: String::new(),
             database_cell_subscription: None,
             database_formula_subscription: None,
             database_option_subscription: None,
@@ -10745,6 +11263,19 @@ impl Workspace {
                     cx.notify();
                 }
                 InputEvent::Split(_) => this.create_task_from_draft(window, cx),
+                _ => {}
+            },
+        ));
+        let board_node_title_input = this.board_node_title_input.clone();
+        this.board_node_title_subscription = Some(cx.subscribe_in(
+            &board_node_title_input,
+            window,
+            |this, _, event, window, cx| match event {
+                InputEvent::Edited { text, .. } => {
+                    this.board_node_title_draft = text.clone();
+                    cx.notify();
+                }
+                InputEvent::Split(_) => this.create_board_node_from_draft(window, cx),
                 _ => {}
             },
         ));
@@ -16180,6 +16711,7 @@ impl Workspace {
             // after a live theme switch — dark text on the now-dark card.
             self.organizer_capture_input.clone(),
             self.task_title_input.clone(),
+            self.board_node_title_input.clone(),
             self.task_due_input.clone(),
             self.organizer_tags_input.clone(),
             self.subtask_title_input.clone(),
@@ -20443,9 +20975,20 @@ impl Workspace {
             // here; no local setting is required.
             _ => exists,
         };
+        self.board_layout = if self
+            .session
+            .setting(&board_layout_key(page.0))
+            .as_deref()
+            == Some("outline")
+        {
+            BoardLayout::Outline
+        } else {
+            BoardLayout::Canvas
+        };
         self.board_selection = None;
         self.board_connect_from = None;
         self.board_picker_open = false;
+        self.board_picker_mode = BoardPickerMode::Add;
         self.board_drag = None;
         self.board_edge_dashed = false;
         self.board_edge_arrow = true;
@@ -20487,6 +21030,7 @@ impl Workspace {
         self.board_selection = None;
         self.board_connect_from = None;
         self.board_picker_open = false;
+        self.board_picker_mode = BoardPickerMode::Add;
         self.board_drag = None;
         self.board_loaded_page = self.session.page.id;
         self.session.set_setting(
@@ -20525,13 +21069,152 @@ impl Workspace {
             None => self.board_edge_arrow,
         }
     }
-    fn open_board_picker(&mut self, cx: &mut Context<Self>) {
+    fn open_board_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session.page.locked || self.current_board().is_none() {
             return;
         }
+        self.board_picker_mode = BoardPickerMode::Add;
         self.board_picker_open = true;
         self.board_connect_from = None;
         self.board_drag = None;
+        self.board_node_title_draft.clear();
+        self.board_node_title_input.update(cx, |input, cx| {
+            input.reset(String::new(), Vec::new(), 0, cx);
+        });
+        window.focus(&self.board_node_title_input.read(cx).focus);
+        cx.notify();
+    }
+    fn open_board_rebind(
+        &mut self,
+        node: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.page.locked || self.current_board().is_none() {
+            return;
+        }
+        self.board_picker_mode = BoardPickerMode::Rebind(node);
+        self.board_picker_open = true;
+        self.board_connect_from = None;
+        self.board_drag = None;
+        window.focus(&self.board_focus);
+        cx.notify();
+    }
+    fn close_board_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.board_picker_open = false;
+        self.board_picker_mode = BoardPickerMode::Add;
+        self.board_node_title_draft.clear();
+        self.board_node_title_input.update(cx, |input, cx| {
+            input.reset(String::new(), Vec::new(), 0, cx);
+        });
+        window.focus(&self.board_focus);
+        cx.notify();
+    }
+    fn create_board_node_from_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.page.locked
+            || !self.board_picker_open
+            || self.board_picker_mode != BoardPickerMode::Add
+        {
+            return;
+        }
+        let title = self.board_node_title_draft.trim().to_owned();
+        let Some(board) = self.current_board_id() else {
+            return;
+        };
+        let Some(page) = self
+            .session
+            .create_board_node_page(&board, title, self.board_new_shape)
+        else {
+            self.show_toast("无法新建节点", "只能向未锁定的画板添加页面", cx);
+            return;
+        };
+        self.board_selection = Some(BoardSelection::Node(page.0));
+        self.board_connect_from = None;
+        self.board_drag = None;
+        let label = self
+            .session
+            .pages
+            .iter()
+            .find(|candidate| candidate.id == page)
+            .map(|candidate| candidate.title.clone())
+            .unwrap_or_else(|| "新节点".to_owned());
+        self.close_board_picker(window, cx);
+        self.persist_board(window, cx);
+        self.show_toast(
+            format!("已新建节点「{label}」"),
+            "节点同时是页面目录中的页面",
+            cx,
+        );
+    }
+    fn choose_board_picker_page(
+        &mut self,
+        page: quire_core::core::types::PageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.page.locked {
+            return;
+        }
+        let Some(board) = self.current_board_id() else {
+            return;
+        };
+        match self.board_picker_mode {
+            BoardPickerMode::Add => self.add_board_node(page, window, cx),
+            BoardPickerMode::Rebind(selected_page) => {
+                let selected_node = self
+                    .current_board()
+                    .and_then(|board| {
+                        board
+                            .nodes
+                            .iter()
+                            .find(|node| node.page.0 == selected_page)
+                    })
+                    .map(|node| node.uuid.clone());
+                let Some(node) = selected_node else {
+                    self.close_board_picker(window, cx);
+                    return;
+                };
+                if self.session.board_set_node_page(&board, &node, page) {
+                    self.board_selection = Some(BoardSelection::Node(page.0));
+                    self.board_connect_from = None;
+                    self.close_board_picker(window, cx);
+                    self.persist_board(window, cx);
+                    self.show_toast("已更换节点绑定的页面", "节点位置与连线保持不变", cx);
+                } else {
+                    self.show_toast(
+                        "这个页面已被另一个节点绑定",
+                        "每个页面在画板中只显示一个节点",
+                        cx,
+                    );
+                }
+            }
+        }
+    }
+    fn set_board_layout(
+        &mut self,
+        layout: BoardLayout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.board_layout == layout {
+            return;
+        }
+        self.board_layout = layout;
+        self.board_connect_from = None;
+        self.board_drag = None;
+        if layout == BoardLayout::Outline
+            && matches!(self.board_selection, Some(BoardSelection::Edge(_)))
+        {
+            self.board_selection = None;
+        }
+        self.session.set_setting(
+            &board_layout_key(self.session.page.id.0),
+            match layout {
+                BoardLayout::Canvas => "canvas",
+                BoardLayout::Outline => "outline",
+            },
+        );
+        self.schedule_save(false, window, cx);
         cx.notify();
     }
     fn add_board_node(
@@ -20549,7 +21232,7 @@ impl Workspace {
         let Some(board) = self.current_board_id() else {
             return;
         };
-        self.board_picker_open = false;
+        self.close_board_picker(window, cx);
         if self.session.board_add_node(&board, page, self.board_new_shape) {
             self.board_selection = Some(BoardSelection::Node(page.0));
             self.board_connect_from = None;
@@ -20640,7 +21323,7 @@ impl Workspace {
             return;
         }
         self.board_selection = Some(BoardSelection::Node(page));
-        self.board_picker_open = false;
+        self.close_board_picker(window, cx);
         if self.session.page.locked {
             self.board_drag = None;
         } else if let Some(node) = self
@@ -20884,7 +21567,7 @@ impl Workspace {
         }
         match event.keystroke.key.as_str() {
             "escape" if self.board_picker_open => {
-                self.board_picker_open = false;
+                self.close_board_picker(window, cx);
             }
             "escape" if self.board_connect_from.take().is_some() => {}
             "escape" if self.board_selection.take().is_some() => {}
@@ -21259,6 +21942,13 @@ impl Workspace {
                 action: PaletteCommand::NewPage,
             },
             PaletteItem {
+                name: "新建画板".into(),
+                hint: "",
+                section: "编辑",
+                icon: "▦",
+                action: PaletteCommand::NewBoard,
+            },
+            PaletteItem {
                 name: "搜索页面…".into(),
                 hint: "Ctrl+P",
                 section: "导航",
@@ -21482,6 +22172,7 @@ impl Workspace {
             PaletteCommand::Undo => self.undo(&Undo, window, cx),
             PaletteCommand::Redo => self.redo(&Redo, window, cx),
             PaletteCommand::NewPage => self.add_page(window, cx),
+            PaletteCommand::NewBoard => self.add_board_page(None, window, cx),
             PaletteCommand::SearchPages => self.open_search(&SearchPages, window, cx),
             PaletteCommand::ToggleSidebar => self.toggle_sidebar(window, cx),
             PaletteCommand::ToggleTheme => {
@@ -21787,7 +22478,7 @@ impl Workspace {
         let scale = quire_gpui::ui_scale::get();
         let bounds = window.bounds().size;
         let width = MENU_WIDTH;
-        let height = menu_height(10, 4);
+        let height = menu_height(11, 4);
         let x = (x / scale).clamp(0., (f32::from(bounds.width) / scale - width).max(0.));
         let y = (y / scale).clamp(0., (f32::from(bounds.height) / scale - height).max(0.));
         if self.page_context_menu.is_none() {
@@ -21825,13 +22516,18 @@ impl Workspace {
             "up" | "down" => {
                 self.page_context_selection = next_menu_selection(
                     self.page_context_selection,
-                    10,
+                    11,
                     event.keystroke.key.as_str(),
                 )
-                .expect("page context menu has ten actions");
+                .expect("page context menu has eleven actions");
             }
             "enter" | "space" => {
-                self.run_page_context_action(page_id, self.page_context_selection, window, cx);
+                if let Some(action) = PAGE_CONTEXT_ACTION_ORDER
+                    .get(self.page_context_selection)
+                    .copied()
+                {
+                    self.run_page_context_action(page_id, action, window, cx);
+                }
             }
             _ => return,
         }
@@ -21864,7 +22560,7 @@ impl Workspace {
         let scale = quire_gpui::ui_scale::get();
         let bounds = window.bounds().size;
         let width = MENU_WIDTH;
-        let height = menu_height(3, 0);
+        let height = menu_height(4, 0);
         let x = (x / scale).clamp(0., (f32::from(bounds.width) / scale - width).max(0.));
         let y = (y / scale).clamp(0., (f32::from(bounds.height) / scale - height).max(0.));
         if self.fixed_context_menu.is_none() {
@@ -21898,9 +22594,10 @@ impl Workspace {
             return;
         }
         let actions: &[u8] = match target {
-            0 => &[0, 1, 2],
+            0 => &[0, 3, 1, 2],
             1 | 2 => &[0, 1],
             3 | 4 => &[0],
+            5 => &[0, 1],
             _ => return,
         };
         match event.keystroke.key.as_str() {
@@ -22271,6 +22968,7 @@ impl Workspace {
             (0, 0) => self.add_page(window, cx),
             (0, 1) => self.open_data_folder(cx),
             (0, 2) => self.toggle_theme_picker(window, cx),
+            (0, 3) => self.add_board_page(None, window, cx),
             (1, 0) => self.open_organizer_tab(false, true, window, cx),
             (1, 1) => {
                 self.open_organizer_tab(false, true, window, cx);
@@ -22280,6 +22978,8 @@ impl Workspace {
             (2, 1) => self.create_task(window, cx),
             (3, 0) => self.open_search(&SearchPages, window, cx),
             (4, 0) => self.toggle_theme_picker(window, cx),
+            (5, 0) => self.add_page(window, cx),
+            (5, 1) => self.add_board_page(None, window, cx),
             _ => {}
         }
         cx.notify();
@@ -22318,6 +23018,7 @@ impl Workspace {
             7 => self.outdent_page(id, window, cx),
             8 => self.toggle_favorite(id, window, cx),
             9 => self.request_delete_page(id, window, cx),
+            10 => self.add_board_page(Some(id), window, cx),
             _ => {}
         }
         cx.notify();
@@ -22645,6 +23346,50 @@ impl Workspace {
         self.sync_inputs(window, cx);
         self.focus_first(window, cx);
         self.schedule_save(false, window, cx);
+    }
+    /// A board is a page-level view, not a second tree. Creating a board
+    /// therefore creates an ordinary page (so parent/order/favourite/lock/
+    /// search/delete all work unchanged), attaches its board, and opens that
+    /// page in board mode with no document-mode detour.
+    fn add_board_page(
+        &mut self,
+        parent: Option<quire_core::core::types::PageId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.closing || self.session.page.locked {
+            return;
+        }
+        let from = self.current_navigation_stop();
+        self.session.create_page(parent);
+        let id = self.session.page.id;
+        self.session.set_page_title("未命名画板".into());
+        if !self.session.create_board_for_page(id) {
+            return;
+        }
+        self.record_navigation(from, NavigationStop::Page(id));
+        self.organizer_open = false;
+        self.mark_current_area("docs", window, cx);
+        self.session.visit_page(id);
+        self.find_index = None;
+        self.refresh_find_matches();
+        self.active = None;
+        self.page_reference_picker = None;
+        self.session.set_setting(&board_view_key(id.0), "1");
+        self.session
+            .set_setting(&board_layout_key(id.0), "canvas");
+        self.board_loaded_page = id;
+        self.board_mode = true;
+        self.board_layout = BoardLayout::Canvas;
+        self.board_selection = None;
+        self.board_connect_from = None;
+        self.board_picker_open = false;
+        self.board_picker_mode = BoardPickerMode::Add;
+        self.board_drag = None;
+        self.sync_inputs(window, cx);
+        window.focus(&self.board_focus);
+        self.schedule_save(false, window, cx);
+        cx.notify();
     }
     fn focus(&mut self, id: BlockId, caret: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.cross_selection.is_some() || self.pointer_selecting {
@@ -29741,9 +30486,42 @@ impl Workspace {
             .as_ref()
             .is_some_and(|drag| drag.moved);
         let has_selection = self.board_selection.is_some();
+        let outline = self.board_layout == BoardLayout::Outline;
 
-        let add_button = board_tool_button("board-add-page", "＋ 添加页面", false, !locked, &p)
-            .on_click(cx.listener(|this, _, _, cx| this.open_board_picker(cx)));
+        let add_button = board_tool_button("board-add-node", "＋ 新建节点", false, !locked, &p)
+            .on_click(cx.listener(|this, _, window, cx| this.open_board_picker(window, cx)));
+        let bind_button = board_tool_button(
+            "board-bind-page",
+            "绑定页面",
+            false,
+            !locked && selected_node.is_some(),
+            &p,
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            if let Some(node) = this.board_selected_node() {
+                this.open_board_rebind(node, window, cx);
+            }
+        }));
+        let canvas_button = board_tool_button(
+            "board-layout-canvas",
+            "画布",
+            !outline,
+            true,
+            &p,
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.set_board_layout(BoardLayout::Canvas, window, cx)
+        }));
+        let outline_button = board_tool_button(
+            "board-layout-outline",
+            "大纲",
+            outline,
+            true,
+            &p,
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.set_board_layout(BoardLayout::Outline, window, cx)
+        }));
         let shape_buttons = BoardShape::ALL
             .into_iter()
             .map(|shape| {
@@ -29807,6 +30585,8 @@ impl Workspace {
 
         let hint = if locked {
             "页面已锁定 · 仅可查看与跳转"
+        } else if outline {
+            "大纲视图：选择节点查看详情，双击打开绑定页面，工具栏“绑定页面”可更换关联"
         } else if connecting {
             "正在连线：点击目标节点，Esc 取消"
         } else if dragging {
@@ -29836,13 +30616,19 @@ impl Workspace {
                     .child(crate::icons::icon("board", 15., accent))
                     .child("画板"),
             )
+            .child(canvas_button)
+            .child(outline_button)
+            .child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(border))
             .child(add_button)
-            .child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(border))
-            .children(shape_buttons)
-            .child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(border))
-            .child(connect_button)
-            .child(dashed_button)
-            .child(arrow_button)
+            .when(selected_node.is_some(), |bar| bar.child(bind_button))
+            .when(!outline, |bar| {
+                bar.child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(border))
+                    .children(shape_buttons)
+                    .child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(border))
+                    .child(connect_button)
+                    .child(dashed_button)
+                    .child(arrow_button)
+            })
             .when(selected_node.is_some(), |bar| {
                 bar.child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(border))
                     .child(open_button)
@@ -30111,11 +30897,13 @@ impl Workspace {
                         div()
                             .text_size(px(12.))
                             .text_color(muted)
-                            .child("添加一个页面作为节点，节点大小固定，位置吸附到网格。"),
+                            .child("新建节点页面，或绑定已有页面；节点同时是页面目录中的页面。"),
                     )
                     .child(
-                        board_tool_button("board-empty-add", "＋ 选择页面", false, !locked, &p)
-                            .on_click(cx.listener(|this, _, _, cx| this.open_board_picker(cx))),
+                        board_tool_button("board-empty-add", "＋ 新建节点", false, !locked, &p)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_board_picker(window, cx)
+                            })),
                     )
                     .into_any_element(),
             )
@@ -30157,23 +30945,29 @@ impl Workspace {
                     } else {
                         page.title.trim().to_owned()
                     },
+                    self.session.boards.has_board_for_page(page.id),
                 )
             })
             .collect::<Vec<_>>();
         let picker_rows = candidates
             .iter()
-            .map(|(page_id, title)| {
+            .map(|(page_id, title, has_board)| {
                 let page = *page_id;
                 menu_row(false, false, &p)
                     .id(SharedString::from(format!("board-pick-page-{}", page.0)))
                     .debug_selector(move || format!("board-pick-page-{}", page.0))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.add_board_node(page, window, cx)
+                        this.choose_board_picker_page(page, window, cx)
                     }))
-                    .child(crate::icons::icon("doc", 15., muted.opacity(0.8)))
+                    .child(crate::icons::icon(
+                        if *has_board { "board" } else { "doc" },
+                        15.,
+                        muted.opacity(0.8),
+                    ))
                     .child(title.clone())
             })
             .collect::<Vec<_>>();
+        let add_mode = self.board_picker_mode == BoardPickerMode::Add;
         let picker_overlay = self.board_picker_open.then(|| {
             let rows = if picker_rows.is_empty() {
                 vec![
@@ -30182,7 +30976,11 @@ impl Workspace {
                         .py(px(18.))
                         .text_size(px(12.))
                         .text_color(muted)
-                        .child("没有可添加的页面：每个现有页面都已在画板中。")
+                        .child(if add_mode {
+                            "没有可绑定的已有页面；可以在上面直接新建节点页面。"
+                        } else {
+                            "没有其他可绑定的页面：所有可用页面都已是节点。"
+                        })
                         .into_any_element(),
                 ]
             } else {
@@ -30199,10 +30997,7 @@ impl Workspace {
                 .bg(hsla(0., 0., 0., 0.58))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.board_picker_open = false;
-                        cx.notify();
-                    }),
+                    cx.listener(|this, _, window, cx| this.close_board_picker(window, cx)),
                 )
                 .child(
                     div()
@@ -30239,13 +31034,21 @@ impl Workspace {
                                                 .text_size(px(14.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(text)
-                                                .child("添加到画板"),
+                                                .child(if add_mode {
+                                                    "新建或绑定节点"
+                                                } else {
+                                                    "更换节点绑定的页面"
+                                                }),
                                         )
                                         .child(
                                             div()
                                                 .text_size(px(11.))
                                                 .text_color(muted)
-                                                .child("选择一个页面，它将成为画板里的下一个固定大小节点。"),
+                                                .child(if add_mode {
+                                                    "新节点会以页面形式加入目录；也可以选一个已有页面作为节点。"
+                                                } else {
+                                                    "节点 UUID、形状、位置和已有连线都会保留。"
+                                                }),
                                         ),
                                 )
                                 .child(
@@ -30262,13 +31065,54 @@ impl Workspace {
                                         .hover(move |button| {
                                             button.bg(text.opacity(0.08)).text_color(text)
                                         })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.board_picker_open = false;
-                                            cx.notify();
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.close_board_picker(window, cx)
                                         }))
                                         .child(crate::icons::icon("x", 14., muted)),
                                 ),
                         )
+                        .when(add_mode, |card| {
+                            card.child(
+                                div()
+                                    .id("board-new-node-row")
+                                    .debug_selector(|| "board-new-node-row".to_owned())
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .px(px(14.))
+                                    .py(px(10.))
+                                    .border_b_1()
+                                    .border_color(border)
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h(px(34.))
+                                            .px(px(10.))
+                                            .rounded(px(7.))
+                                            .border_1()
+                                            .border_color(border)
+                                            .bg(Palette::color(&p.bg).opacity(0.28))
+                                            .flex()
+                                            .items_center()
+                                            .child(self.board_node_title_input.clone()),
+                                    )
+                                    .child(
+                                        board_tool_button(
+                                            "board-create-node-submit",
+                                            "新建并绑定",
+                                            false,
+                                            !locked,
+                                            &p,
+                                        )
+                                        .on_click(cx.listener(
+                                            |this, _, window, cx| {
+                                                this.create_board_node_from_draft(window, cx)
+                                            },
+                                        )),
+                                    ),
+                            )
+                        })
                         .child(
                             div()
                                 .id("board-page-picker-list")
@@ -30283,9 +31127,199 @@ impl Workspace {
                 .into_any_element()
         });
 
+        let outline_body = outline.then(|| {
+            let rows = board_snapshot
+                .as_ref()
+                .map(board_outline_rows)
+                .unwrap_or_default();
+            let elements = rows
+                .into_iter()
+                .filter_map(|(index, depth)| {
+                    let node = board_snapshot.as_ref()?.nodes.get(index)?;
+                    let page = node.page;
+                    let page_number = page.0;
+                    let selected = selected_node == Some(page_number);
+                    let missing = !page_titles.contains_key(&page_number);
+                    let title = page_titles
+                        .get(&page_number)
+                        .cloned()
+                        .unwrap_or_else(|| "页面已删除".to_owned());
+                    let has_board = self.session.boards.has_board_for_page(page);
+                    let snippet = self
+                        .session
+                        .document
+                        .page_blocks(page)
+                        .iter()
+                        .find(|block| !block.text.trim().is_empty())
+                        .map(|block| {
+                            block
+                                .text
+                                .trim()
+                                .chars()
+                                .take(150)
+                                .collect::<String>()
+                        });
+                    Some(
+                        div()
+                            .id(SharedString::from(format!(
+                                "board-outline-node-{page_number}"
+                            )))
+                            .debug_selector(move || {
+                                format!("board-outline-node-{page_number}")
+                            })
+                            .w_full()
+                            .pl(px(depth as f32 * 24.))
+                            .pr(px(12.))
+                            .py(px(8.))
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .when(selected, |row| row.bg(accent.opacity(0.10)))
+                            .hover(|row| row.bg(Palette::color(&p.fg).opacity(0.045)))
+                            .on_click(cx.listener(
+                                move |this, event: &ClickEvent, window, cx| {
+                                    this.board_selection =
+                                        Some(BoardSelection::Node(page_number));
+                                    if event.click_count() >= 2 {
+                                        this.open_board_page(page_number, window, cx);
+                                    } else {
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                            .flex()
+                            .items_start()
+                            .gap(px(9.))
+                            .child(
+                                div()
+                                    .w(px(16.))
+                                    .flex_shrink_0()
+                                    .pt(px(2.))
+                                    .text_center()
+                                    .text_size(px(11.))
+                                    .text_color(if selected { accent } else { muted })
+                                    .child(if depth == 0 { "●" } else { "↳" }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .text_size(px(14.))
+                                            .line_height(px(20.))
+                                            .font_weight(if selected {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if missing {
+                                                muted.opacity(0.7)
+                                            } else {
+                                                text
+                                            })
+                                            .whitespace_normal()
+                                            .child(title),
+                                    )
+                                    .when_some(snippet, |content, text| {
+                                        content.child(
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .text_size(px(12.))
+                                                .line_height(px(18.))
+                                                .text_color(muted.opacity(0.88))
+                                                .whitespace_normal()
+                                                .child(text),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.))
+                                            .text_size(px(10.))
+                                            .text_color(muted.opacity(0.72))
+                                            .when(has_board, |meta| {
+                                                meta.child(crate::icons::icon(
+                                                    "board",
+                                                    11.,
+                                                    muted,
+                                                ))
+                                            })
+                                            .child(if missing {
+                                                "页面已删除"
+                                            } else if has_board {
+                                                "画板页"
+                                            } else {
+                                                "页面"
+                                            }),
+                                    ),
+                            )
+                            .into_any_element(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            div()
+                .id("board-outline-scroll")
+                .debug_selector(|| "board-outline-scroll".to_owned())
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(18.))
+                .py(px(12.))
+                .when(elements.is_empty(), |body| {
+                    body.child(
+                        div()
+                            .w_full()
+                            .py(px(58.))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_color(muted)
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text)
+                                    .child("画板还是空的"),
+                            )
+                            .child(div().text_size(px(12.)).child(
+                                "新建节点页面，或用“新建节点”绑定已有页面；“大纲”会按连线把节点排成可换行的文字流。",
+                            )),
+                    )
+                })
+                .when(!elements.is_empty(), |body| {
+                    body.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(880.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.))
+                                    .children(elements),
+                            ),
+                    )
+                })
+                .into_any_element()
+        });
+
         div()
             .id("board-view")
             .debug_selector(|| "board-view".to_owned())
+            .track_focus(&self.board_focus)
             .relative()
             .flex()
             .flex_1()
@@ -30305,14 +31339,20 @@ impl Workspace {
                     .child(hint),
             )
             .child(
-                div()
-                    .id("board-scroll")
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_scroll()
-                    .child(surface),
+                if outline {
+                    outline_body.unwrap_or_else(|| div().into_any_element())
+                } else {
+                    div()
+                        .id("board-scroll")
+                        .debug_selector(|| "board-scroll".to_owned())
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_scroll()
+                        .child(surface)
+                        .into_any_element()
+                },
             )
             .when_some(picker_overlay, |root, overlay| root.child(overlay))
             .into_any_element()
@@ -31192,6 +32232,7 @@ impl Render for Workspace {
             .map(|(page, depth)| {
                 let selected = page_selection_visible && page.id == self.session.page.id;
                 let page_id = page.id;
+                let has_board = self.session.boards.has_board_for_page(page_id);
                 let has_children = page_forest
                     .as_ref()
                     .is_some_and(|forest| forest.has_child(page_id));
@@ -31291,6 +32332,25 @@ impl Render for Workspace {
                             }))
                             .child(page.title.clone()),
                     )
+                    .when(has_board, |row| {
+                        row.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "page-board-badge-{}",
+                                    page_id.0
+                                )))
+                                .debug_selector(move || {
+                                    format!("page-board-badge-{}", page_id.0)
+                                })
+                                .flex()
+                                .items_center()
+                                .child(crate::icons::icon(
+                                    "board",
+                                    12.,
+                                    muted.opacity(0.72),
+                                )),
+                        )
+                    })
                     .child(
                         row_menu_button(
                             SharedString::from(format!("page-row-menu-button-{}", page_id.0)),
@@ -31323,6 +32383,7 @@ impl Render for Workspace {
             .map(|page| {
                 let page_id = page.id;
                 let selected = page_selection_visible && page_id == self.session.page.id;
+                let has_board = self.session.boards.has_board_for_page(page_id);
                 div()
                     .id(SharedString::from(format!("favorite-nav-{}", page_id.0)))
                     .debug_selector(move || format!("favorite-nav-{}", page_id.0))
@@ -31331,6 +32392,7 @@ impl Render for Workspace {
                     .pr(px(8.))
                     .flex()
                     .items_center()
+                    .gap(px(6.))
                     .rounded(px(6.))
                     .cursor_pointer()
                     .when(selected, |row| row.bg(sidebar_active).text_color(text))
@@ -31354,6 +32416,9 @@ impl Render for Workspace {
                         this.activate_page(page_id, window, cx)
                     }))
                     .child(div().flex_1().min_w_0().child(page.title.clone()))
+                    .when(has_board, |row| {
+                        row.child(crate::icons::icon("board", 12., muted.opacity(0.72)))
+                    })
                     .child(
                         row_menu_button(
                             SharedString::from(format!("favorite-row-menu-button-{}", page_id.0)),
@@ -31391,6 +32456,7 @@ impl Render for Workspace {
                     .map(|page| (id, page.title.clone()))
             })
             .map(|(page_id, title)| {
+                let has_board = self.session.boards.has_board_for_page(page_id);
                 div()
                     .id(SharedString::from(format!("recent-nav-{}", page_id.0)))
                     .debug_selector(move || format!("recent-nav-{}", page_id.0))
@@ -31399,6 +32465,7 @@ impl Render for Workspace {
                     .pr(px(8.))
                     .flex()
                     .items_center()
+                    .gap(px(6.))
                     .rounded(px(6.))
                     .cursor_pointer()
                     .text_color(muted)
@@ -31421,6 +32488,9 @@ impl Render for Workspace {
                         this.activate_page(page_id, window, cx)
                     }))
                     .child(div().flex_1().min_w_0().child(title))
+                    .when(has_board, |row| {
+                        row.child(crate::icons::icon("board", 12., muted.opacity(0.72)))
+                    })
                     .child(
                         row_menu_button(
                             SharedString::from(format!("recent-row-menu-button-{}", page_id.0)),
@@ -32135,9 +33205,10 @@ impl Render for Workspace {
                     let locked = page.locked;
                     // (label, action, glyph, danger). Rules split the list into
                     // open/create, rename/copy, ordering, favourite, delete.
-                    let actions: [(&str, u8, &str, bool); 10] = [
+                    let actions: [(&str, u8, &str, bool); 11] = [
                         ("打开页面", 0, "doc", false),
                         ("新建子页面", 1, "file-plus", false),
+                        ("新建子画板", 10, "board", false),
                         ("重命名", 2, "pencil", false),
                         ("复制", 3, "copy", false),
                         ("上移", 4, "arrow-up", false),
@@ -32201,12 +33272,14 @@ impl Render for Workspace {
             let actions: &[(&str, u8, &str)] = match target {
                 0 => &[
                     ("新建页面", 0, "file-plus"),
+                    ("新建画板", 3, "board"),
                     ("打开数据目录", 1, "folder"),
                     ("设置", 2, "settings"),
                 ],
                 1 => &[("打开笔记", 0, "doc"), ("新建笔记", 1, "plus")],
                 2 => &[("打开任务", 0, "todo"), ("新建任务", 1, "plus")],
                 3 => &[("打开搜索", 0, "search")],
+                5 => &[("新建页面", 0, "file-plus"), ("新建画板", 1, "board")],
                 _ => &[("打开设置", 0, "settings")],
             };
             menu_panel(&p)
@@ -32228,6 +33301,7 @@ impl Render for Workspace {
                         .id(SharedString::from(format!(
                             "fixed-context-{target}-{action}"
                         )))
+                        .debug_selector(move || format!("fixed-context-{target}-{action}"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.run_fixed_context_action(target, *action, window, cx)
                         }))
@@ -36513,6 +37587,35 @@ impl Render for Workspace {
                                             ),
                                     )
                                     .child(div().flex_1())
+                                    .child(
+                                        chrome_button(
+                                            "new-page-or-board",
+                                            "plus",
+                                            "新建页面或画板",
+                                            24.,
+                                            13.,
+                                            muted,
+                                            5.,
+                                            true,
+                                            &p,
+                                            None,
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(
+                                                |this, event: &MouseDownEvent, window, cx| {
+                                                    let position = event.position;
+                                                    this.open_fixed_context_menu_at(
+                                                        5,
+                                                        f32::from(position.x),
+                                                        f32::from(position.y),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                },
+                                            ),
+                                        ),
+                                    )
                                     .child(
                                         chrome_button(
                                             "sidebar-toggle",

@@ -177,3 +177,11 @@ P5 整理区已新增笔记/任务 JSON 指令面板和行菜单；链接编辑�
 - 用户反馈测试时仍弹出多个 CMD/终端窗口。根因是 `tools/run-tests-hidden.ps1` 只设了 `$startInfo.WindowStyle = Hidden`，却仍保留 `$startInfo.CreateNoWindow = $false`；在 `UseShellExecute = $false` 时 Windows 会忽略 `WindowStyle`，所以每次 cargo 调用仍有可见控制台。上一轮用 CUA 的可见窗口抽查没有捕捉到这些瞬时窗口，不能作为通过依据。另外上一轮开发过程中多次直接跑了 `cargo check`，这些也会各自弹一次控制台。
 - 修复：测试入口改为 `CreateNoWindow = $true`；新增 `tools/run-cargo-hidden.ps1`，同一套 `CreateNoWindow = $true`、隐藏窗口、异步读 stdout/stderr 的启动方式，供 `cargo check/build/fmt/clippy` 使用。`AGENTS.md` 的第 13 条改为所有测试和验证型 cargo 命令都必须走隐藏入口，并记录 `WindowStyle=Hidden` 在 `UseShellExecute=false` 下会被忽略这一坑。
 - 验证：用独立的 `EnumWindows` 监控脚本每 10ms 轮询可见顶层窗口，忽略检查前已存在的 Windows Terminal 自身 UI（不是测试创建的）；通过修复后的入口跑 `system_palette_tracks_gpui_light_and_dark_appearances`（会调用 `reg`）、完整 lib 81 项和完整 bin 串行 169 项（163 过 / 6 个既有跨块拖选/导轨失败），每次 `VISIBLE_CONSOLE_LIKE=0`、`ALL_NEW_VISIBLE=0`；用新的通用入口跑 `check --all-targets` 同样 `VISIBLE_CONSOLE_LIKE=0`、`ALL_NEW_VISIBLE=0`。这条监控记录的是窗口句柄和进程，不再依赖截图或目测。
+
+### 当前执行记录（2027-01-02，画板成为页面级对象）
+
+- 用户反馈画板只是文档标题栏里的一个入口，要求它像页面一样出现在目录、能从“添加页面”直接创建，并要求补齐新建节点、绑定页面和不同呈现方式。设计定为“画板是一种页面视图”：画板仍由 `Page` 承载，标题、父子层级、收藏、锁定、搜索、拖拽/缩进、删除全部复用页面；页面只要 owning board 就在树行上显示画板标记，创建画板会直接创建页面+core board 并打开画板模式。没有另建第二棵树，也没有改页面/画板同步 schema。
+- 目录入口：工作区标题行新增“新建页面或画板”的 `＋` 按钮；它的先弹出两级菜单（工作区右键菜单仍保留），新建页面和新建画板都在同一入口；页面右键菜单新增“新建子画板”，命令面板新增“新建画板”。旧页面上的标题栏“画板/文档”切换仍保留，但不再是画板的唯一入口。
+- 节点操作：工具栏“＋ 新建节点”打开一个统一面板，可在顶部输入名称新建子页面并立即绑定成节点（按 Enter 或“新建并绑定”），也可从下方列表绑定已有页面；新建时临时切到新页面、加完节点会回到画板。选中节点后“绑定页面”可换绑，core 新增 `BoardCatalog::set_node_page`，保留节点 UUID、形状、网格位置、每条边，只产生一个 `BoardNodeSet`。节点仍以页面为内容，没有脱离页面的自由节点；这是当前共享模型的一致约束。
+- 呈现方式：工具栏加入“画布/大纲”切换并以 `gpui.board.layout.<page>` 存本机偏好。大纲把同一批节点/有向边组织成幕布式文字流：按画布顺序取根，入边变成缩进层级，长标题和页面首段正文可换行，节点页被删仍显示“页面已删除”，环/不可达节点作为顶层保留；选择、双击打开页面、绑定页面和删除操作沿用画板动作。
+- 实现细节：core 提交 `b6b710b`（set_node_page）、`1214b2b`（测试不执行防火墙探测并把 netsh/powershell 全部改成 `CREATE_NO_WINDOW`）；GPUI 的 `tools/run-tests-hidden.ps1` 为测试进程树设置 `QUIRE_TESTING=1`，`tools/run-cargo-hidden.ps1` 增加可选 `-WorkingDirectory`，供 core 的隐藏测试验证使用。core 的 334 lib + 22 backup + 3 board + 9 find + 70 markdown + 18 search + 52 storage 全部通过；GPUI lib 82 项全过，bin 串行 173 项中 167 过 / 6 失败，6 项仍是既有跨块拖选/导轨断言。新增测试覆盖 board_outline_rows 的根/子/环、工作区 + 菜单创建画板页、节点页面创建/换绑保 UUID-位置-连线、以及画布↔大纲切换。下一步：提交并用 `deploy-workshop` 发 0.1.84 做真窗检查。

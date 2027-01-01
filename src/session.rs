@@ -2875,6 +2875,32 @@ impl Session {
         }
         id
     }
+    /// Create a child page, give it a title, then return to whatever page was
+    /// open before. A board node is a real page, so creating one from a board
+    /// must add that page to the tree without navigating away from the board.
+    pub fn create_child_page_and_return(
+        &mut self,
+        parent: PageId,
+        title: String,
+    ) -> Option<PageId> {
+        if !self
+            .pages
+            .iter()
+            .any(|page| page.id == parent && !page.template)
+        {
+            return None;
+        }
+        let previous = self.page.id;
+        let id = self.create_page(Some(parent));
+        let title = title.trim().chars().take(120).collect::<String>();
+        if !title.is_empty() {
+            self.set_page_title(title);
+        }
+        if !self.select_page(previous) {
+            return None;
+        }
+        Some(id)
+    }
     pub fn import_markdown(&mut self, title: String, source: &str) -> PageId {
         self.import_markdown_under(title, source, None)
     }
@@ -4658,6 +4684,55 @@ impl Session {
             .boards
             .add_node(board, page, shape, None, board_now_millis())
         else {
+            return false;
+        };
+        self.persistence.record(changes);
+        true
+    }
+
+    /// Create a new child page under the board's owner and add it as a node,
+    /// without leaving the board. One gesture makes both the page and its
+    /// graph membership, so a new node is immediately a full page in the
+    /// directory, search and page tree.
+    pub fn create_board_node_page(
+        &mut self,
+        board: &str,
+        title: String,
+        shape: quire_core::core::board::BoardShape,
+    ) -> Option<PageId> {
+        let owner = self.boards.board(board)?.page;
+        if self
+            .pages
+            .iter()
+            .find(|page| page.id == owner)
+            .is_none_or(|page| page.locked || page.template)
+        {
+            return None;
+        }
+        let title = if title.trim().is_empty() {
+            "新节点".to_owned()
+        } else {
+            title
+        };
+        let page = self.create_child_page_and_return(owner, title)?;
+        if !self.board_add_node(board, page, shape) {
+            return None;
+        }
+        Some(page)
+    }
+
+    /// Change which page an existing node points at. The board core keeps the
+    /// node UUID, slot, shape and edges; this wrapper only records its row
+    /// change through the same persistence queue as every other board write.
+    pub fn board_set_node_page(&mut self, board: &str, node: &str, page: PageId) -> bool {
+        if !self
+            .pages
+            .iter()
+            .any(|candidate| candidate.id == page && !candidate.template)
+        {
+            return false;
+        }
+        let Some(changes) = self.boards.set_node_page(board, node, page, board_now_millis()) else {
             return false;
         };
         self.persistence.record(changes);
@@ -11989,4 +12064,107 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn board_node_pages_and_rebinding_preserve_identity_edges_and_parent() -> Result<()> {
+        use quire_core::core::board::BoardShape;
+
+        let scratch = quire_core::testing::ScratchDir::new("gpui-board-node-pages");
+        let path = scratch.path().join("board.db");
+        let mut session = Session::open(&path)?;
+        let owner = session.page.id;
+        assert!(session.create_board_for_page(owner));
+        let board = session.boards.board_for_page(owner).unwrap().uuid.clone();
+
+        let first = session
+            .create_board_node_page(&board, "节点一".into(), BoardShape::Rectangle)
+            .expect("a node page is created on the board's owner");
+        let second = session
+            .create_board_node_page(&board, String::new(), BoardShape::Circle)
+            .expect("an empty title falls back to 新节点");
+        assert_eq!(
+            session.page.id, owner,
+            "creating a node page must return to the board"
+        );
+        assert_eq!(
+            session
+                .pages
+                .iter()
+                .find(|page| page.id == first)
+                .map(|page| (page.title.as_str(), page.parent)),
+            Some(("节点一", Some(owner)))
+        );
+        assert_eq!(
+            session
+                .pages
+                .iter()
+                .find(|page| page.id == second)
+                .map(|page| (page.title.as_str(), page.parent)),
+            Some(("新节点", Some(owner)))
+        );
+
+        let node_pair = session
+            .boards
+            .board(&board)
+            .unwrap()
+            .nodes
+            .iter()
+            .map(|node| node.uuid.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(node_pair.len(), 2);
+        assert!(session.board_set_edge(&board, &node_pair[0], &node_pair[1], true, true));
+        let first_node = session
+            .boards
+            .board(&board)
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|node| node.page == first)
+            .cloned()
+            .unwrap();
+
+        let target = session.create_page(None);
+        assert!(session.select_page(owner));
+        assert!(session.board_set_node_page(&board, &first_node.uuid, target));
+        let rebound = session.boards.board(&board).unwrap().clone();
+        let node = rebound
+            .nodes
+            .iter()
+            .find(|node| node.uuid == first_node.uuid)
+            .unwrap();
+        assert_eq!(node.page, target);
+        assert_eq!(
+            (node.shape, node.col, node.row),
+            (first_node.shape, first_node.col, first_node.row)
+        );
+        assert_eq!(rebound.edges.len(), 1, "the edge survives a rebind");
+        assert!(
+            !session.board_set_node_page(&board, &node_pair[1], target),
+            "a page may occur only once on a board"
+        );
+
+        session.persistence.force_flush()?;
+        drop(session);
+        let reopened = Session::open(&path)?;
+        let board = reopened.boards.board_for_page(owner).unwrap();
+        assert_eq!(board.edges.len(), 1);
+        assert_eq!(
+            board
+                .nodes
+                .iter()
+                .find(|node| node.uuid == first_node.uuid)
+                .map(|node| node.page),
+            Some(target)
+        );
+        assert_eq!(
+            reopened
+                .pages
+                .iter()
+                .find(|page| page.id == first)
+                .and_then(|page| page.parent),
+            Some(owner)
+        );
+        Ok(())
+    }
+
 }
