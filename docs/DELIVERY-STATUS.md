@@ -2193,3 +2193,9 @@
 - 笔记多选工具栏新增 28×28 的 `todo-check` 图标按钮（`organizer-note-bulk-convert`，tooltip“将所选笔记转为任务”），仅在非回收站且选中数大于 0 时出现；点击后清空多选，切到任务页并选中第一条新任务，toast 写“已将 N 条笔记转为任务 / Ctrl+Z 可撤销”。图标按钮沿用上一轮统一尺寸，旧文字按钮确实只在旧 0.1.81 构建里。
 - 验证：新增 session 测试 `converting_notes_to_tasks_is_one_organizer_undo_step_and_persists` 与 view 测试 `multi_selected_notes_convert_to_tasks_from_the_icon_toolbar`，均通过；后者从实际渲染的 28×28 按钮点击，核对两个任务、两个源笔记入回收站和页面切换。全量 lib 81 项全过；bin 串行 164 项中 158 过 / 6 失败，6 项仍是改动前已有的跨块拖选/导轨断言。
 - 交付：功能提交 `4a6a204` 已推送；`install/deploy-workshop.ps1` 将版本升到 0.1.82、Release 构建通过（DPI manifest `PerMonitorV2` PASS），release 提交 `3dc40fa` 已推送，目录 `C:\workshop\quire-gpui-0.1.82\`。启动新版后旧 0.1.81 已退出，只剩 PID 37972 的 0.1.82 响应，标题 `quire-gpui-0.1.82`；HKCU Run `Quire GPUI` 已写成新版 `--autostart`。真实库只由新版正常启动，未做场景种子或破坏性测试。用户实机手感仍以其反馈为准。
+
+## 2027-01-02：页面 hover 三点、Ctrl/Shift 多选、菜单统一（0.1.83）
+
+- 用户反馈页面行没有悬停三点、笔记/任务没有文件管理器式 Ctrl/Shift 多选与多选右键批量菜单，并要求整个程序菜单向参考图的深色长菜单靠。页面树/收藏/最近行与笔记行现在提供 26×26 的 `more-horizontal` 行尾按钮（仅悬停或当前行显示），页面按钮按下即打开与行右键相同的 `page_context_menu`；任务行原文字 `⋯` 一并换图标。笔记/任务行读取点击事件的修饰键：Ctrl/Cmd 切换并自动进入多选，Shift 按当前可见/排序列表从 anchor 连选，普通点击收敛为单行；两类行各保存 anchor。右键在多选上打开批量菜单，右键未选中的行先收拢为该行再开批量菜单。笔记批量菜单有复制、转为任务、取消多选、移入回收站；任务批量菜单有复制、完成、取消多选、移入回收站。
+- 菜单统一：`menu_panel` 改为 252pt 宽、38pt 行高、14pt 圆角、8pt 内边距、17pt 图标、13.5pt 文字的共享规格，页面、侧栏固定项、块、笔记/任务、清单菜单及颜色子菜单、斜杠菜单和 @ 建议菜单都走同一套 helper；新增 `menu_height` 按实际动作与分隔线数量在打开前钳制位置。`organizer_context_actions` 成为笔记/任务菜单的唯一动作表，渲染、键盘顺序和高度计算读同一份数据。
+- 验证：`cargo check --all-targets` 通过；新增/调整的 view 测试 `a_page_row_more_button_opens_the_page_context_menu`、`ctrl_and_shift_click_select_a_visible_note_range`、`ctrl_click_toggles_one_note_out_of_a_range`、`ctrl_and_shift_click_select_a_visible_task_range`、`a_right_click_on_a_multi_selection_opens_batch_note_actions` 均通过。全量 lib 81 项全过；bin 串行 169 项中 163 过 / 6 失败，6 项仍为既有跨块拖选/导轨失败；原来的批量转任务工具栏测试在确认渲染 28×28 按钮后直接调用动作，以避开整套顺序下模拟点击偶发空点。完整功能提交与 0.1.83 部署记录随后补在本节。

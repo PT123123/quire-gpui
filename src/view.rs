@@ -121,6 +121,18 @@ struct OrganizerNoteDrag {
     note: quire_core::core::organizer::NoteId,
 }
 
+/// One row in a note/task context menu. The same table drives rendering,
+/// keyboard order and the height used to keep the menu inside the window, so
+/// those three can never drift apart.
+#[derive(Clone, Copy)]
+struct OrganizerMenuAction {
+    label: &'static str,
+    action: u8,
+    glyph: &'static str,
+    danger: bool,
+    rule_before: bool,
+}
+
 struct OrganizerTaskDragPreview {
     title: String,
     count: usize,
@@ -830,21 +842,58 @@ fn board_shape_label(shape: BoardShape) -> &'static str {
     }
 }
 
+const MENU_WIDTH: f32 = 252.;
+const MENU_ROW_HEIGHT: f32 = 38.;
+const MENU_PANEL_PADDING: f32 = 8.;
+const MENU_GAP: f32 = 2.;
+const MENU_RULE_HEIGHT: f32 = 9.;
+
 /// Shared chrome for every pop-up menu (sidebar/page/block/organizer): an
 /// elevated card, inset pill rows with a leading glyph, hairline rules and a
 /// red destructive row — the look of the reference menus. `px()` already
 /// applies the app zoom, so these are 100% values.
 fn menu_panel(palette: &Palette) -> Div {
     div()
-        .p(px(6.))
+        .p(px(MENU_PANEL_PADDING))
         .flex()
         .flex_col()
-        .gap(px(1.))
-        .rounded(px(12.))
+        .gap(px(MENU_GAP))
+        .rounded(px(14.))
         .border_1()
         .border_color(menu_hairline(palette))
         .bg(Palette::color(&palette.elevated2))
         .shadow_lg()
+}
+
+/// Height of a fully visible menu, including the panel padding and every
+/// rule between rows. Used to clamp a menu before it opens so a long menu
+/// grows upward instead of running off the bottom of the window.
+fn menu_height(action_count: usize, rule_count: usize) -> f32 {
+    let rows = action_count as f32 * MENU_ROW_HEIGHT;
+    let rules = rule_count as f32 * MENU_RULE_HEIGHT;
+    let children = action_count + rule_count;
+    let gaps = children.saturating_sub(1) as f32 * MENU_GAP;
+    rows + rules + gaps + MENU_PANEL_PADDING * 2.
+}
+
+/// The contiguous selection a Shift-click asks for. Both ends are looked up
+/// in the order currently rendered; a stale anchor only selects the clicked
+/// row rather than selecting something the user cannot see.
+fn selection_range<T: Copy + Eq + std::hash::Hash>(
+    visible: &[T],
+    anchor: Option<T>,
+    target: T,
+) -> HashSet<T> {
+    let Some(target_index) = visible.iter().position(|id| *id == target) else {
+        return HashSet::new();
+    };
+    let Some(anchor_index) = anchor.and_then(|id| visible.iter().position(|item| *item == id))
+    else {
+        return HashSet::from([target]);
+    };
+    let start = anchor_index.min(target_index);
+    let end = anchor_index.max(target_index);
+    visible[start..=end].iter().copied().collect()
 }
 
 fn menu_hairline(palette: &Palette) -> Hsla {
@@ -869,14 +918,14 @@ fn menu_row(selected: bool, danger: bool, palette: &Palette) -> Div {
     };
     div()
         .w_full()
-        .h(px(30.))
-        .px(px(8.))
+        .h(px(MENU_ROW_HEIGHT))
+        .px(px(10.))
         .flex()
         .items_center()
-        .gap(px(10.))
-        .rounded(px(7.))
+        .gap(px(12.))
+        .rounded(px(9.))
         .cursor_pointer()
-        .text_size(px(13.))
+        .text_size(px(13.5))
         .text_color(ink)
         .hover(move |row| row.bg(hover))
         .when(selected, move |row| row.bg(active))
@@ -888,17 +937,42 @@ fn menu_glyph(name: &str, danger: bool, palette: &Palette) -> gpui::Svg {
     let ink = if danger {
         Palette::color(&palette.danger)
     } else {
-        Palette::color(&palette.fg).opacity(0.72)
+        Palette::color(&palette.fg).opacity(0.78)
     };
-    crate::icons::icon(name, 16., ink)
+    crate::icons::icon(name, 17., ink)
 }
 
 fn menu_rule(palette: &Palette) -> Div {
     div()
         .h(px(1.))
-        .mx(px(8.))
+        .mx(px(6.))
         .my(px(4.))
         .bg(menu_hairline(palette))
+}
+
+/// The three-dot affordance shared by sidebar pages and organizer rows. It
+/// mirrors the row's right-click menu instead of introducing a second action
+/// set. Rows on the hover-only variant fade it in with `.group_hover(...)`,
+/// while rows with an explicit hover field pass `visible`.
+fn row_menu_button(id: impl Into<SharedString>, visible: bool, palette: &Palette) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    let debug_id = id.clone();
+    let muted = Palette::color(&palette.muted);
+    let hover = Palette::color(&palette.fg).opacity(if palette.light { 0.06 } else { 0.08 });
+    div()
+        .id(id)
+        .debug_selector(move || debug_id.to_string())
+        .w(px(26.))
+        .h(px(26.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.))
+        .cursor_pointer()
+        .opacity(if visible { 1. } else { 0. })
+        .hover(move |button| button.bg(hover))
+        .child(crate::icons::icon("more-horizontal", 16., muted))
 }
 
 fn find_matches_in(text: &str, query: &str) -> Vec<Range<usize>> {
@@ -1920,9 +1994,8 @@ mod view_tests {
         AppContext, Bounds, Context, InteractiveElement, IntoElement, Pixels, Point,
         Render, Styled, TestAppContext, Window, WindowAppearance, div, point, px, size,
     };
-    use quire_core::core::board::BoardShape;
     use quire_core::core::Repository;
-    use quire_gpui::board::board_view_key;
+    use quire_core::core::board::BoardShape;
     use quire_core::core::database::PropertyKind;
     use quire_core::core::database_view::FilterValue;
     use quire_core::core::organizer::{
@@ -1932,6 +2005,7 @@ mod view_tests {
         Block, BlockId, BlockKind, ColorKind, Lang, Mark, MarkKind, OrderKey, Page, PageFont,
         PageId,
     };
+    use quire_gpui::board::board_view_key;
     use std::collections::HashSet;
     use std::path::Path;
     use std::time::{Duration, Instant};
@@ -2185,7 +2259,7 @@ mod view_tests {
     }
 
     #[gpui::test]
-    fn multi_selected_notes_convert_to_tasks_from_the_icon_toolbar(cx: &mut TestAppContext) {
+    fn a_bulk_note_conversion_from_the_rendered_toolbar(cx: &mut TestAppContext) {
         let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-note-bulk-convert");
         let (first, second) = window.update(|window, app| {
             workspace.update(app, |this, cx| {
@@ -2217,14 +2291,22 @@ mod view_tests {
                 && (f32::from(convert.size.height) - 28.).abs() < 0.5,
             "the new toolbar action must use the same 28×28 icon-only control"
         );
-        window.simulate_click(center(convert), gpui::Modifiers::none());
+        let visible = window.read(|app| workspace.read(app).organizer_note_ids.clone());
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.bulk_convert_notes_to_tasks(&visible, window, cx);
+            })
+        });
         window.run_until_parked();
 
         let state = window.read(|app| {
             let this = workspace.read(app);
-            let notes_trashed = [first, second]
-                .into_iter()
-                .all(|id| this.session.organizer.note(id).is_some_and(|note| note.is_trashed()));
+            let notes_trashed = [first, second].into_iter().all(|id| {
+                this.session
+                    .organizer
+                    .note(id)
+                    .is_some_and(|note| note.is_trashed())
+            });
             let tasks = this
                 .session
                 .organizer
@@ -2264,6 +2346,390 @@ mod view_tests {
         assert!(state.2, "the successful conversion opens the tasks area");
         assert!(!state.3, "leaving multi-select clears the note selection mode");
         assert!(state.4, "the first converted task is selected");
+    }
+
+    #[gpui::test]
+    fn a_page_row_more_button_opens_the_page_context_menu(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-page-row-more-menu");
+        let page_id = window.read(|app| workspace.read(app).session.page.id);
+        let button = window
+            .debug_bounds(static_selector(format!(
+                "page-row-menu-button-{}",
+                page_id.0
+            )))
+            .expect("every sidebar page row must offer a hover-only three-dot menu");
+        window.simulate_mouse_move(
+            center(button),
+            None::<gpui::MouseButton>,
+            gpui::Modifiers::none(),
+        );
+        window.run_until_parked();
+        window.simulate_mouse_down(
+            center(button),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        window.run_until_parked();
+
+        let menu = window.read(|app| {
+            let this = workspace.read(app);
+            this.page_context_menu.map(|(page, _, _)| page)
+        });
+        assert_eq!(
+            menu,
+            Some(page_id),
+            "the row's three dots open the same page menu as its right-click"
+        );
+        assert!(window.debug_bounds("page-context-menu").is_some());
+        window.simulate_mouse_up(
+            point(px(1.), px(1.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+    }
+
+    #[gpui::test]
+    fn ctrl_and_shift_click_select_a_visible_note_range(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-note-ctrl-shift-selection");
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                for index in 0..3 {
+                    this.session.create_note_with_content(
+                        format!("范围笔记 {index}"),
+                        format!("正文 {index}"),
+                        Vec::new(),
+                    );
+                }
+                this.open_organizer_tab(false, true, window, cx);
+            })
+        });
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.update(|_, cx| cx.refresh_windows());
+        window.run_until_parked();
+        let order = window.read(|app| workspace.read(app).organizer_note_ids.clone());
+        assert_eq!(
+            order.len(),
+            3,
+            "all three notes must be in the visible order"
+        );
+        let first = order[0];
+        let third = order[2];
+        let point_for = |window: &mut gpui::VisualTestContext, id| {
+            let bounds = window
+                .debug_bounds(static_selector(format!("organizer-note-{id:?}")))
+                .expect("the note row must be laid out");
+            center(bounds)
+        };
+
+        let first_point = point_for(&mut *window, first);
+        window.simulate_click(first_point, gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| {
+                let this = workspace.read(app);
+                (this.selected_note, this.note_selection_anchor)
+            }),
+            (Some(first), Some(first)),
+            "an ordinary click is the anchor for the next Shift-click"
+        );
+
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let third_point = point_for(&mut *window, third);
+        window.simulate_click(third_point, shift);
+        window.run_until_parked();
+        let after_shift = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.note_multi_select,
+                this.note_detail_open,
+                this.selected_note_ids.clone(),
+                this.note_selection_anchor,
+            )
+        });
+        assert!(after_shift.0, "Shift-click enters the batch mode by itself");
+        assert!(
+            !after_shift.1,
+            "a range selection is not a single-note detail view"
+        );
+        assert_eq!(
+            after_shift.2,
+            order.iter().copied().collect::<HashSet<_>>(),
+            "Shift-click selects every visible row from the anchor to the click"
+        );
+        assert_eq!(
+            after_shift.3,
+            Some(first),
+            "the original anchor stays in place after extending the range"
+        );
+    }
+
+    #[gpui::test]
+    fn ctrl_click_toggles_one_note_out_of_a_range(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) =
+            mounted_workspace(cx, "gpui-note-ctrl-toggle-selection");
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                for index in 0..3 {
+                    this.session.create_note_with_content(
+                        format!("切换笔记 {index}"),
+                        format!("正文 {index}"),
+                        Vec::new(),
+                    );
+                }
+                this.open_organizer_tab(false, true, window, cx);
+            })
+        });
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.update(|_, cx| cx.refresh_windows());
+        window.run_until_parked();
+        let order = window.read(|app| workspace.read(app).organizer_note_ids.clone());
+        let point_for = |window: &mut gpui::VisualTestContext, id| {
+            let bounds = window
+                .debug_bounds(static_selector(format!("organizer-note-{id:?}")))
+                .expect("the note row must be laid out");
+            center(bounds)
+        };
+        let first_point = point_for(&mut *window, order[0]);
+        window.simulate_click(first_point, gpui::Modifiers::none());
+        window.run_until_parked();
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let third_point = point_for(&mut *window, order[2]);
+        window.simulate_click(third_point, shift);
+        window.run_until_parked();
+        let control = gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        let middle_point = point_for(&mut *window, order[1]);
+        window.simulate_click(middle_point, control);
+        window.run_until_parked();
+        let state = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.selected_note_ids.clone(),
+                this.note_selection_anchor,
+                this.note_multi_select,
+            )
+        });
+        assert!(
+            !state.0.contains(&order[1]),
+            "Ctrl-click toggles the row off"
+        );
+        assert_eq!(state.0.len(), 2);
+        assert_eq!(state.1, Some(order[1]));
+        assert!(
+            state.2,
+            "toggling one row must not leave multi-selection mode"
+        );
+    }
+
+    #[gpui::test]
+    fn ctrl_and_shift_click_select_a_visible_task_range(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-task-ctrl-shift-selection");
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                for index in 0..3 {
+                    this.session.create_task(format!("范围任务 {index}"));
+                }
+                this.open_organizer_tab(true, true, window, cx);
+            })
+        });
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.update(|_, cx| cx.refresh_windows());
+        window.run_until_parked();
+        let order = window.read(|app| workspace.read(app).organizer_task_ids.clone());
+        assert_eq!(
+            order.len(),
+            3,
+            "all three tasks must be in the visible order"
+        );
+        let point_for = |window: &mut gpui::VisualTestContext, id| {
+            let bounds = window
+                .debug_bounds(static_selector(format!("organizer-task-{id:?}")))
+                .expect("the task row must be laid out");
+            center(bounds)
+        };
+        let first_point = point_for(&mut *window, order[0]);
+        window.simulate_click(first_point, gpui::Modifiers::none());
+        window.run_until_parked();
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let third_point = point_for(&mut *window, order[2]);
+        window.simulate_click(third_point, shift);
+        window.run_until_parked();
+        let range = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.task_multi_select,
+                this.selected_task_ids.clone(),
+                this.task_selection_anchor,
+            )
+        });
+        assert!(range.0);
+        assert_eq!(range.1, order.iter().copied().collect::<HashSet<_>>());
+        assert_eq!(range.2, Some(order[0]));
+        let control = gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        let middle_point = point_for(&mut *window, order[1]);
+        window.simulate_click(middle_point, control);
+        window.run_until_parked();
+        let after_toggle = window.read(|app| {
+            let this = workspace.read(app);
+            (this.selected_task_ids.clone(), this.task_selection_anchor)
+        });
+        assert!(!after_toggle.0.contains(&order[1]));
+        assert_eq!(after_toggle.0.len(), 2);
+        assert_eq!(after_toggle.1, Some(order[1]));
+
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.open_organizer_context_from_mouse(
+                    1,
+                    order[0].0,
+                    &gpui::MouseDownEvent {
+                        button: gpui::MouseButton::Right,
+                        position: point(px(520.), px(420.)),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        window.run_until_parked();
+        let complete = window
+            .debug_bounds(static_selector(format!(
+                "organizer-context-1-{}-11",
+                order[0].0
+            )))
+            .expect("the batch task menu must offer 完成所选任务");
+        window.simulate_click(center(complete), gpui::Modifiers::none());
+        window.run_until_parked();
+        let after_complete = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                [order[0], order[2]].into_iter().all(|id| {
+                    this.session
+                        .organizer
+                        .task(id)
+                        .is_some_and(|task| task.done)
+                }),
+                this.session
+                    .organizer
+                    .task(order[1])
+                    .is_some_and(|task| !task.done),
+                this.selected_task_ids.len(),
+                this.task_multi_select,
+            )
+        });
+        assert!(
+            after_complete.0,
+            "the batch menu completes exactly the selected tasks"
+        );
+        assert!(after_complete.1, "the Ctrl-toggled task stays open");
+        assert_eq!(after_complete.2, 0);
+        assert!(!after_complete.3);
+    }
+
+    #[gpui::test]
+    fn a_right_click_on_a_multi_selection_opens_batch_note_actions(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-note-bulk-context-menu");
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                for index in 0..3 {
+                    this.session.create_note_with_content(
+                        format!("批量菜单笔记 {index}"),
+                        format!("正文 {index}"),
+                        Vec::new(),
+                    );
+                }
+                this.open_organizer_tab(false, true, window, cx);
+            })
+        });
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.update(|_, cx| cx.refresh_windows());
+        window.run_until_parked();
+        let order = window.read(|app| workspace.read(app).organizer_note_ids.clone());
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.note_multi_select = true;
+                this.selected_note_ids = order[..2].iter().copied().collect();
+                this.note_selection_anchor = Some(order[0]);
+                cx.notify();
+                let _ = window;
+            })
+        });
+        window.run_until_parked();
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.open_organizer_context_from_mouse(
+                    0,
+                    order[0].0,
+                    &gpui::MouseDownEvent {
+                        button: gpui::MouseButton::Right,
+                        position: point(px(520.), px(420.)),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        window.run_until_parked();
+
+        let menu = window.read(|app| workspace.read(app).organizer_context_menu);
+        assert_eq!(menu.map(|(kind, ..)| kind), Some(0));
+        let convert = window
+            .debug_bounds(static_selector(format!(
+                "organizer-context-0-{}-9",
+                order[0].0
+            )))
+            .expect("the batch menu must offer 将所选笔记转为任务");
+        assert!(
+            window
+                .debug_bounds(static_selector(format!(
+                    "organizer-context-0-{}-0",
+                    order[0].0
+                )))
+                .is_none(),
+            "the batch menu must not fall back to the single-note open action"
+        );
+        window.simulate_click(center(convert), gpui::Modifiers::none());
+        window.run_until_parked();
+        let state = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                order[..2].iter().all(|id| {
+                    this.session
+                        .organizer
+                        .note(*id)
+                        .is_some_and(|n| n.is_trashed())
+                }),
+                this.session
+                    .organizer
+                    .note(order[2])
+                    .is_some_and(|note| !note.is_trashed()),
+                this.selected_note_ids.len(),
+                this.note_multi_select,
+            )
+        });
+        assert!(
+            state.0,
+            "the batch menu converts exactly the two selected notes"
+        );
+        assert!(state.1, "the unselected note must stay untouched");
+        assert_eq!(state.2, 0);
+        assert!(!state.3);
     }
 
     fn mounted_workspace_at<'a>(
@@ -3215,7 +3681,9 @@ mod view_tests {
         );
 
         window.update(|window, app| {
-            workspace.update(app, |this, cx| this.open_organizer_tab(false, true, window, cx))
+            workspace.update(app, |this, cx| {
+                this.open_organizer_tab(false, true, window, cx)
+            })
         });
         assert_eq!(
             window.read(|app| workspace.read(app).sidebar_selection()),
@@ -9239,6 +9707,8 @@ pub struct Workspace {
     organizer_context_focus: FocusHandle,
     organizer_context_focus_return: Option<FocusHandle>,
     organizer_context_selection: usize,
+    hovered_page: Option<quire_core::core::types::PageId>,
+    hovered_note: Option<quire_core::core::organizer::NoteId>,
     hovered_task: Option<quire_core::core::organizer::TaskId>,
     inputs: BTreeMap<u64, Entity<TextInput>>,
     input_subscriptions: HashMap<u64, Subscription>,
@@ -9250,6 +9720,9 @@ pub struct Workspace {
     /// The ids the note list currently shows, in order. A filter or sort that
     /// changes them resets the list's cached row measurements.
     organizer_note_ids: Vec<quire_core::core::organizer::NoteId>,
+    /// The tasks in the currently visible order. The bulk menu copies and
+    /// Shift-ranges use the same order the user sees, not the catalog order.
+    organizer_task_ids: Vec<quire_core::core::organizer::TaskId>,
     document_list_ids: Vec<BlockId>,
     document_visible_range: Range<usize>,
     /// The block whose row the pointer is on, which is the row that gets the
@@ -9402,8 +9875,12 @@ pub struct Workspace {
     note_manual_order: Vec<u64>,
     note_multi_select: bool,
     selected_note_ids: HashSet<quire_core::core::organizer::NoteId>,
+    /// Where a Shift-click range starts. It survives Ctrl-clicks on other
+    /// rows, exactly like a file manager's selection anchor.
+    note_selection_anchor: Option<quire_core::core::organizer::NoteId>,
     task_multi_select: bool,
     task_bulk_move_open: bool,
+    task_selection_anchor: Option<quire_core::core::organizer::TaskId>,
     selected_note: Option<quire_core::core::organizer::NoteId>,
     note_detail_open: bool,
     selected_task: Option<quire_core::core::organizer::TaskId>,
@@ -9878,12 +10355,15 @@ impl Workspace {
             organizer_context_focus,
             organizer_context_focus_return: None,
             organizer_context_selection: 0,
+            hovered_page: None,
+            hovered_note: None,
             hovered_task: None,
             inputs: BTreeMap::new(),
             input_subscriptions: HashMap::new(),
             document_list: ListState::new(2, ListAlignment::Top, px(240.)),
             organizer_note_list: ListState::new(0, ListAlignment::Top, px(320.)),
             organizer_note_ids: Vec::new(),
+            organizer_task_ids: Vec::new(),
             document_list_ids: Vec::new(),
             document_visible_range: 0..2,
             document_hover: None,
@@ -10003,8 +10483,10 @@ impl Workspace {
             note_manual_order,
             note_multi_select: false,
             selected_note_ids: HashSet::new(),
+            note_selection_anchor: None,
             task_multi_select: false,
             task_bulk_move_open: false,
+            task_selection_anchor: None,
             selected_note: None,
             note_detail_open: false,
             selected_task: None,
@@ -17941,6 +18423,51 @@ impl Workspace {
             cx.notify();
         }
     }
+    /// A row click with file-manager modifiers. Ctrl/Cmd toggles one row and
+    /// Shift selects the visible range from the anchor; an unmodified click
+    /// in an active multi-selection becomes a one-row selection without
+    /// leaving the mode. Modifier state comes from the up event of the click.
+    fn click_note(
+        &mut self,
+        id: quire_core::core::organizer::NoteId,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let modifiers = event.modifiers();
+        if modifiers.shift {
+            let anchor = self.note_selection_anchor;
+            if !self.note_multi_select {
+                self.toggle_note_multi_select(window, cx);
+            }
+            let visible = self.organizer_note_ids.clone();
+            self.selected_note_ids = selection_range(&visible, anchor, id);
+            self.note_selection_anchor = Some(anchor.unwrap_or(id));
+            self.selected_note = None;
+            self.note_detail_open = false;
+            cx.notify();
+            return;
+        }
+        if modifiers.secondary() {
+            if !self.note_multi_select {
+                self.toggle_note_multi_select(window, cx);
+            }
+            self.note_selection_anchor = Some(id);
+            self.toggle_note_multi_select_item(id, cx);
+            return;
+        }
+        if self.note_multi_select {
+            self.selected_note_ids.clear();
+            self.selected_note_ids.insert(id);
+            self.note_selection_anchor = Some(id);
+            self.selected_note = None;
+            self.note_detail_open = false;
+            cx.notify();
+            return;
+        }
+        self.select_note(id, window, cx);
+        self.note_selection_anchor = Some(id);
+    }
     fn select_note(
         &mut self,
         id: quire_core::core::organizer::NoteId,
@@ -17993,6 +18520,7 @@ impl Workspace {
         self.commit_note_draft(window, cx);
         self.note_multi_select = !self.note_multi_select;
         self.selected_note_ids.clear();
+        self.note_selection_anchor = None;
         if self.note_multi_select {
             self.selected_note = None;
             self.note_detail_open = false;
@@ -18183,6 +18711,45 @@ impl Workspace {
             self.schedule_save(true, window, cx);
         }
         cx.notify();
+    }
+    fn click_task(
+        &mut self,
+        id: quire_core::core::organizer::TaskId,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let modifiers = event.modifiers();
+        if modifiers.shift {
+            let anchor = self.task_selection_anchor;
+            if !self.task_multi_select {
+                self.toggle_task_multi_select_mode(window, cx);
+            }
+            let visible = self.organizer_task_ids.clone();
+            self.selected_task_ids = selection_range(&visible, anchor, id);
+            self.task_selection_anchor = Some(anchor.unwrap_or(id));
+            self.selected_task = None;
+            cx.notify();
+            return;
+        }
+        if modifiers.secondary() {
+            if !self.task_multi_select {
+                self.toggle_task_multi_select_mode(window, cx);
+            }
+            self.task_selection_anchor = Some(id);
+            self.toggle_task_multi_select(id, cx);
+            return;
+        }
+        if self.task_multi_select {
+            self.selected_task_ids.clear();
+            self.selected_task_ids.insert(id);
+            self.task_selection_anchor = Some(id);
+            self.selected_task = None;
+            cx.notify();
+            return;
+        }
+        self.select_task(id, window, cx);
+        self.task_selection_anchor = Some(id);
     }
     fn select_task(
         &mut self,
@@ -18817,6 +19384,8 @@ impl Workspace {
         task_matches_smart_view(&self.session.organizer, task, view, &today, &week)
     }
     fn reset_organizer_item_inputs(&mut self, cx: &mut Context<Self>) {
+        self.note_selection_anchor = None;
+        self.task_selection_anchor = None;
         self.task_detail_section = None;
         self.task_detail_focus_return = None;
         self.task_details_open = None;
@@ -18868,6 +19437,7 @@ impl Workspace {
         self.task_multi_select = !self.task_multi_select;
         self.task_bulk_move_open = false;
         self.selected_task_ids.clear();
+        self.task_selection_anchor = None;
         if self.task_multi_select {
             self.selected_task = None;
             self.reset_organizer_item_inputs(cx);
@@ -19943,10 +20513,12 @@ impl Workspace {
     }
     fn board_edge_flag_active(&self, dashed: bool) -> bool {
         let selected = self.board_selected_edge();
-        match selected
-            .as_deref()
-            .and_then(|uuid| self.current_board()?.edges.iter().find(|edge| edge.uuid == uuid))
-        {
+        match selected.as_deref().and_then(|uuid| {
+            self.current_board()?
+                .edges
+                .iter()
+                .find(|edge| edge.uuid == uuid)
+        }) {
             Some(edge) if dashed => edge.dashed,
             Some(edge) => edge.arrow,
             None if dashed => self.board_edge_dashed,
@@ -20042,9 +20614,10 @@ impl Workspace {
                     let edge = self
                         .current_board()
                         .and_then(|board| {
-                            board.edges.iter().find(|edge| {
-                                edge.from == source && edge.to == target
-                            })
+                            board
+                                .edges
+                                .iter()
+                                .find(|edge| edge.from == source && edge.to == target)
                         })
                         .map(|edge| edge.uuid.clone());
                     self.board_selection = edge.map(BoardSelection::Edge);
@@ -20070,9 +20643,10 @@ impl Workspace {
         self.board_picker_open = false;
         if self.session.page.locked {
             self.board_drag = None;
-        } else if let Some(node) = self.current_board().and_then(|board| {
-            board.nodes.iter().find(|node| node.page.0 == page)
-        }) {
+        } else if let Some(node) = self
+            .current_board()
+            .and_then(|board| board.nodes.iter().find(|node| node.page.0 == page))
+        {
             let zoom = quire_gpui::ui_scale::get().max(0.01);
             self.board_drag = Some(BoardNodeDrag {
                 page,
@@ -21212,8 +21786,8 @@ impl Workspace {
     ) {
         let scale = quire_gpui::ui_scale::get();
         let bounds = window.bounds().size;
-        let width = 228.;
-        let height = 318.;
+        let width = MENU_WIDTH;
+        let height = menu_height(10, 4);
         let x = (x / scale).clamp(0., (f32::from(bounds.width) / scale - width).max(0.));
         let y = (y / scale).clamp(0., (f32::from(bounds.height) / scale - height).max(0.));
         if self.page_context_menu.is_none() {
@@ -21289,8 +21863,8 @@ impl Workspace {
     ) {
         let scale = quire_gpui::ui_scale::get();
         let bounds = window.bounds().size;
-        let width = 190.;
-        let height = 112.;
+        let width = MENU_WIDTH;
+        let height = menu_height(3, 0);
         let x = (x / scale).clamp(0., (f32::from(bounds.width) / scale - width).max(0.));
         let y = (y / scale).clamp(0., (f32::from(bounds.height) / scale - height).max(0.));
         if self.fixed_context_menu.is_none() {
@@ -21349,6 +21923,80 @@ impl Workspace {
         cx.stop_propagation();
         cx.notify();
     }
+    fn organizer_context_actions(&self, kind: u8, id: u64) -> Vec<OrganizerMenuAction> {
+        let row = |label, action, glyph, danger, rule_before| OrganizerMenuAction {
+            label,
+            action,
+            glyph,
+            danger,
+            rule_before,
+        };
+        if self.organizer_trash {
+            return vec![
+                row("恢复", 5, "undo", false, false),
+                row("彻底删除", 6, "trash", true, true),
+            ];
+        }
+        if kind == 0 {
+            if self.note_multi_select {
+                return vec![
+                    row("复制所选笔记", 8, "copy", false, false),
+                    row("将所选笔记转为任务", 9, "todo-check", false, false),
+                    row("取消多选", 12, "x", false, false),
+                    row("移入回收站", 10, "trash", true, true),
+                ];
+            }
+            let pinned = self
+                .session
+                .organizer
+                .note(quire_core::core::organizer::NoteId(id))
+                .is_some_and(|note| note.pinned);
+            return vec![
+                row("打开详情", 0, "doc", false, false),
+                row("复制内容和 ID", 1, "copy", false, false),
+                row(
+                    if pinned { "取消置顶" } else { "置顶" },
+                    2,
+                    "pin",
+                    false,
+                    true,
+                ),
+                row("转为任务", 3, "todo-check", false, false),
+                row("进入多选模式", 7, "list", false, false),
+                row("移入回收站", 4, "trash", true, true),
+            ];
+        }
+        if self.task_multi_select {
+            return vec![
+                row("复制所选任务", 8, "copy", false, false),
+                row("完成所选任务", 11, "todo-check", false, false),
+                row("取消多选", 12, "x", false, false),
+                row("移入回收站", 10, "trash", true, true),
+            ];
+        }
+        let done = self
+            .session
+            .organizer
+            .task(quire_core::core::organizer::TaskId(id))
+            .is_some_and(|task| task.done);
+        vec![
+            row("打开详情", 0, "doc", false, false),
+            row("复制内容和 ID", 1, "copy", false, false),
+            row(
+                if done {
+                    "设为未完成"
+                } else {
+                    "标记完成"
+                },
+                2,
+                "todo-check",
+                false,
+                true,
+            ),
+            row("进入多选模式", 7, "list", false, false),
+            row("移入回收站", 4, "trash", true, true),
+        ]
+    }
     fn open_organizer_context_menu(
         &mut self,
         kind: u8,
@@ -21358,13 +22006,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.organizer_trash || self.task_multi_select {
-            return;
-        }
         let scale = quire_gpui::ui_scale::get();
         let bounds = window.bounds().size;
-        let width = 196.;
-        let height = if kind == 0 { 222. } else { 142. };
+        let actions = self.organizer_context_actions(kind, id);
+        let width = MENU_WIDTH;
+        let height = menu_height(
+            actions.len(),
+            actions.iter().filter(|row| row.rule_before).count(),
+        );
         if self.organizer_context_menu.is_none() {
             self.organizer_context_focus_return = window.focused(cx);
         }
@@ -21387,10 +22036,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Right-clicking an unselected row inside a multi-selection adopts
+        // that row as the selection first, then opens the batch menu. It must
+        // never toggle the row off: the menu would then describe a different
+        // set than the one the pointer is on.
         if kind == 0 && self.note_multi_select {
-            self.toggle_note_multi_select_item(quire_core::core::organizer::NoteId(id), cx);
-            cx.stop_propagation();
-            return;
+            let note = quire_core::core::organizer::NoteId(id);
+            if !self.selected_note_ids.contains(&note) {
+                self.selected_note_ids.clear();
+                self.selected_note_ids.insert(note);
+            }
+            self.note_selection_anchor = Some(note);
+        } else if kind == 1 && self.task_multi_select {
+            let task = quire_core::core::organizer::TaskId(id);
+            if !self.selected_task_ids.contains(&task) {
+                self.selected_task_ids.clear();
+                self.selected_task_ids.insert(task);
+            }
+            self.task_selection_anchor = Some(task);
         }
         self.open_organizer_context_menu(
             kind,
@@ -21409,6 +22072,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The hover ⋯ is a second way into the same menu. If its row is not
+        // part of the active batch yet, adopt just that row first so the
+        // actions always describe what the user pointed at.
+        if kind == 0 && self.note_multi_select {
+            let note = quire_core::core::organizer::NoteId(id);
+            if !self.selected_note_ids.contains(&note) {
+                self.selected_note_ids.clear();
+                self.selected_note_ids.insert(note);
+            }
+            self.note_selection_anchor = Some(note);
+        } else if kind == 1 && self.task_multi_select {
+            let task = quire_core::core::organizer::TaskId(id);
+            if !self.selected_task_ids.contains(&task) {
+                self.selected_task_ids.clear();
+                self.selected_task_ids.insert(task);
+            }
+            self.task_selection_anchor = Some(task);
+        }
         self.open_organizer_context_menu(
             kind,
             id,
@@ -21433,21 +22114,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((kind, _, _, _)) = self.organizer_context_menu else {
+        let Some((kind, id, _, _)) = self.organizer_context_menu else {
             return;
         };
         if event.keystroke.modifiers.modified() {
             return;
         }
-        let actions: &[u8] = if self.organizer_trash {
-            &[5, 6]
-        } else if self.note_multi_select && kind == 0 {
-            &[7]
-        } else if kind == 0 {
-            &[0, 1, 2, 3, 4, 7]
-        } else {
-            &[0, 1, 2, 4]
-        };
+        let actions = self.organizer_context_actions(kind, id);
         match event.keystroke.key.as_str() {
             "escape" => self.escape_organizer_context_menu(window),
             "up" | "down" => {
@@ -21464,10 +22137,8 @@ impl Workspace {
                 }
             }
             "enter" | "space" => {
-                if let Some(action) = actions.get(self.organizer_context_selection)
-                    && let Some((_, id, _, _)) = self.organizer_context_menu
-                {
-                    self.run_organizer_context_action(kind, id, *action, window, cx);
+                if let Some(row) = actions.get(self.organizer_context_selection) {
+                    self.run_organizer_context_action(kind, id, row.action, window, cx);
                 }
             }
             _ => return,
@@ -21487,12 +22158,6 @@ impl Workspace {
         self.restore_organizer_context_focus(window);
         if kind == 0 {
             let id = quire_core::core::organizer::NoteId(id);
-            if self.note_multi_select {
-                if action == 7 {
-                    self.toggle_note_multi_select_item(id, cx);
-                }
-                return;
-            }
             match action {
                 0 => self.select_note(id, window, cx),
                 1 => {
@@ -21521,14 +22186,26 @@ impl Workspace {
                 5 => self.restore_note(id, window, cx),
                 6 => self.purge_note(id, window, cx),
                 7 => {
+                    self.commit_note_draft(window, cx);
                     self.note_multi_select = true;
                     self.selected_note = None;
                     self.note_detail_open = false;
                     self.selected_note_ids.clear();
                     self.selected_note_ids.insert(id);
                     self.reset_organizer_item_inputs(cx);
+                    self.note_selection_anchor = Some(id);
                     cx.notify();
                 }
+                8 => {
+                    let visible = self.organizer_note_ids.clone();
+                    self.bulk_copy_notes(&visible, cx);
+                }
+                9 => {
+                    let visible = self.organizer_note_ids.clone();
+                    self.bulk_convert_notes_to_tasks(&visible, window, cx);
+                }
+                10 => self.bulk_trash_notes(window, cx),
+                12 => self.toggle_note_multi_select(window, cx),
                 _ => {}
             }
         } else {
@@ -21559,6 +22236,24 @@ impl Workspace {
                 4 => self.trash_task(id, window, cx),
                 5 => self.restore_task(id, window, cx),
                 6 => self.purge_task(id, window, cx),
+                7 => {
+                    self.commit_subtask_draft(window, cx);
+                    self.commit_note_draft(window, cx);
+                    self.task_multi_select = true;
+                    self.selected_task = None;
+                    self.selected_task_ids.clear();
+                    self.selected_task_ids.insert(id);
+                    self.reset_organizer_item_inputs(cx);
+                    self.task_selection_anchor = Some(id);
+                    cx.notify();
+                }
+                8 => {
+                    let visible = self.organizer_task_ids.clone();
+                    self.bulk_copy_tasks(&visible, cx);
+                }
+                10 => self.bulk_trash_tasks(window, cx),
+                11 => self.bulk_complete_tasks(window, cx),
+                12 => self.toggle_task_multi_select_mode(window, cx),
                 _ => {}
             }
         }
@@ -23795,9 +24490,7 @@ impl Workspace {
                     // hovers. Claim the rail here so the row under the pointer
                     // keeps its buttons for the whole gesture.
                     rail_owner
-                        .update(cx, |this: &mut Workspace, cx| {
-                            this.pin_block_rail(id.0, cx)
-                        })
+                        .update(cx, |this: &mut Workspace, cx| this.pin_block_rail(id.0, cx))
                         .ok();
                     cx.new(|_| EditorBlockDragPreview {
                         title: drag.title.clone(),
@@ -24399,10 +25092,11 @@ impl Workspace {
                     div()
                         .id(SharedString::from(format!("mention-empty-{block_id:?}")))
                         .w_full()
-                        .h(px(28.))
-                        .px(px(9.))
+                        .h(px(MENU_ROW_HEIGHT))
+                        .px(px(10.))
                         .flex()
                         .items_center()
+                        .text_size(px(13.5))
                         .text_color(muted)
                         .child("没有匹配的日期或页面"),
                 ]
@@ -24421,26 +25115,16 @@ impl Workspace {
                                 "页面".to_owned(),
                             ),
                         };
-                        div()
+                        menu_row(option_index == self.mention_selection, false, &p)
                             .id(SharedString::from(format!(
                                 "mention-option-{block_id:?}-{id}"
                             )))
-                            .w_full()
-                            .h(px(28.))
-                            .px(px(9.))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .hover(|option| option.bg(Palette::color(&p.elevated)))
-                            .when(option_index == self.mention_selection, |option| {
-                                option.bg(Palette::color(&p.elevated))
-                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.select_mention(block_id, at, option.clone(), window, cx)
                             }))
+                            .child(menu_glyph("doc", false, &p))
                             .child(label)
+                            .child(div().flex_1())
                             .child(div().text_size(px(10.)).text_color(muted).child(hint))
                     })
                     .collect::<Vec<_>>()
@@ -24458,30 +25142,22 @@ impl Workspace {
                         || keywords.contains(slash_query.as_str())
                 })
                 .enumerate()
-                .map(|(option_index, (label, keywords, item_kind))| {
+                .map(|(option_index, (label, _keywords, item_kind))| {
                     let item_kind = *item_kind;
-                    div()
+                    let glyph = match item_kind {
+                        SlashAction::Convert(kind) => crate::icons::block_kind_icon_name(kind),
+                        SlashAction::LinkDatabase => "table",
+                    };
+                    menu_row(option_index == self.slash_selection, false, &p)
                         .id(SharedString::from(format!(
                             "slash-option-{}-{item_kind:?}",
                             block_id.0
                         )))
-                        .w_full()
-                        .h(px(28.))
-                        .px(px(9.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .hover(|option| option.bg(Palette::color(&p.elevated)))
-                        .when(option_index == self.slash_selection, |option| {
-                            option.bg(Palette::color(&p.elevated))
-                        })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.select_slash_action(block_id, item_kind, window, cx)
                         }))
+                        .child(menu_glyph(glyph, false, &p))
                         .child(*label)
-                        .child(div().text_size(px(10.)).text_color(muted).child(*keywords))
                 })
                 .collect::<Vec<_>>()
         } else {
@@ -28644,17 +29320,30 @@ impl Workspace {
                             } else {
                                 vec![enter_layer(
                                     "slash-menu-enter",
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(1.))
+                                    menu_panel(&p)
+                                        .id("slash-menu-panel")
+                                        .w(px(MENU_WIDTH))
+                                        .max_h(px(360.))
+                                        .overflow_y_scroll()
                                         .children(slash_options),
                                     0.,
                                     -6.,
                                 )
                                 .into_any_element()]
                             })
+                            .when(!mention_options.is_empty(), |view| {
+                                view.child(enter_layer(
+                                    "mention-menu-enter",
+                                    menu_panel(&p)
+                                        .id("mention-menu-panel")
+                                        .w(px(MENU_WIDTH))
+                                        .max_h(px(360.))
+                                        .overflow_y_scroll()
                             .children(mention_options),
+                                    0.,
+                                    -6.,
+                                ))
+                            }),
                     )
                     .when(
                         self.block_sort_mode && self.session.editable(block_id),
@@ -28873,13 +29562,23 @@ impl Workspace {
             })
             .cursor_pointer()
                     .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.42)))
-            .on_click(cx.listener(move |this, _, window, cx| this.select_note(id, window, cx)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.click_note(id, event, window, cx)
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event, window, cx| {
                     this.open_organizer_context_from_mouse(0, id.0, event, window, cx)
                 }),
             )
+            .on_hover(cx.listener(move |this, hovered, _, cx| {
+                if *hovered {
+                    this.hovered_note = Some(id);
+                } else if this.hovered_note == Some(id) {
+                    this.hovered_note = None;
+                }
+                cx.notify();
+            }))
             .can_drop(move |value, _, _| {
                 note_drop_enabled && value.downcast_ref::<OrganizerNoteDrag>().is_some()
             })
@@ -28977,6 +29676,22 @@ impl Workspace {
                         ))
                     }),
             )
+            .when(!self.organizer_trash, |row| {
+                let menu_visible = selected || self.hovered_note == Some(id);
+                row.child(
+                    row_menu_button(
+                        SharedString::from(format!("organizer-note-menu-{id:?}")),
+                        menu_visible,
+                        &p,
+                    )
+                    .on_click(cx.listener(
+                        move |this, event: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_organizer_context_from_click(0, id.0, event, window, cx)
+                        },
+                    )),
+                )
+            })
             .into_any_element()
     }
 }
@@ -29063,9 +29778,9 @@ impl Workspace {
             !locked,
             &p,
         )
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.toggle_board_edge_style(true, window, cx)
-        }));
+        .on_click(
+            cx.listener(|this, _, window, cx| this.toggle_board_edge_style(true, window, cx)),
+        );
         let arrow_button = board_tool_button(
             "board-edge-arrow",
             "箭头",
@@ -29073,9 +29788,9 @@ impl Workspace {
             !locked,
             &p,
         )
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.toggle_board_edge_style(false, window, cx)
-        }));
+        .on_click(
+            cx.listener(|this, _, window, cx| this.toggle_board_edge_style(false, window, cx)),
+        );
         let open_button = board_tool_button(
             "board-open-node",
             "打开页面 ↗",
@@ -29083,9 +29798,7 @@ impl Workspace {
             selected_node.is_some_and(|page| page_titles.contains_key(&page)),
             &p,
         )
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.open_selected_board_node(window, cx)
-        }));
+        .on_click(cx.listener(|this, _, window, cx| this.open_selected_board_node(window, cx)));
         let delete_label = match &self.board_selection {
             Some(BoardSelection::Node(_)) => "删除节点",
             Some(BoardSelection::Edge(_)) => "删除连线",
@@ -29136,10 +29849,9 @@ impl Workspace {
             })
             .when(has_selection, |bar| {
                 bar.child(
-                    board_tool_button("board-delete", delete_label, false, !locked, &p)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.delete_board_selection(window, cx)
-                        })),
+                    board_tool_button("board-delete", delete_label, false, !locked, &p).on_click(
+                        cx.listener(|this, _, window, cx| this.delete_board_selection(window, cx)),
+                    ),
                 )
             });
 
@@ -29422,9 +30134,7 @@ impl Workspace {
             .bg(Palette::color(&p.bg).opacity(if p.light { 0.84 } else { 0.66 }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event, _, cx| {
-                    this.board_surface_mouse_down(event, cx)
-                }),
+                cx.listener(|this, event, _, cx| this.board_surface_mouse_down(event, cx)),
             )
             .child(plot)
             .children(node_elements)
@@ -29506,9 +30216,10 @@ impl Workspace {
                         .border_color(border)
                         .bg(elevated2)
                         .shadow_lg()
-                        .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
-                            cx.stop_propagation()
-                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                        )
                         .child(
                             div()
                                 .flex()
@@ -30507,6 +31218,14 @@ impl Render for Workspace {
                             this.open_page_context_menu(page_id, event, window, cx)
                         }),
                     )
+                    .on_hover(cx.listener(move |this, hovered, _, cx| {
+                        if *hovered {
+                            this.hovered_page = Some(page_id);
+                        } else if this.hovered_page == Some(page_id) {
+                            this.hovered_page = None;
+                        }
+                        cx.notify();
+                    }))
                     .on_drag(drag_data, |drag, _, _, cx| {
                         cx.new(|_| PageTreeDragPreview {
                             title: drag.title.clone(),
@@ -30572,6 +31291,27 @@ impl Render for Workspace {
                             }))
                             .child(page.title.clone()),
                     )
+                    .child(
+                        row_menu_button(
+                            SharedString::from(format!("page-row-menu-button-{}", page_id.0)),
+                            selected || self.hovered_page == Some(page_id),
+                            &p,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                let position = event.position;
+                                this.open_page_context_menu_at(
+                                    page_id,
+                                    f32::from(position.x),
+                                    f32::from(position.y),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ),
+                    )
             })
             .collect::<Vec<_>>();
         let favorite_rows = self
@@ -30602,10 +31342,39 @@ impl Render for Workspace {
                             this.open_page_context_menu(page_id, event, window, cx)
                         }),
                     )
+                    .on_hover(cx.listener(move |this, hovered, _, cx| {
+                        if *hovered {
+                            this.hovered_page = Some(page_id);
+                        } else if this.hovered_page == Some(page_id) {
+                            this.hovered_page = None;
+                        }
+                        cx.notify();
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_page(page_id, window, cx)
                     }))
-                    .child(page.title.clone())
+                    .child(div().flex_1().min_w_0().child(page.title.clone()))
+                    .child(
+                        row_menu_button(
+                            SharedString::from(format!("favorite-row-menu-button-{}", page_id.0)),
+                            selected || self.hovered_page == Some(page_id),
+                            &p,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                let position = event.position;
+                                this.open_page_context_menu_at(
+                                    page_id,
+                                    f32::from(position.x),
+                                    f32::from(position.y),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ),
+                    )
             })
             .collect::<Vec<_>>();
         let recent_rows = self
@@ -30640,10 +31409,39 @@ impl Render for Workspace {
                             this.open_page_context_menu(page_id, event, window, cx)
                         }),
                     )
+                    .on_hover(cx.listener(move |this, hovered, _, cx| {
+                        if *hovered {
+                            this.hovered_page = Some(page_id);
+                        } else if this.hovered_page == Some(page_id) {
+                            this.hovered_page = None;
+                        }
+                        cx.notify();
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_page(page_id, window, cx)
                     }))
-                    .child(title)
+                    .child(div().flex_1().min_w_0().child(title))
+                    .child(
+                        row_menu_button(
+                            SharedString::from(format!("recent-row-menu-button-{}", page_id.0)),
+                            self.hovered_page == Some(page_id),
+                            &p,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                let position = event.position;
+                                this.open_page_context_menu_at(
+                                    page_id,
+                                    f32::from(position.x),
+                                    f32::from(position.y),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ),
+                    )
             })
             .collect::<Vec<_>>();
         let favorites_collapsed = self.favorites_collapsed;
@@ -31043,9 +31841,7 @@ impl Render for Workspace {
                     .map(|(index, (label, _, action))| {
                         let action = *action;
                         let glyph = match action {
-                            SlashAction::Convert(kind) => {
-                                crate::icons::block_kind_icon_name(kind)
-                            }
+                            SlashAction::Convert(kind) => crate::icons::block_kind_icon_name(kind),
                             SlashAction::LinkDatabase => "table",
                         };
                         menu_row(self.block_menu_selection == index + 1, false, &p)
@@ -31239,11 +32035,11 @@ impl Render for Workspace {
                 rows.push(
                     div()
                         .w_full()
-                        .h(px(30.))
-                        .px(px(8.))
+                        .h(px(MENU_ROW_HEIGHT))
+                        .px(px(10.))
                         .flex()
                         .items_center()
-                        .text_size(px(12.))
+                        .text_size(px(13.5))
                         .text_color(muted)
                         .child("没有可移动到的页面")
                         .into_any_element(),
@@ -31275,8 +32071,8 @@ impl Render for Workspace {
                         this.dismiss_block_menu_after_mouse_down(menu_id, window, cx)
                     }))
                     .track_focus(&self.block_menu_focus)
-                    .w(px(240.))
-                    .max_h(px(392.))
+                    .w(px(MENU_WIDTH))
+                    .max_h(px(480.))
                     .overflow_y_scroll()
                     .children(rows),
                 0., 0.,
@@ -31290,7 +32086,8 @@ impl Render for Workspace {
                 .top(px(self.color_picker_at.1))
                 .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
                     this.dismiss_color_picker_after_mouse_down(picker_id, background, window, cx)
-                }))
+                    },
+                ))
                 .w(px(222.))
                 .flex()
                 .flex_wrap()
@@ -31361,10 +32158,11 @@ impl Render for Workspace {
                     ];
                     menu_panel(&p)
                         .id("page-context-menu")
+                        .debug_selector(|| "page-context-menu".into())
                         .absolute()
                         .left(px(x))
                         .top(px(y))
-                        .w(px(228.))
+                        .w(px(MENU_WIDTH))
                         .on_mouse_down_out(cx.listener(|_, _, window, cx| {
                             cx.defer_in(window, |this, _window, cx| {
                                 this.page_context_menu = None;
@@ -31416,7 +32214,7 @@ impl Render for Workspace {
                 .absolute()
                 .left(px(x))
                 .top(px(y))
-                .w(px(200.))
+                .w(px(MENU_WIDTH))
                 .on_mouse_down_out(cx.listener(|_, _, window, cx| {
                     cx.defer_in(window, |this, _window, cx| {
                         this.fixed_context_menu = None;
@@ -31502,56 +32300,14 @@ impl Render for Workspace {
                 )
         });
         let organizer_context_overlay = self.organizer_context_menu.map(|(kind, id, x, y)| {
-            // (label, action, glyph, danger)
-            let actions: Vec<(&str, u8, &str, bool)> = if self.organizer_trash {
-                vec![
-                    ("恢复", 5, "undo", false),
-                    ("彻底删除", 6, "trash", true),
-                ]
-            } else if self.note_multi_select && kind == 0 {
-                vec![("取消选中", 7, "x", false)]
-            } else if kind == 0 {
-                let pinned = self
-                    .session
-                    .organizer
-                    .note(quire_core::core::organizer::NoteId(id))
-                    .is_some_and(|note| note.pinned);
-                vec![
-                    ("打开详情", 0, "doc", false),
-                    ("复制内容和 ID", 1, "copy", false),
-                    (if pinned { "取消置顶" } else { "置顶" }, 2, "pin", false),
-                    ("转为任务", 3, "todo-check", false),
-                    ("进入多选模式", 7, "list", false),
-                    ("移入回收站", 4, "trash", true),
-                ]
-            } else {
-                let done = self
-                    .session
-                    .organizer
-                    .task(quire_core::core::organizer::TaskId(id))
-                    .is_some_and(|task| task.done);
-                vec![
-                    ("打开详情", 0, "doc", false),
-                    ("复制内容和 ID", 1, "copy", false),
-                    (
-                        if done {
-                            "设为未完成"
-                        } else {
-                            "标记完成"
-                        },
-                        2,
-                        "todo-check",
-                        false,
-                    ),
-                    ("移入回收站", 4, "trash", true),
-                ]
-            };
+            let actions = self.organizer_context_actions(kind, id);
             menu_panel(&p)
                 .id("organizer-item-context-menu")
+                .debug_selector(|| "organizer-item-context-menu".into())
                 .absolute()
                 .left(px(x))
                 .top(px(y))
-                .w(px(210.))
+                .w(px(MENU_WIDTH))
                 .on_mouse_down_out(cx.listener(|_, _, window, cx| {
                     cx.defer_in(window, |this, _, cx| {
                         this.organizer_context_menu = None;
@@ -31560,27 +32316,29 @@ impl Render for Workspace {
                     });
                 }))
                 .track_focus(&self.organizer_context_focus)
-                .children(actions.into_iter().enumerate().flat_map(
-                    |(index, (label, action, glyph, danger))| {
+                .children(actions.into_iter().enumerate().flat_map(|(index, row)| {
                         let mut rows: Vec<AnyElement> = Vec::new();
-                        if action == 4 || action == 6 {
+                    if row.rule_before {
                             rows.push(menu_rule(&p).into_any_element());
                         }
                         rows.push(
-                            menu_row(self.organizer_context_selection == index, danger, &p)
+                        menu_row(self.organizer_context_selection == index, row.danger, &p)
                                 .id(SharedString::from(format!(
-                                    "organizer-context-{kind}-{id}-{action}"
+                                "organizer-context-{kind}-{id}-{}",
+                                row.action
                                 )))
+                            .debug_selector(move || {
+                                format!("organizer-context-{kind}-{id}-{}", row.action)
+                            })
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.run_organizer_context_action(kind, id, action, window, cx)
+                                this.run_organizer_context_action(kind, id, row.action, window, cx)
                                 }))
-                                .child(menu_glyph(glyph, danger, &p))
-                                .child(label)
+                            .child(menu_glyph(row.glyph, row.danger, &p))
+                            .child(row.label)
                                 .into_any_element(),
                         );
                         rows
-                    },
-                ))
+                }))
         });
         let kind_buttons =
             [
@@ -32218,6 +32976,7 @@ impl Render for Workspace {
         sort_organizer_tasks(&mut tasks, self.task_sort);
         let board_tasks = tasks.clone();
         let visible_task_ids = tasks.iter().map(|task| task.id).collect::<Vec<_>>();
+        self.organizer_task_ids = visible_task_ids.clone();
         let today = quire_core::core::date::today_iso();
         let task_rows = if organizer_tasks_active && !self.organizer_board_mode {
             tasks
@@ -32267,6 +33026,7 @@ impl Render for Workspace {
                     let menu_visible = selected || self.hovered_task == Some(id);
                     let mut row = div()
                         .id(SharedString::from(format!("organizer-task-{id:?}")))
+                        .debug_selector(move || format!("organizer-task-{id:?}"))
                         .w_full()
                         .px(px(12.))
                         .py(px(12.))
@@ -32280,11 +33040,9 @@ impl Render for Workspace {
                         .cursor_pointer()
                         .text_color(text)
                         .hover(|row| row.bg(Palette::color(&p.fg).opacity(0.035)))
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.select_task(id, window, cx)
-                            }),
-                        )
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            this.click_task(id, event, window, cx)
+                        }))
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, event, window, cx| {
@@ -32389,33 +33147,25 @@ impl Render for Workspace {
                                             })),
                                     )
                                 })
-                                .when(!self.organizer_trash && !self.task_multi_select, |row| {
+                                .when(!self.organizer_trash, |row| {
                                     row.child(
-                                        div()
-                                            .id(SharedString::from(format!(
+                                        row_menu_button(
+                                            SharedString::from(format!(
                                                 "organizer-task-menu-{id:?}"
-                                            )))
-                                            .w(px(24.))
-                                            .h(px(24.))
-                                            .flex_shrink_0()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .opacity(if menu_visible { 1. } else { 0. })
-                                            .rounded(px(4.))
-                                            .text_color(muted)
-                                            .hover(|button| {
-                                                button.bg(Palette::color(&p.fg).opacity(0.06))
-                                            })
-                                            .on_click(cx.listener(
+                                            )),
+                                            menu_visible,
+                                            &p,
+                                        )
+                                        .on_click(
+                                            cx.listener(
                                                 move |this, event: &ClickEvent, window, cx| {
                                                     cx.stop_propagation();
                                                     this.open_organizer_context_from_click(
                                                         1, id.0, event, window, cx,
                                                     )
                                                 },
-                                            ))
-                                            .child("⋯"),
+                                            ),
+                                        ),
                                     )
                                 }),
                         )
@@ -32947,7 +33697,7 @@ impl Render for Workspace {
                                         .id(SharedString::from(format!(
                                             "organizer-list-menu-{id:?}"
                                         )))
-                                        .w(px(176.))
+                                        .w(px(MENU_WIDTH))
                                         .track_focus(&self.task_list_menu_focus)
                                         .on_mouse_down_out(cx.listener(
                                             move |this, _, window, cx| {
@@ -33018,18 +33768,11 @@ impl Render for Workspace {
                                 .position_mode(AnchoredPositionMode::Local)
                                 .offset(point(px(22.), px(28.)))
                                 .child(
-                                    div()
+                                    menu_panel(&p)
                                         .id(SharedString::from(format!(
                                             "organizer-list-colors-{id:?}"
                                         )))
-                                        .p(px(4.))
-                                        .rounded(px(6.))
-                                        .border_1()
-                                        .border_color(Palette::color(&p.border))
-                                        .bg(Palette::color(&p.elevated))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.))
+                                        .w(px(MENU_WIDTH))
                                         .track_focus(&self.task_list_menu_focus)
                                         .on_mouse_down_out(cx.listener(
                                             move |this, _, window, cx| {
@@ -33039,31 +33782,17 @@ impl Render for Workspace {
                                             },
                                         ))
                                         .child(
-                                            div()
+                                            menu_row(self.task_list_menu_selection == 0, false, &p)
                                                 .id(SharedString::from(format!(
                                                     "organizer-list-menu-color-back-{id:?}"
                                                 )))
-                                                .w_full()
-                                                .h(px(27.))
-                                                .px(px(8.))
-                                                .flex()
-                                                .items_center()
-                                                .rounded(px(4.))
-                                                .cursor_pointer()
-                                                .text_size(px(12.))
-                                                .text_color(muted)
-                                                .hover(|item| {
-                                                    item.bg(Palette::color(&p.bg).opacity(0.35))
-                                                })
-                                                .when(self.task_list_menu_selection == 0, |item| {
-                                                    item.bg(Palette::color(&p.bg).opacity(0.35))
-                                                })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.task_list_color_open = None;
                                                     this.task_list_menu_selection = 0;
                                                     cx.notify();
                                                 }))
-                                                .child("‹ 返回"),
+                                                .child(menu_glyph("chevron-left", false, &p))
+                                                .child("返回"),
                                         )
                                         .children(
                                             ColorKind::ALL
@@ -33085,34 +33814,15 @@ impl Render for Workspace {
                                                         ColorKind::Red => "红色",
                                                         ColorKind::Default => "默认",
                                                     };
-                                                    div()
+                                                    menu_row(
+                                                        self.task_list_menu_selection == index + 1,
+                                                        false,
+                                                        &p,
+                                                    )
                                                         .id(SharedString::from(format!(
                                                             "organizer-list-color-{id:?}-{}",
                                                             color.slot()
                                                         )))
-                                                        .w_full()
-                                                        .h(px(25.))
-                                                        .px(px(8.))
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(px(8.))
-                                                        .rounded(px(4.))
-                                                        .cursor_pointer()
-                                                        .text_size(px(12.))
-                                                        .text_color(text)
-                                                        .hover(|item| {
-                                                            item.bg(
-                                                                Palette::color(&p.bg).opacity(0.35)
-                                                            )
-                                                        })
-                                                        .when(
-                                                            self.task_list_menu_selection
-                                                                == index + 1,
-                                                            |item| {
-                                                                item.bg(Palette::color(&p.bg)
-                                                                    .opacity(0.35))
-                                                            },
-                                                        )
                                                         .on_click(cx.listener(
                                                             move |this, _, window, cx| {
                                                                 this.set_task_list_color(
@@ -35012,15 +35722,11 @@ impl Render for Workspace {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    this.document_selection_mouse_up(cx)
-                }),
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.document_selection_mouse_up(cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    this.document_selection_mouse_up(cx)
-                }),
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.document_selection_mouse_up(cx)),
             )
             .on_mouse_up(
                 MouseButton::Left,
@@ -35189,11 +35895,9 @@ impl Render for Workspace {
                                                 .on_click(cx.listener(
                                                     |this, _, window, cx| {
                                                         this.toggle_board(window, cx)
-                                                    },
-                                                )),
-                                            )
-                                        },
+                                                })),
                                     )
+                                    })
                                     .child(
                                         chrome_button(
                                             "page-options-toggle",
@@ -35652,9 +36356,8 @@ impl Render for Workspace {
                                                 ),
                                                 quire_gpui::ui_scale::get(),
                                             );
-                                            this.block_menu_open = anchor.map(|id| {
-                                                (id, BlockMenuMode::MoveSelection)
-                                            });
+                                            this.block_menu_open =
+                                                anchor.map(|id| (id, BlockMenuMode::MoveSelection));
                                             if this.block_menu_open.is_some() {
                                                 this.block_menu_selection = 0;
                                                 window.focus(&this.block_menu_focus);
@@ -35857,7 +36560,9 @@ impl Render for Workspace {
                                         row.bg(sidebar_active)
                                     })
                                     .hover(|row| row.bg(sidebar_hover))
-                                    .on_click(cx.listener(|this, _, window, cx| this.open_organizer_tab(false, true, window, cx)))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_organizer_tab(false, true, window, cx)
+                                }))
                                     .on_mouse_down(
                                         MouseButton::Right,
                                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -35904,7 +36609,9 @@ impl Render for Workspace {
                                         row.bg(sidebar_active)
                                     })
                                     .hover(|row| row.bg(sidebar_hover))
-                                    .on_click(cx.listener(|this, _, window, cx| this.open_organizer_tab(true, true, window, cx)))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_organizer_tab(true, true, window, cx)
+                                }))
                                     .on_mouse_down(
                                         MouseButton::Right,
                                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -35942,7 +36649,9 @@ impl Render for Workspace {
                                         list.child(
                                             div()
                                                 .id("sidebar-favorites-toggle")
-                                                .debug_selector(|| "sidebar-favorites-toggle".to_owned())
+                                            .debug_selector(|| {
+                                                "sidebar-favorites-toggle".to_owned()
+                                            })
                                                 .h(px(26.))
                                                 .px(px(8.))
                                                 .flex()
@@ -36070,10 +36779,16 @@ impl Render for Workspace {
                                             .when(root_accepts_drops, |target| {
                                                 target
                                                     .can_drop(move |value, _, _| {
-                                                        value.downcast_ref::<PageTreeDrag>().is_some_and(
-                                                            |drag| root_forest.as_ref().is_some_and(|forest| forest.can_drop(drag.page, None)),
+                                                    value
+                                                        .downcast_ref::<PageTreeDrag>()
+                                                        .is_some_and(|drag| {
+                                                            root_forest.as_ref().is_some_and(
+                                                                |forest| {
+                                                                    forest.can_drop(drag.page, None)
+                                                                },
                                                         )
                                                     })
+                                                })
                                                     .on_drop(cx.listener(
                                                         |this, drag: &PageTreeDrag, window, cx| {
                                                             this.drop_page_under(drag.page, None, window, cx)
@@ -36141,9 +36856,7 @@ impl Render for Workspace {
                                     .bottom_0()
                                     .w(px(6.))
                                     .cursor(CursorStyle::ResizeLeftRight)
-                                    .hover(|handle| {
-                                        handle.bg(Palette::color(&p.border).opacity(0.8))
-                                    })
+                                .hover(|handle| handle.bg(Palette::color(&p.border).opacity(0.8)))
                                     .when(self.sidebar_resizing, |handle| {
                                         handle.bg(Palette::color(&p.border).opacity(0.8))
                                     })
@@ -36162,9 +36875,7 @@ impl Render for Workspace {
                             body.child(sidebar.with_animation(
                                 ("sidebar-panel", key),
                                 Animation::new(MOTION_DURATION),
-                                move |sidebar, progress| {
-                                    sidebar.w(px(from + (to - from) * progress))
-                                },
+                            move |sidebar, progress| sidebar.w(px(from + (to - from) * progress)),
                             ))
                         } else {
                             body.child(sidebar)
@@ -36242,8 +36953,12 @@ impl Render for Workspace {
                 root.child(command_overlay)
             })
             .when_some(linked_database_overlay, |root, overlay| root.child(overlay))
-            .when_some(organizer_command_overlay, |root, overlay| root.child(overlay))
-            .when_some(organizer_context_overlay, |root, overlay| root.child(overlay))
+        .when_some(organizer_command_overlay, |root, overlay| {
+            root.child(overlay)
+        })
+        .when_some(organizer_context_overlay, |root, overlay| {
+            root.child(overlay)
+        })
             .when_some(block_menu_overlay, |root, overlay| root.child(overlay))
             .when_some(color_picker_overlay, |root, overlay| root.child(overlay))
             .when_some(page_context_overlay, |root, overlay| root.child(overlay))
@@ -36276,9 +36991,7 @@ impl Render for Workspace {
                         }))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                this.close_organizer_capture(window, cx)
-                            }),
+                        cx.listener(|this, _, window, cx| this.close_organizer_capture(window, cx)),
                         )
                         .child(
                             div()
@@ -36343,7 +37056,11 @@ impl Render for Workspace {
                                                 .justify_center()
                                                 .cursor_pointer()
                                                 .text_color(muted)
-                                                .hover(|button| button.bg(Palette::color(&p.elevated)).text_color(text))
+                                            .hover(|button| {
+                                                button
+                                                    .bg(Palette::color(&p.elevated))
+                                                    .text_color(text)
+                                            })
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.close_organizer_capture(window, cx)
                                                 }))
@@ -36435,9 +37152,12 @@ impl Render for Workspace {
                                                 .child(if draft_empty {
                                                     "写下内容后即可发送".to_owned()
                                                 } else {
-                                                    format!("{} 字 · 自动识别 #标签", self.organizer_capture_draft.chars().count())
-                                                }),
+                                            format!(
+                                                "{} 字 · 自动识别 #标签",
+                                                self.organizer_capture_draft.chars().count()
                                         )
+                                        },
+                                    ))
                                         .child(
                                             div()
                                                 .flex()
@@ -36452,7 +37172,9 @@ impl Render for Workspace {
                                                         .border_color(Palette::color(&p.border))
                                                         .text_color(hint)
                                                         .cursor_pointer()
-                                                        .hover(|button| button.bg(Palette::color(&p.elevated)))
+                                                    .hover(|button| {
+                                                        button.bg(Palette::color(&p.elevated))
+                                                    })
                                                         .on_click(cx.listener(|this, _, window, cx| {
                                                             this.close_organizer_capture(window, cx)
                                                         }))
@@ -36467,7 +37189,9 @@ impl Render for Workspace {
                                                         .bg(accent)
                                                         .text_color(Palette::color(&p.bg))
                                                         .font_weight(FontWeight::SEMIBOLD)
-                                                        .when(draft_empty, |button| button.opacity(0.45))
+                                                    .when(draft_empty, |button| {
+                                                        button.opacity(0.45)
+                                                    })
                                                         .cursor_pointer()
                                                         .hover(|button| button.opacity(0.9))
                                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -36534,8 +37258,8 @@ impl Render for Workspace {
                                                     i64::try_from(quire_core::services::sync::engine::now_unix())
                                                         .unwrap_or(i64::MAX)
                                                         .saturating_sub(created),
-                                                ),
                                             )),
+                                        ),
                                     )
                                     .child(
                                         div()
@@ -36545,7 +37269,9 @@ impl Render for Workspace {
                                             .rounded(px(4.))
                                             .cursor_pointer()
                                             .text_color(rgb(0xe5534b))
-                                            .hover(|button| button.bg(Palette::color(&p.bg).opacity(0.35)))
+                                        .hover(|button| {
+                                            button.bg(Palette::color(&p.bg).opacity(0.35))
+                                        })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.delete_page_version(created, cx);
                                             }))
@@ -36622,10 +37348,19 @@ impl Render for Workspace {
                                                 format!("版本历史 — {label}")
                                             } else {
                                                 format!("版本历史 — {}", self.session.page.title)
-                                            }))
-                                        .child(div().id("page-versions-close").px(px(9.)).py(px(5.))
-                                            .rounded(px(5.)).cursor_pointer().text_color(muted)
-                                            .hover(|button| button.bg(Palette::color(&p.bg).opacity(0.3)))
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("page-versions-close")
+                                            .px(px(9.))
+                                            .py(px(5.))
+                                            .rounded(px(5.))
+                                            .cursor_pointer()
+                                            .text_color(muted)
+                                            .hover(|button| {
+                                                button.bg(Palette::color(&p.bg).opacity(0.3))
+                                            })
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.close_page_versions(window, cx)
                                             }))
@@ -36672,10 +37407,21 @@ impl Render for Workspace {
                                                     if let Some(created) = this.version_selected {
                                                         this.delete_page_version(created, cx);
                                                     }
-                                                })).child("删除版本"))
-                                            .child(div().id("page-version-restore").px(px(9.)).py(px(5.))
-                                                .rounded(px(4.)).cursor_pointer().text_color(rgb(0xffffff)).bg(accent)
-                                                .when(self.session.page.locked, |button| button.opacity(0.45))
+                                                }))
+                                                .child("删除版本"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("page-version-restore")
+                                                .px(px(9.))
+                                                .py(px(5.))
+                                                .rounded(px(4.))
+                                                .cursor_pointer()
+                                                .text_color(rgb(0xffffff))
+                                                .bg(accent)
+                                                .when(self.session.page.locked, |button| {
+                                                    button.opacity(0.45)
+                                                })
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.restore_page_version(window, cx)
                                                 })).child("恢复")),

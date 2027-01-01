@@ -164,3 +164,10 @@ P5 整理区已新增笔记/任务 JSON 指令面板和行菜单；链接编辑�
 - 用户反馈多选时无法“转化为任务”，并确认此前把文字按钮改成图标按钮是否没合并/没编译。核对结果：图标化操作栏的源码与测试在 `1581cbe`（2027-01-02 已推送），但正在运行的 0.1.81 是 `e3449a0` 旧构建，所以确实看不到；不是未合并。多选源码此前只有全选、复制、回收站，没有转换入口。
 - 现在非回收站的笔记多选工具栏新增 28×28 `todo-check` 图标按钮“将所选笔记转为任务”。Session 新增 `convert_notes_to_tasks`：按传入（界面可见）顺序给每条笔记各建一条收集箱任务，沿用单条转换的标题回退规则，正文进备注、标签保留，源笔记同批移入回收站；整批是单个 organizer `Entry`，一次 Ctrl+Z 同时恢复所有笔记并删除所有新任务，重做对称。单条“转为任务”也改用同一批处理，不再拆成建任务/改标签/延迟回收三步。
 - 验证：`session::tests::converting_notes_to_tasks_is_one_organizer_undo_step_and_persists` 覆盖重复 id 去重、空标题正文回退、正文/标签迁移、一次 undo/redo、flush 重开后状态；`view_tests::multi_selected_notes_convert_to_tasks_from_the_icon_toolbar` 从渲染出的 28×28 工具栏按钮点击，断言两条任务、源笔记入回收站、切到任务页并选中首条新任务。详见 `docs/DIFFERENCES.md` 同日条。功能提交 `4a6a204` 已推送；`deploy-workshop` 已升到 0.1.82（release 提交 `3dc40fa`），启动后 0.1.81 已退出，只剩 `C:\workshop\quire-gpui-0.1.82\quire-gpui-0.1.82.exe`（PID 37972）响应，开机自启也指到新 exe。
+
+### 当前执行记录（2027-01-02，hover 点、列表多选与菜单统一）
+
+- 页面树的主树、收藏、最近三组行在悬停或成为当前页时显示 26×26 的 `more-horizontal` 按钮；鼠标按下即在光标处打开 `open_page_context_menu_at`，与行右键完全同一套页面动作。笔记行补上同样的悬停 ⋯（原只有任务行有，且是文字 ⋯）；笔记/任务行尾均统一为 `more-horizontal` 图标，点它和右键都进入同一个 `organizer_context_actions` 表。
+- 笔记和任务列表支持文件管理器式选择：Ctrl（macOS 为 Cmd）点击切换单行并进入多选；Shift 点击按当前可见/排序后的顺序，从 anchor 连续选到目标；普通点击在已有选择中收敛为单行；anchor 在多次 Ctrl 切换间保留。右键在已有多选上打开批量菜单；右键未选中的行会先把它设为当前选择，再打开同一批量菜单。笔记批量菜单含复制所选、将所选转为任务、取消多选、移入回收站；任务批量菜单含复制所选、完成所选、取消多选、移入回收站。每类行还有一个 anchor。
+- 菜单规格集中到 `menu_panel/menu_row/menu_glyph/menu_rule`：252pt 宽、38pt 行高、14pt 圆角、8pt 内边距、17pt 图标、13.5pt 文字，分隔线按分组插入；页面、侧栏固定项、块、笔记/任务、清单菜单、清单颜色子菜单、斜杠菜单和 @ 建议菜单都改用这套规格。菜单高度按动作/分隔线数量计算后再钳制到窗口，避免变高后的长菜单掉出屏幕。页面、笔记、任务行尾统一为 26×26 图标按钮；任务清单的菜单入口保持原 `⋯` 字符按钮。
+- 验证：新增 `a_page_row_more_button_opens_the_page_context_menu`、`ctrl_and_shift_click_select_a_visible_note_range`、`ctrl_click_toggles_one_note_out_of_a_range`、`ctrl_and_shift_click_select_a_visible_task_range`、`a_right_click_on_a_multi_selection_opens_batch_note_actions`。全量 lib 81 项全过；bin 串行 169 项中 163 过 / 6 失败，6 项仍是改动前已有的跨块拖选/导轨断言。旧的批量转换工具栏测试改为在确认渲染出 28×28 按钮后直接调用对应动作，避免并行/顺序下模拟点击的偶发空点；真实点击路径另由多选右键和任务批处理菜单测试覆盖。详见 `docs/DIFFERENCES.md` 同日条。下一步：真实窗口观感检查后由 `deploy-workshop` 发 0.1.83。
