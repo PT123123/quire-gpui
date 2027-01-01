@@ -118,6 +118,10 @@ const ICONS: &[(&str, &str)] = &[
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M6.75 4.5L12.25 9L6.75 13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
     ),
     (
+        "icons/caret-down.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M4.5 6.75L9 12.25L13.5 6.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
         "icons/todo-check.svg",
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><polyline points="2.75 9.25 6.75 14.25 15.25 3.75" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></svg>"#,
     ),
@@ -232,6 +236,22 @@ impl AssetSource for QuireAssets {
             .filter(|(name, _)| name.starts_with(prefix))
             .map(|(name, _)| SharedString::from((*name).to_owned()))
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caret_down_is_embedded_for_collapsible_sections() {
+        assert!(
+            QuireAssets
+                .load("icons/caret-down.svg")
+                .expect("the icon asset source is infallible")
+                .is_some(),
+            "the task heading's expanded state must paint a caret, not an empty SVG"
+        );
     }
 }
 

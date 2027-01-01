@@ -1113,6 +1113,31 @@ fn repeat_label(repeat: Repeat) -> &'static str {
     }
 }
 
+/// One heading for the task panel. It follows what the left rail has selected;
+/// "今日任务" was a leftover from when the organizer only had one smart view.
+fn task_view_heading(
+    board_mode: bool,
+    trash: bool,
+    smart_view: Option<i32>,
+    list_name: Option<&str>,
+) -> String {
+    if board_mode {
+        return "任务看板".to_owned();
+    }
+    if trash {
+        return "回收站".to_owned();
+    }
+    match smart_view {
+        Some(0) => "收集箱".to_owned(),
+        Some(1) => "今天".to_owned(),
+        Some(2) => "最近 7 天".to_owned(),
+        Some(3) => "全部".to_owned(),
+        Some(4) => "已完成".to_owned(),
+        Some(_) => "任务".to_owned(),
+        None => list_name.unwrap_or("收集箱").to_owned(),
+    }
+}
+
 fn color_kind_label(color: ColorKind) -> &'static str {
     match color {
         ColorKind::Default => "默认",
@@ -1753,6 +1778,18 @@ fn toolbar_icon_button(
             .into()
         })
         .child(crate::icons::icon(icon_name, 16., color))
+}
+
+/// A quiet break between clusters of toolbar actions. The icons stay 28×28;
+/// this only gives the eye a place to rest between "create/navigate" and
+/// "sort/bulk" instead of adding another labelled row underneath.
+fn toolbar_divider(palette: &Palette) -> Div {
+    div()
+        .w(px(1.))
+        .h(px(16.))
+        .mx(px(4.))
+        .flex_shrink_0()
+        .bg(Palette::color(&palette.fg).opacity(0.09))
 }
 
 /// Enter splits a block into two, except in the one block kind that is
@@ -4735,6 +4772,149 @@ mod view_tests {
         );
     }
 
+    #[gpui::test]
+    fn the_organizer_toolbars_fit_on_their_title_rows(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-organizer-title-row");
+        let (workspace, window) = mounted_workspace_at(
+            cx,
+            &scratch.path().join("quire.db"),
+            false,
+        );
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.update(|_, cx| cx.refresh_windows());
+        let note = window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                let note = this.session.create_note_with_content(
+                    "顶部节奏".into(),
+                    "操作按钮应当和标题共用一行".into(),
+                    Vec::new(),
+                );
+                this.open_organizer_tab(false, true, window, cx);
+                note
+            })
+        });
+        window.run_until_parked();
+
+        let note_search = required_bounds(window, "organizer-search-toggle");
+        let note_row = f32::from(note_search.origin.y);
+        for selector in [
+            "organizer-note-command-open",
+            "organizer-note-sort-toggle",
+            "organizer-note-multiselect-toggle",
+        ] {
+            let bounds = required_bounds(window, selector);
+            assert!(
+                (f32::from(bounds.origin.y) - note_row).abs() < 1.,
+                "{selector} must share the note title row"
+            );
+            assert!(f32::from(bounds.size.width) == 28., "{selector} stays square");
+        }
+        assert!(
+            window.debug_bounds("organizer-note-toolbar").is_none(),
+            "a normal note list no longer opens a second, sparsely filled toolbar row"
+        );
+        let first_note = window
+            .debug_bounds(static_selector(format!("organizer-note-{note:?}")))
+            .expect("the note row must be laid out");
+        let list_gap = f32::from(first_note.origin.y) - (note_row + 28.);
+        assert!(
+            (list_gap - 12.).abs() < 1.,
+            "the first note should start one 12px rhythm step below the title row, got {list_gap}"
+        );
+
+        let narrow_task = window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.open_organizer_tab(true, true, window, cx);
+                let task = this.session.create_task("窄列也要保持单行工具栏".into());
+                this.organizer_task_list_width = 320.;
+                cx.notify();
+                task
+            })
+        });
+        window.run_until_parked();
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.select_task(narrow_task, window, cx);
+            })
+        });
+        window.run_until_parked();
+        let task_search = required_bounds(window, "organizer-search-toggle");
+        let action_row = f32::from(task_search.origin.y);
+        for selector in [
+            "organizer-create-note",
+            "organizer-task-view-mode",
+            "organizer-create-task-list",
+            "organizer-task-sort-toggle",
+            "organizer-task-command-open",
+            "organizer-task-multiselect-toggle",
+        ] {
+            let bounds = required_bounds(window, selector);
+            assert!(
+                (f32::from(bounds.origin.y) - action_row).abs() < 1.,
+                "{selector} must share the task title row"
+            );
+            let width = f32::from(bounds.size.width);
+            assert!(
+                (width - 24.).abs() < 0.5,
+                "{selector} must tighten to 24px so the view name stays readable, got {width}"
+            );
+        }
+        let group_toggle = required_bounds(window, "organizer-task-group");
+        let header_top = f32::from(group_toggle.origin.y);
+        assert!(
+            (action_row - header_top).abs() <= 2.,
+            "compact actions sit inside the same 28px title row"
+        );
+        let heading = required_bounds(window, "organizer-content-heading");
+        assert!(
+            f32::from(heading.size.width) >= 80.,
+            "the heading keeps room for the collapse control and view name when the list is narrow: {heading:?}"
+        );
+        let quick_add = required_bounds(window, "organizer-task-quick-add");
+        let gap = f32::from(quick_add.origin.y) - (header_top + 28.);
+        assert!(
+            (gap - 12.).abs() < 1.,
+            "the quick-add field should sit one 12px step under the title row, got {gap}"
+        );
+        assert!(
+            (f32::from(quick_add.size.height) - 36.).abs() < 0.5,
+            "the quick-add field should use the compact 36px height"
+        );
+    }
+
+    #[test]
+    fn the_task_heading_names_the_selected_view_or_list() {
+        assert_eq!(
+            super::task_view_heading(false, false, Some(0), None),
+            "收集箱"
+        );
+        assert_eq!(
+            super::task_view_heading(false, false, Some(1), None),
+            "今天"
+        );
+        assert_eq!(
+            super::task_view_heading(false, false, Some(4), None),
+            "已完成"
+        );
+        assert_eq!(
+            super::task_view_heading(false, false, None, Some("工作")),
+            "工作"
+        );
+        assert_eq!(
+            super::task_view_heading(false, false, Some(2), Some("工作")),
+            "最近 7 天",
+            "a smart view wins over a stale list selection"
+        );
+        assert_eq!(
+            super::task_view_heading(true, false, Some(0), None),
+            "任务看板"
+        );
+        assert_eq!(
+            super::task_view_heading(false, true, Some(0), None),
+            "回收站"
+        );
+    }
+
     #[test]
     fn periodic_snapshot_failure_is_distinguished_from_a_failed_save() {
         let notice = periodic_snapshot_failure_notice(&"disk is full");
@@ -5266,6 +5446,15 @@ mod view_tests {
         window
             .debug_bounds(static_selector(format!("doc-row-{id:?}")))
             .unwrap_or_else(|| panic!("row {id:?} must be laid out"))
+    }
+
+    fn required_bounds(
+        window: &mut gpui::VisualTestContext,
+        selector: &'static str,
+    ) -> Bounds<Pixels> {
+        window
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} must be laid out"))
     }
 
     fn center(bounds: Bounds<Pixels>) -> Point<Pixels> {
@@ -30464,8 +30653,8 @@ impl Workspace {
                     .h(px(270.))
                     .overflow_hidden()
             })
-            .px(px(24.))
-            .py(px(15.))
+            .px(px(if self.organizer_note_board_mode { 24. } else { 12. }))
+            .py(px(if self.organizer_note_board_mode { 15. } else { 14. }))
             .border_b_1()
             .border_color(if selected || picked {
                 accent.opacity(0.7)
@@ -30514,7 +30703,7 @@ impl Workspace {
             })
             .flex()
             .items_start()
-            .gap(px(16.))
+            .gap(px(if self.organizer_note_board_mode { 16. } else { 12. }))
             .when(self.note_multi_select, |row| {
                 row.child(
                     div()
@@ -30533,7 +30722,7 @@ impl Workspace {
             })
                     .child(
                         div()
-                            .w(px(74.))
+                            .w(px(if self.organizer_note_board_mode { 74. } else { 64. }))
                             .flex_shrink_0()
                             .pt(px(3.))
                             .text_size(px(11.))
@@ -34061,6 +34250,10 @@ impl Render for Workspace {
         } else {
             400.
         };
+        let task_header_compact = self.organizer_tasks
+            && !self.organizer_board_mode
+            && !self.organizer_trash
+            && task_list_width < 360.;
         let note_card_width = if organizer_detail_open && !organizer_single_pane {
             ((organizer_width - note_detail_width - 40.) / 2. - 6.).max(180.)
         } else {
@@ -34226,29 +34419,15 @@ impl Render for Workspace {
             Vec::new()
         };
         let task_count = tasks.len();
-        let task_view_title = if self.organizer_board_mode {
-            "任务看板".to_owned()
-        } else if self.organizer_trash {
-            "回收站".to_owned()
-        } else {
-            "今日任务".to_owned()
-        };
-        let task_group_title = if let Some(view) = self.selected_task_smart_view {
-            match view {
-                0 => "收集箱".to_owned(),
-                1 => "今天".to_owned(),
-                2 => "最近 7 天".to_owned(),
-                3 => "全部".to_owned(),
-                4 => "已完成".to_owned(),
-                _ => "任务".to_owned(),
-            }
-        } else {
+        let task_view_title = task_view_heading(
+            self.organizer_board_mode,
+            self.organizer_trash,
+            self.selected_task_smart_view,
             self.session
                 .organizer
                 .list(self.selected_task_list)
-                .map(|list| list.name.clone())
-                .unwrap_or_else(|| "收集箱".to_owned())
-        };
+                .map(|list| list.name.as_str()),
+        );
         let completed_task_count = if organizer_tasks_active {
             self.session
                 .organizer
@@ -35626,24 +35805,68 @@ impl Render for Workspace {
                         div()
                             .flex()
                             .items_center()
-                            .flex_wrap()
+                            .flex_nowrap()
                             .gap(px(2.))
                             .justify_between()
                             .child(
                                 div()
+                                    .debug_selector(|| {
+                                        "organizer-content-heading".to_owned()
+                                    })
                                     .flex_1()
-                                    .min_w(px(100.))
+                                    .min_w_0()
                                     .flex()
                                     .items_center()
                                     .gap(px(8.))
                                     .overflow_hidden()
-                                    .when(self.organizer_tasks && !self.organizer_board_mode, |header| {
-                                        header.child(crate::icons::icon("list", 18., text))
-                                    })
+                                    .when(
+                                        self.organizer_tasks
+                                            && !self.organizer_board_mode
+                                            && !self.organizer_trash,
+                                        |header| {
+                                            header.child(
+                                                div()
+                                                    .id("organizer-task-group")
+                                                    .debug_selector(|| {
+                                                        "organizer-task-group".to_owned()
+                                                    })
+                                                    .w(px(20.))
+                                                    .h(px(28.))
+                                                    .flex()
+                                                    .flex_shrink_0()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .rounded(px(5.))
+                                                    .cursor_pointer()
+                                                    .text_color(muted)
+                                                    .hover(|button| {
+                                                        button.bg(Palette::color(&p.fg).opacity(0.06))
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.task_group_collapsed =
+                                                            !this.task_group_collapsed;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(crate::icons::icon(
+                                                        if self.task_group_collapsed {
+                                                            "caret-right"
+                                                        } else {
+                                                            "caret-down"
+                                                        },
+                                                        14.,
+                                                        muted,
+                                                    )),
+                                            )
+                                        },
+                                    )
                                     .child(
                                         div()
+                                            .debug_selector(|| {
+                                                "organizer-content-title".to_owned()
+                                            })
                                             .min_w_0()
-                                            .text_size(px(if self.organizer_tasks { 19. } else { 16. }))
+                                            .text_size(px(19.))
+                                            .line_height(px(26.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .whitespace_nowrap()
                                             .overflow_hidden()
@@ -35655,26 +35878,233 @@ impl Render for Workspace {
                                                 "全部笔记".to_owned()
                                             }),
                                     )
-                                    .when(
-                                        !(self.organizer_tasks
-                                            && !self.organizer_board_mode
-                                            && !self.organizer_trash),
-                                        |header| {
-                                            header.child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .text_size(px(11.))
-                                                    .text_color(muted)
-                                                    .child(if self.organizer_tasks {
-                                                        format!("{task_count} 项待办")
-                                                    } else if self.organizer_trash {
-                                                        format!("{note_count} 项")
-                                                    } else {
-                                                        format!("{note_count} 条")
-                                                    }),
-                                            )
+                                    .when(!task_header_compact, |header| {
+                                        header.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(px(12.))
+                                                .text_color(muted)
+                                                .child(if self.organizer_tasks {
+                                                    format!("{task_count} 项")
+                                                } else if self.organizer_trash {
+                                                    format!("{note_count} 项")
+                                                } else {
+                                                    format!("{note_count} 条")
+                                                }),
+                                        )
+                                    }),
+                            )
+                            .when(self.organizer_tasks && !self.organizer_trash, |row| {
+                                row.child(
+                                    toolbar_icon_button(
+                                        "organizer-create-note",
+                                        "plus",
+                                        "新建任务",
+                                        accent,
+                                        false,
+                                        &p,
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.create_task(window, cx);
+                                    }))
+                                    .when(task_header_compact, |button| {
+                                        button.w(px(24.)).h(px(24.))
+                                    }),
+                                )
+                                .child(
+                                    toolbar_icon_button(
+                                        "organizer-task-view-mode",
+                                        if self.organizer_board_mode { "list" } else { "columns-2" },
+                                        if self.organizer_board_mode {
+                                            "切换为列表视图"
+                                        } else {
+                                            "切换为看板视图"
                                         },
-                                    ),
+                                        muted,
+                                        false,
+                                        &p,
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_organizer_board_mode(window, cx)
+                                    }))
+                                    .when(task_header_compact, |button| {
+                                        button.w(px(24.)).h(px(24.))
+                                    }),
+                                )
+                                .child(
+                                    toolbar_icon_button(
+                                        "organizer-create-task-list",
+                                        "plus-square",
+                                        "新建清单",
+                                        muted,
+                                        false,
+                                        &p,
+                                    )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.create_task_list(window, cx)
+                                        }))
+                                        .when(task_header_compact, |button| {
+                                            button.w(px(24.)).h(px(24.))
+                                        }),
+                                )
+                                .child(toolbar_divider(&p))
+                                .child(
+                                    toolbar_icon_button(
+                                        "organizer-task-sort-toggle",
+                                        "sort",
+                                        format!(
+                                            "排序：{}",
+                                            match self.task_sort {
+                                                1 => "截止日期",
+                                                2 => "优先级",
+                                                _ => "手动顺序",
+                                            }
+                                        ),
+                                        muted,
+                                        false,
+                                        &p,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cycle_task_sort(cx)
+                                    }))
+                                    .when(task_header_compact, |button| {
+                                        button.w(px(24.)).h(px(24.))
+                                    }),
+                                )
+                                .child(
+                                    toolbar_icon_button(
+                                        "organizer-task-command-open",
+                                        "terminal",
+                                        "批量操作指令",
+                                        if self.organizer_commands_open {
+                                            accent
+                                        } else {
+                                            muted
+                                        },
+                                        self.organizer_commands_open,
+                                        &p,
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_organizer_commands(true, window, cx)
+                                    }))
+                                    .when(task_header_compact, |button| {
+                                        button.w(px(24.)).h(px(24.))
+                                    }),
+                                )
+                                .child(
+                                    toolbar_icon_button(
+                                        "organizer-task-multiselect-toggle",
+                                        "todo",
+                                        if self.task_multi_select { "取消多选" } else { "多选" },
+                                        if self.task_multi_select { accent } else { muted },
+                                        self.task_multi_select,
+                                        &p,
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_task_multi_select_mode(window, cx);
+                                    }))
+                                    .when(task_header_compact, |button| {
+                                        button.w(px(24.)).h(px(24.))
+                                    }),
+                                )
+                                .when(self.task_multi_select && !task_header_compact, |row| {
+                                    let ids = visible_task_ids.clone();
+                                    let all_selected = !ids.is_empty()
+                                        && ids.iter().all(|id| self.selected_task_ids.contains(id));
+                                    row.child(
+                                        toolbar_icon_button(
+                                            "organizer-task-select-all",
+                                            "check-square",
+                                            if all_selected { "取消全选" } else { "全选" },
+                                            muted,
+                                            false,
+                                            &p,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if all_selected {
+                                                this.selected_task_ids.clear();
+                                            } else {
+                                                this.selected_task_ids = ids.iter().copied().collect();
+                                            }
+                                            cx.notify();
+                                        })),
+                                    )
+                                })
+                            })
+                            .when(self.organizer_trash, |header| header.child(
+                                toolbar_icon_button(
+                                    "organizer-create-note",
+                                    "trash",
+                                    "清空回收站",
+                                    Hsla::from(rgb(0xe5534b)),
+                                    false,
+                                    &p,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.empty_organizer_bin(window, cx)
+                                })),
+                            ))
+                            .when(
+                                !self.organizer_tasks && !self.note_multi_select,
+                                |header| {
+                                    let header = if self.organizer_trash {
+                                        header
+                                    } else {
+                                        header.child(
+                                            toolbar_icon_button(
+                                                "organizer-note-command-open",
+                                                "terminal",
+                                                "批量操作指令",
+                                                if self.organizer_commands_open {
+                                                    accent
+                                                } else {
+                                                    muted
+                                                },
+                                                self.organizer_commands_open,
+                                                &p,
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_organizer_commands(false, window, cx)
+                                            })),
+                                        )
+                                    };
+                                    header
+                                        .child(
+                                            toolbar_icon_button(
+                                                "organizer-note-sort-toggle",
+                                                "sort",
+                                                format!(
+                                                    "排序：{}",
+                                                    match self.note_sort_mode {
+                                                        0 => "最新创建",
+                                                        1 => "最新更新",
+                                                        2 => "按内容",
+                                                        _ => "手动排序",
+                                                    }
+                                                ),
+                                                muted,
+                                                false,
+                                                &p,
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.note_sort_mode = (this.note_sort_mode + 1) % 4;
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .child(
+                                            toolbar_icon_button(
+                                                "organizer-note-multiselect-toggle",
+                                                "todo",
+                                                "多选",
+                                                muted,
+                                                false,
+                                                &p,
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_note_multi_select(window, cx)
+                                            })),
+                                        )
+                                },
                             )
                             .child(
                                 toolbar_icon_button(
@@ -35698,107 +36128,11 @@ impl Render for Workspace {
                                 )
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.toggle_organizer_search(window, cx)
-                                })),
-                            )
-                            .when(self.organizer_tasks || self.organizer_trash, |header| header.child(
-                                toolbar_icon_button(
-                                    "organizer-create-note",
-                                    if self.organizer_trash { "trash" } else { "plus" },
-                                    if self.organizer_trash {
-                                        "清空回收站"
-                                    } else if self.organizer_tasks {
-                                        "新建任务"
-                                    } else {
-                                        "新建笔记"
-                                    },
-                                    if self.organizer_trash {
-                                        Hsla::from(rgb(0xe5534b))
-                                    } else {
-                                        accent
-                                    },
-                                    false,
-                                    &p,
-                                )
-                                .when(!self.organizer_trash, |button| {
-                                    button.on_click(cx.listener(|this, _, window, cx| {
-                                        this.create_task(window, cx);
-                                    }))
-                                })
-                                .when(self.organizer_trash, |button| {
-                                    button
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.empty_organizer_bin(window, cx)
-                                        }))
+                                }))
+                                .when(task_header_compact, |button| {
+                                    button.w(px(24.)).h(px(24.))
                                 }),
-                            ))
-                            .when(self.organizer_tasks && !self.organizer_trash, |row| {
-                                row.child(
-                                    toolbar_icon_button(
-                                        "organizer-task-view-mode",
-                                        if self.organizer_board_mode { "list" } else { "columns-2" },
-                                        if self.organizer_board_mode {
-                                            "切换为列表视图"
-                                        } else {
-                                            "切换为看板视图"
-                                        },
-                                        accent,
-                                        false,
-                                        &p,
-                                    )
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_organizer_board_mode(window, cx)
-                                    })),
-                                )
-                                .child(
-                                    toolbar_icon_button(
-                                        "organizer-create-task-list",
-                                        "plus-square",
-                                        "新建清单",
-                                        muted,
-                                        false,
-                                        &p,
-                                    )
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.create_task_list(window, cx)
-                                        })),
-                                )
-                                .child(
-                                    toolbar_icon_button(
-                                        "organizer-task-multiselect-toggle",
-                                        "todo",
-                                        if self.task_multi_select { "取消多选" } else { "多选" },
-                                        if self.task_multi_select { accent } else { muted },
-                                        self.task_multi_select,
-                                        &p,
-                                    )
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_task_multi_select_mode(window, cx);
-                                    })),
-                                )
-                                .when(self.task_multi_select, |row| {
-                                    let ids = visible_task_ids.clone();
-                                    let all_selected = !ids.is_empty()
-                                        && ids.iter().all(|id| self.selected_task_ids.contains(id));
-                                    row.child(
-                                        toolbar_icon_button(
-                                            "organizer-task-select-all",
-                                            "check-square",
-                                            if all_selected { "取消全选" } else { "全选" },
-                                            muted,
-                                            false,
-                                            &p,
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if all_selected {
-                                                this.selected_task_ids.clear();
-                                            } else {
-                                                this.selected_task_ids = ids.iter().copied().collect();
-                                            }
-                                            cx.notify();
-                                        })),
-                                    )
-                                })
-                            }),
+                            ),
                     )
                     .when(
                         self.organizer_search_open
@@ -35806,10 +36140,11 @@ impl Render for Workspace {
                             && !self.command_palette_open,
                         |list| list.child(self.organizer_search_row(&p, muted, accent, cx)),
                     )
-                    .when(!self.organizer_tasks, |list| {
+                    .when(!self.organizer_tasks && self.note_multi_select, |list| {
                         list.child(
                             div()
                                 .id("organizer-note-toolbar")
+                                .debug_selector(|| "organizer-note-toolbar".to_owned())
                                 .w_full()
                                 .flex()
                                 .flex_wrap()
@@ -35817,44 +36152,6 @@ impl Render for Workspace {
                                 .whitespace_nowrap()
                                 .items_center()
                                 .gap(px(8.))
-                                .when(!self.note_multi_select, |toolbar| {
-                                    toolbar
-                                        .when(!self.organizer_trash, |toolbar| {
-                                            toolbar.child(
-                                                toolbar_icon_button(
-                                                    "organizer-note-command-open",
-                                                    "terminal",
-                                                    "批量操作指令",
-                                                    accent,
-                                                    false,
-                                                    &p,
-                                                )
-                                                    .on_click(cx.listener(|this, _, window, cx| this.open_organizer_commands(false, window, cx))),
-                                            )
-                                        })
-                                        .child(
-                                            toolbar_icon_button(
-                                                "organizer-note-sort-toggle",
-                                                "sort",
-                                                format!(
-                                                    "排序：{}",
-                                                    match self.note_sort_mode {
-                                                        0 => "最新创建",
-                                                        1 => "最新更新",
-                                                        2 => "按内容",
-                                                        _ => "手动排序",
-                                                    }
-                                                ),
-                                                muted,
-                                                false,
-                                                &p,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.note_sort_mode = (this.note_sort_mode + 1) % 4;
-                                                cx.notify();
-                                            })),
-                                        )
-                                })
                                 .when(self.note_multi_select, |toolbar| {
                                     let all_ids = visible_note_ids.clone();
                                     let selected_count = self.selected_note_ids.len();
@@ -35971,56 +36268,25 @@ impl Render for Workspace {
                         list.child(
                             div()
                                 .id("organizer-task-quick-add")
+                                .debug_selector(|| "organizer-task-quick-add".to_owned())
                                 .w_full()
                                 .min_w_0()
                                 .overflow_hidden()
-                                .h(px(40.))
-                                .px(px(12.))
+                                .h(px(36.))
+                                .px(px(10.))
                                 .rounded(px(8.))
                                 .border_1()
                                 .border_color(Palette::color(&p.fg).opacity(0.07))
                                 .bg(Palette::color(&p.fg).opacity(0.035))
                                 .flex()
                                 .items_center()
-                                .gap(px(10.))
+                                .gap(px(8.))
                                 .child(crate::icons::icon("plus", 15., muted))
                                 .child(div().flex_1().min_w_0().child(self.task_title_input.clone())),
                         )
                     })
                     .when(self.organizer_tasks && !self.organizer_trash, |list| {
-                        list.child(
-                            div().flex().flex_wrap().items_center().gap(px(6.))
-                                .child(
-                                    toolbar_icon_button(
-                                        "organizer-task-sort-toggle",
-                                        "sort",
-                                        format!(
-                                            "排序：{}",
-                                            match self.task_sort {
-                                                1 => "截止日期",
-                                                2 => "优先级",
-                                                _ => "手动顺序",
-                                            }
-                                        ),
-                                        muted,
-                                        false,
-                                        &p,
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| this.cycle_task_sort(cx))),
-                                )
-                                .child(
-                                    toolbar_icon_button(
-                                        "organizer-task-command-open",
-                                        "terminal",
-                                        "批量操作指令",
-                                        accent,
-                                        false,
-                                        &p,
-                                    )
-                                        .on_click(cx.listener(|this, _, window, cx| this.open_organizer_commands(true, window, cx))),
-                                ),
-                        )
-                        .when(!self.selected_task_ids.is_empty(), |list| {
+                        list.when(!self.selected_task_ids.is_empty(), |list| {
                             let all_ids = visible_task_ids.clone();
                             let copy_ids = visible_task_ids.clone();
                             let all_selected = !all_ids.is_empty()
@@ -36286,59 +36552,7 @@ impl Render for Workspace {
                             // tasks tab still uses a plain scroller.
                             .when(self.organizer_tasks, |scroll| scroll.overflow_y_scroll())
                             .when(
-                                self.organizer_tasks
-                                    && !self.organizer_board_mode
-                                    && !self.organizer_trash,
-                                |scroll| {
-                                    scroll.child(
-                                        div()
-                                            .id("organizer-task-group")
-                                            .debug_selector(|| "organizer-task-group".to_owned())
-                                            .w_full()
-                                            .flex_shrink_0()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .px(px(12.))
-                                            .pt(px(6.))
-                                            .pb(px(9.))
-                                            .border_b_1()
-                                            .border_color(Palette::color(&p.fg).opacity(0.06))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.task_group_collapsed = !this.task_group_collapsed;
-                                                cx.notify();
-                                            }))
-                                            .child(
-                                                div()
-                                                    .text_size(px(10.))
-                                                    .text_color(muted)
-                                                    .child(if self.task_group_collapsed {
-                                                        "▸"
-                                                    } else {
-                                                        "▾"
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(text)
-                                                    .child(task_group_title.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.))
-                                                    .text_color(muted)
-                                                    .child(task_count.to_string()),
-                                            ),
-                                    )
-                                },
-                            )
-                            .when(
-                                (self.organizer_tasks
-                                    && visible_task_ids.is_empty()
-                                    && !self.task_group_collapsed)
+                                (self.organizer_tasks && visible_task_ids.is_empty())
                                     || (!self.organizer_tasks && note_count == 0),
                                 |empty| {
                                 empty.child(
@@ -36380,15 +36594,15 @@ impl Render for Workspace {
                                         .absolute()
                                         .right(px(24.))
                                         .bottom(px(24.))
-                                        .w(px(50.))
-                                        .h(px(50.))
-                                        .rounded(px(25.))
+                                        .w(px(48.))
+                                        .h(px(48.))
+                                        .rounded(px(24.))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .bg(accent)
                                         .text_color(Palette::color(&p.bg))
-                                        .text_size(px(26.))
+                                        .text_size(px(24.))
                                         .shadow_lg()
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -36434,17 +36648,17 @@ impl Render for Workspace {
                                     div()
                                         .id("organizer-floating-create-task")
                                         .absolute()
-                                        .right(px(18.))
+                                        .right(px(24.))
                                         .bottom(px(44.))
-                                        .w(px(44.))
-                                        .h(px(44.))
-                                        .rounded(px(22.))
+                                        .w(px(48.))
+                                        .h(px(48.))
+                                        .rounded(px(24.))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .bg(accent)
                                         .text_color(Palette::color(&p.bg))
-                                        .text_size(px(22.))
+                                        .text_size(px(24.))
                                         .shadow_lg()
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, window, cx| {
