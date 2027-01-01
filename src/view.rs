@@ -37605,10 +37605,11 @@ impl Render for Workspace {
                                             cx.listener(
                                                 |this, event: &MouseDownEvent, window, cx| {
                                                     let position = event.position;
+                                                    let scale = quire_gpui::ui_scale::get();
                                                     this.open_fixed_context_menu_at(
                                                         5,
-                                                        f32::from(position.x),
-                                                        f32::from(position.y),
+                                                        f32::from(position.x) - 12. * scale,
+                                                        f32::from(position.y) + 18. * scale,
                                                         window,
                                                         cx,
                                                     )
