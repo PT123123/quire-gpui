@@ -8754,6 +8754,8 @@ pub struct Workspace {
     sidebar_drag_offset: f32,
     organizer_tasks: bool,
     organizer_board_mode: bool,
+    /// Whether the task list's group under its header (「收集箱 59」) is folded away.
+    task_group_collapsed: bool,
     organizer_note_board_mode: bool,
     organizer_trash: bool,
     /// The notes/tasks list's own search row. Unlike the page-search overlay,
@@ -8968,10 +8970,8 @@ impl Workspace {
             input.placeholder = Some("在此粘贴 JSON…".into());
         });
         let task_title_input =
-            cx.new(|cx| TextInput::new(String::new(), Vec::new(), 13., window, cx));
-        task_title_input.update(cx, |input, _| {
-            input.placeholder = Some("添加任务到「收集箱」…".into())
-        });
+            cx.new(|cx| TextInput::new(String::new(), Vec::new(), 14., window, cx));
+        task_title_input.update(cx, |input, _| input.placeholder = Some("添加任务".into()));
         let task_list_name_input =
             cx.new(|cx| TextInput::new(String::new(), Vec::new(), 12., window, cx));
         task_list_name_input.update(cx, |input, _| input.placeholder = Some("清单名称".into()));
@@ -9339,6 +9339,7 @@ impl Workspace {
             sidebar_drag_offset: 0.,
             organizer_tasks: false,
             organizer_board_mode,
+            task_group_collapsed: false,
             organizer_note_board_mode: false,
             organizer_trash: false,
             organizer_search_open: false,
@@ -30400,7 +30401,10 @@ impl Render for Workspace {
             "任务看板".to_owned()
         } else if self.organizer_trash {
             "回收站".to_owned()
-        } else if let Some(view) = self.selected_task_smart_view {
+        } else {
+            "今日任务".to_owned()
+        };
+        let task_group_title = if let Some(view) = self.selected_task_smart_view {
             match view {
                 0 => "收集箱".to_owned(),
                 1 => "今天".to_owned(),
@@ -30488,18 +30492,17 @@ impl Render for Workspace {
                         .id(SharedString::from(format!("organizer-task-{id:?}")))
                         .w_full()
                         .px(px(12.))
-                        .py(px(11.))
-                        .rounded(px(5.))
-                        .border_1()
-                        .border_color(Palette::color(&p.border))
+                        .py(px(12.))
+                        .border_b_1()
+                        .border_color(Palette::color(&p.fg).opacity(0.06))
                         .bg(if selected || self.task_multi_select && picked {
-                            accent.opacity(0.10)
+                            accent.opacity(0.08)
                         } else {
-                            Palette::color(&p.elevated)
+                            Hsla::transparent_black()
                         })
                         .cursor_pointer()
                         .text_color(text)
-                        .hover(|row| row.bg(Palette::color(&p.elevated2)))
+                        .hover(|row| row.bg(Palette::color(&p.fg).opacity(0.035)))
                         .on_click(
                             cx.listener(move |this, _, window, cx| {
                                 this.select_task(id, window, cx)
@@ -30532,13 +30535,14 @@ impl Render for Workspace {
                                         .w(px(18.))
                                         .h(px(18.))
                                         .flex_shrink_0()
-                                        .rounded(px(if self.task_multi_select { 4. } else { 9. }))
+                                        .rounded(px(4.))
                                         .border_1()
-                                        .border_color(if self.task_multi_select {
+                                        .border_color(if self.task_multi_select || done {
                                             accent
                                         } else {
                                             priority_color
                                         })
+                                        .hover(|box_| box_.border_color(accent))
                                         .bg(if done || self.task_multi_select && picked {
                                             accent
                                         } else {
@@ -30570,7 +30574,7 @@ impl Render for Workspace {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(14.))
+                                        .text_size(px(14.5))
                                         .text_color(if done { muted } else { text })
                                         .child(title),
                                 )
@@ -30618,7 +30622,7 @@ impl Render for Workspace {
                                             .rounded(px(4.))
                                             .text_color(muted)
                                             .hover(|button| {
-                                                button.bg(Palette::color(&p.bg).opacity(0.25))
+                                                button.bg(Palette::color(&p.fg).opacity(0.06))
                                             })
                                             .on_click(cx.listener(
                                                 move |this, event: &ClickEvent, window, cx| {
@@ -31854,10 +31858,13 @@ impl Render for Workspace {
                                     .items_center()
                                     .gap(px(8.))
                                     .overflow_hidden()
+                                    .when(self.organizer_tasks && !self.organizer_board_mode, |header| {
+                                        header.child(crate::icons::icon("list", 18., text))
+                                    })
                                     .child(
                                         div()
                                             .min_w_0()
-                                            .text_size(px(16.))
+                                            .text_size(px(if self.organizer_tasks { 19. } else { 16. }))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .whitespace_nowrap()
                                             .overflow_hidden()
@@ -31869,18 +31876,25 @@ impl Render for Workspace {
                                                 "全部笔记".to_owned()
                                             }),
                                     )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_size(px(11.))
-                                            .text_color(muted)
-                                            .child(if self.organizer_tasks {
-                                                format!("{task_count} 项待办")
-                                            } else if self.organizer_trash {
-                                                format!("{note_count} 项")
-                                            } else {
-                                                format!("{note_count} 条")
-                                            }),
+                                    .when(
+                                        !(self.organizer_tasks
+                                            && !self.organizer_board_mode
+                                            && !self.organizer_trash),
+                                        |header| {
+                                            header.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_size(px(11.))
+                                                    .text_color(muted)
+                                                    .child(if self.organizer_tasks {
+                                                        format!("{task_count} 项待办")
+                                                    } else if self.organizer_trash {
+                                                        format!("{note_count} 项")
+                                                    } else {
+                                                        format!("{note_count} 条")
+                                                    }),
+                                            )
+                                        },
                                     ),
                             )
                             .child(
@@ -32122,19 +32136,17 @@ impl Render for Workspace {
                                 .w_full()
                                 .min_w_0()
                                 .overflow_hidden()
-                                .h(px(36.))
-                                .px(px(8.))
-                                .rounded(px(5.))
+                                .h(px(40.))
+                                .px(px(12.))
+                                .rounded(px(8.))
                                 .border_1()
-                                .border_color(Palette::color(&p.border))
-                                .bg(Palette::color(&p.bg).opacity(0.2))
+                                .border_color(Palette::color(&p.fg).opacity(0.07))
+                                .bg(Palette::color(&p.fg).opacity(0.035))
                                 .flex()
                                 .items_center()
-                                .gap(px(8.))
-                                .child(div().flex_1().min_w_0().child(self.task_title_input.clone()))
-                                .when(!organizer_detail_open, |row| {
-                                    row.child(div().flex_shrink_0().text_size(px(10.)).text_color(muted).child("回车创建"))
-                                }),
+                                .gap(px(10.))
+                                .child(crate::icons::icon("plus", 15., muted))
+                                .child(div().flex_1().min_w_0().child(self.task_title_input.clone())),
                         )
                     })
                     .when(self.organizer_tasks && !self.organizer_trash, |list| {
@@ -32392,7 +32404,62 @@ impl Render for Workspace {
                             // The notes tab scrolls through its ListState; the
                             // tasks tab still uses a plain scroller.
                             .when(self.organizer_tasks, |scroll| scroll.overflow_y_scroll())
-                            .when((self.organizer_tasks && visible_task_ids.is_empty()) || (!self.organizer_tasks && note_count == 0), |empty| {
+                            .when(
+                                self.organizer_tasks
+                                    && !self.organizer_board_mode
+                                    && !self.organizer_trash,
+                                |scroll| {
+                                    scroll.child(
+                                        div()
+                                            .id("organizer-task-group")
+                                            .debug_selector(|| "organizer-task-group".to_owned())
+                                            .w_full()
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .px(px(12.))
+                                            .pt(px(6.))
+                                            .pb(px(9.))
+                                            .border_b_1()
+                                            .border_color(Palette::color(&p.fg).opacity(0.06))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.task_group_collapsed = !this.task_group_collapsed;
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.))
+                                                    .text_color(muted)
+                                                    .child(if self.task_group_collapsed {
+                                                        "▸"
+                                                    } else {
+                                                        "▾"
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(text)
+                                                    .child(task_group_title.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .text_color(muted)
+                                                    .child(task_count.to_string()),
+                                            ),
+                                    )
+                                },
+                            )
+                            .when(
+                                (self.organizer_tasks
+                                    && visible_task_ids.is_empty()
+                                    && !self.task_group_collapsed)
+                                    || (!self.organizer_tasks && note_count == 0),
+                                |empty| {
                                 empty.child(
                                     div().w_full().py(px(48.)).flex().flex_col().items_center().gap(px(12.))
                                         .child(div().text_size(px(32.)).text_color(accent).child(if self.organizer_tasks { "☑" } else { "✎" }))
@@ -32416,7 +32483,12 @@ impl Render for Workspace {
                                     .overflow_x_scroll()
                                     .children(board_columns)
                             })
-                            .when(self.organizer_tasks && !self.organizer_board_mode, |list| list.children(task_rows))
+                            .when(
+                                self.organizer_tasks
+                                    && !self.organizer_board_mode
+                                    && !self.task_group_collapsed,
+                                |list| list.children(task_rows),
+                            )
                             .when(!self.organizer_tasks, |list| {
                                 list.child(note_rows)
                             })
@@ -32601,7 +32673,7 @@ impl Render for Workspace {
                     // of floating on the page background.
                     .border_l_1()
                     .border_color(Palette::color(&p.border))
-                    .when(!self.organizer_tasks || !organizer_detail_open && organizer_width < 1000., |pane| {
+                    .when(!self.organizer_tasks || !organizer_detail_open, |pane| {
                         pane.flex_none()
                             .w(px(0.))
                             .px(px(0.))
