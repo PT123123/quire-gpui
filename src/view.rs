@@ -4,19 +4,25 @@ use task_detail::TaskDetailSection;
 use crate::input::{InputEvent, TextInput};
 use gpui::{AnimationExt, prelude::*, *};
 use quire_core::core::{
+    board::{Board, BoardShape},
     command::Command,
     database::ViewId,
     organizer::NoteId,
     organizer::{Note as OrganizerNote, OrganizerCatalog, Priority, Repeat, Task as OrganizerTask},
     types::{Block, BlockId, BlockKind, ColorKind, Lang, Mark, MarkKind},
 };
+use quire_gpui::board::{
+    NODE_CELL_HEIGHT, NODE_CELL_WIDTH, board_view_key,
+};
 use quire_gpui::buffer::Buffer;
 use quire_gpui::session::Session;
 use quire_gpui::ui_scale::px;
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Range,
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -389,6 +395,18 @@ impl Render for OrganizerTaskDragPreview {
     }
 }
 
+/// Which sidebar entry owns the selection wash. Keyboard focus is deliberately
+/// absent: clicking 笔记/任务 leaves focus in the last block field until the
+/// user types, and the visible area — not that lingering focus — is the
+/// selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidebarSelection {
+    Page,
+    Notes,
+    Tasks,
+    Settings,
+}
+
 #[derive(Clone, Copy)]
 enum SidebarGlyph {
     Search,
@@ -682,7 +700,7 @@ impl NavigationHistory {
 
 /// The little label shown while hovering the content navigation bar's arrows.
 struct ChromeTooltip {
-    label: &'static str,
+    label: SharedString,
     background: Hsla,
     border: Hsla,
     foreground: Hsla,
@@ -699,7 +717,7 @@ impl Render for ChromeTooltip {
             .bg(self.background)
             .text_size(px(11.))
             .text_color(self.foreground)
-            .child(self.label)
+            .child(self.label.clone())
     }
 }
 
@@ -737,7 +755,7 @@ fn chrome_button(
         .rounded(px(radius))
         .tooltip(move |_, cx| {
             cx.new(|_| ChromeTooltip {
-                label,
+                label: label.into(),
                 background: tooltip_background,
                 border: tooltip_border,
                 foreground: tooltip_foreground,
@@ -755,6 +773,61 @@ fn chrome_button(
         .occlude()
         .when_some(caption, |button, area| button.window_control_area(area));
     button.child(crate::icons::icon(icon_name, icon_size, ink))
+}
+
+/// A compact text control in the board toolbar. The board's tools are named
+/// in the UI rather than represented by a second icon set: there is no shape
+/// inspector or per-node paint UI to discover.
+fn board_tool_button(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    enabled: bool,
+    palette: &Palette,
+) -> Stateful<Div> {
+    let foreground = Palette::color(&palette.fg);
+    let muted = Palette::color(&palette.muted);
+    let accent = Palette::color(&palette.accent);
+    let hover = Palette::color(&palette.fg).opacity(if palette.light { 0.055 } else { 0.075 });
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .h(px(28.))
+        .px(px(9.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(if active {
+            accent.opacity(0.48)
+        } else {
+            Hsla::transparent_black()
+        })
+        .when(active, |button| button.bg(accent.opacity(0.12)))
+        .text_size(px(12.))
+        .text_color(if !enabled {
+            muted.opacity(0.5)
+        } else if active {
+            accent
+        } else {
+            foreground.opacity(0.82)
+        })
+        .when(enabled, move |button| {
+            button
+                .cursor_pointer()
+                .hover(move |button| button.bg(hover))
+        })
+        .child(label)
+}
+
+fn board_shape_label(shape: BoardShape) -> &'static str {
+    match shape {
+        BoardShape::Rectangle => "方形",
+        BoardShape::Circle => "圆形",
+        BoardShape::Diamond => "菱形",
+    }
 }
 
 /// Shared chrome for every pop-up menu (sidebar/page/block/organizer): an
@@ -1455,29 +1528,47 @@ fn sync_targets_any_address(
     )
 }
 
-/// The standard toolbar chip: a bordered ghost button. Bare text reads as a
-/// label, not an action — every toolbar action goes through this.
-fn toolbar_chip(label: SharedString, color: Hsla, active: bool, p: &Palette) -> Div {
+/// One icon-only action of the notes/tasks toolbars. The caption lives in the
+/// tooltip, so a row of actions reads as a row of glyphs rather than as a
+/// sentence of labels. The square is fixed: tooltip text never widens it.
+fn toolbar_icon_button(
+    id: impl Into<SharedString>,
+    icon_name: &'static str,
+    label: impl Into<SharedString>,
+    color: Hsla,
+    active: bool,
+    p: &Palette,
+) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    let debug_id = id.clone();
+    let label: SharedString = label.into();
+    let hover_background = Palette::color(&p.fg).opacity(if p.light { 0.055 } else { 0.075 });
+    let tooltip_background = Palette::color(&p.elevated);
+    let tooltip_border = Palette::color(&p.border);
+    let tooltip_foreground = Palette::color(&p.fg);
     div()
-        .px(px(9.))
-        .py(px(4.))
+        .id(id)
+        .debug_selector(move || debug_id.to_string())
+        .w(px(28.))
+        .h(px(28.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
         .rounded(px(6.))
-        .border_1()
-        .border_color(if active {
-            color.opacity(0.55)
-        } else {
-            Palette::color(&p.border)
-        })
-        .bg(if active {
-            color.opacity(0.1)
-        } else {
-            Hsla::transparent_black()
-        })
-        .text_size(px(11.))
-        .text_color(color)
         .cursor_pointer()
-        .hover(|button| button.bg(Palette::color(&p.elevated)))
-        .child(label)
+        .when(active, |button| button.bg(color.opacity(0.12)))
+        .hover(move |button| button.bg(hover_background))
+        .tooltip(move |_, cx| {
+            cx.new(|_| ChromeTooltip {
+                label: label.clone(),
+                background: tooltip_background,
+                border: tooltip_border,
+                foreground: tooltip_foreground,
+            })
+            .into()
+        })
+        .child(crate::icons::icon(icon_name, 16., color))
 }
 
 /// Enter splits a block into two, except in the one block kind that is
@@ -1807,7 +1898,8 @@ fn columns_layout_item_ids(blocks: &[Block], layout_id: BlockId) -> Vec<BlockId>
 mod view_tests {
     use super::{
         MOTION_HOVER_SETTLE, NavigationHistory, NavigationStop, OrganizerTaskDrag, PageForest,
-        Palette, QUICK_NOTE_RECEIPT_MS, Session, SlashAction, apply_replacements, block_margins,
+        Palette, QUICK_NOTE_RECEIPT_MS, Session, SidebarSelection, SlashAction, apply_replacements,
+        block_margins,
         block_menu_actions, capture_tag_replacement, capture_tags, centered_document_column,
         collapsed_gap_above, columns_layout_item_ids, database_filter_value_from_text,
         database_group_identity, database_group_label, database_property_kind_choices,
@@ -1825,9 +1917,12 @@ mod view_tests {
         system_palette_id_for_appearance, toc_headings,
     };
     use gpui::{
-        AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
+        AppContext, Bounds, Context, InteractiveElement, IntoElement, Pixels, Point,
         Render, Styled, TestAppContext, Window, WindowAppearance, div, point, px, size,
     };
+    use quire_core::core::board::BoardShape;
+    use quire_core::core::Repository;
+    use quire_gpui::board::board_view_key;
     use quire_core::core::database::PropertyKind;
     use quire_core::core::database_view::FilterValue;
     use quire_core::core::organizer::{
@@ -2058,46 +2153,35 @@ mod view_tests {
     }
 
     #[gpui::test]
-    fn toolbar_chip_lays_out_the_label_it_is_given(cx: &mut TestAppContext) {
-        struct ChipProbe;
-        impl Render for ChipProbe {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                let p = super::Palette::load("emerald");
-                let chip = |label: &'static str, name: &'static str| {
-                    super::toolbar_chip(label.into(), super::Palette::color(&p.accent), false, &p)
-                        .id(name)
-                        .debug_selector(move || name.to_owned())
-                };
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_shrink_0()
-                    .child(chip("复制全部", "labelled-chip"))
-                    .child(chip("", "empty-chip"))
-            }
-        }
-        let (_probe, window) = cx.add_window_view(|_, _| ChipProbe);
+    fn the_task_toolbar_actions_are_compact_icon_buttons(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-task-icon-toolbar");
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.open_organizer_tab(true, true, window, cx);
+            })
+        });
         window.run_until_parked();
-        let labelled = f32::from(
-            window
-                .debug_bounds("labelled-chip")
-                .expect("labelled chip laid out")
-                .size
-                .width,
-        );
-        let empty = f32::from(
-            window
-                .debug_bounds("empty-chip")
-                .expect("empty chip laid out")
-                .size
-                .width,
-        );
-        // The chip's own padding and borders are the whole empty width (20px),
-        // so any extra is text. Dropping the label collapses both to 20.
-        assert!(
-            labelled > empty * 1.5,
-            "the chip must grow for its label: labelled={labelled:.1} empty={empty:.1}"
-        );
+        // Every action is a square glyph button. A caption in the element (or
+        // in its tooltip) never widens it, so the old text-chip widths cannot
+        // creep back in.
+        for selector in [
+            "organizer-search-toggle",
+            "organizer-create-note",
+            "organizer-task-view-mode",
+            "organizer-create-task-list",
+            "organizer-task-multiselect-toggle",
+            "organizer-task-sort-toggle",
+            "organizer-task-command-open",
+        ] {
+            let bounds = window
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} must be laid out"));
+            assert!(
+                (f32::from(bounds.size.width) - 28.).abs() < 0.5
+                    && (f32::from(bounds.size.height) - 28.).abs() < 0.5,
+                "{selector} must be a 28×28 icon button, laid out {bounds:?}"
+            );
+        }
     }
 
     fn mounted_workspace_at<'a>(
@@ -2293,6 +2377,358 @@ mod view_tests {
                 Some("true".to_owned()),
             ],
             "every view toggle must store the choice the next start reads"
+        );
+    }
+
+    #[gpui::test]
+    fn the_board_renders_fixed_nodes_and_persists_links(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-board");
+        let db = scratch.path().join("quire.db");
+        let mut session = Session::open(&db).expect("isolated session");
+        let board_page = session.page.id;
+        let node_a = session.create_page(None);
+        session.set_page_title("节点 A".into());
+        let node_b = session.create_page(None);
+        session.set_page_title("节点 B".into());
+        assert!(session.create_board_for_page(board_page));
+        let board = session
+            .boards
+            .board_for_page(board_page)
+            .expect("board")
+            .uuid
+            .clone();
+        assert!(session.board_add_node(&board, node_a, BoardShape::Rectangle));
+        assert!(session.board_add_node(&board, node_b, BoardShape::Circle));
+        session
+            .persistence
+            .force_flush()
+            .expect("the board fixture must reach the isolated database");
+        drop(session);
+
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).session.page.id),
+            board_page,
+            "the fixture opens the page the board belongs to"
+        );
+        assert!(
+            window.debug_bounds("board-view").is_some(),
+            "a page with a core board opens the canvas even without a local view flag"
+        );
+        let selector_a = static_selector(format!("board-node-{}", node_a.0));
+        let selector_b = static_selector(format!("board-node-{}", node_b.0));
+        let bounds_a = window
+            .debug_bounds(selector_a)
+            .expect("the rectangle node must be laid out");
+        let bounds_b = window
+            .debug_bounds(selector_b)
+            .expect("the circle node must be laid out");
+        assert!(
+            (f32::from(bounds_a.size.width) - 176.).abs() < 0.01
+                && (f32::from(bounds_a.size.height) - 72.).abs() < 0.01,
+            "the rectangle's rendered size is the renderer's constant"
+        );
+        assert!(
+            (f32::from(bounds_b.size.width) - 116.).abs() < 0.01
+                && (f32::from(bounds_b.size.height) - 116.).abs() < 0.01,
+            "the circle has its own fixed size"
+        );
+        assert!(
+            window
+                .debug_bounds(static_selector(format!("board-node-{}", board_page.0)))
+                .is_none(),
+            "the board's own page is not an implicit node"
+        );
+
+        // Clicking a node selects it. Changing the three shape tokens changes
+        // the renderer's fixed silhouette without exposing width or height.
+        window.simulate_click(center(bounds_a), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(matches!(
+            window.read(|app| workspace.read(app).board_selection.clone()),
+            Some(super::BoardSelection::Node(page)) if page == node_a.0
+        ));
+        let diamond = window
+            .debug_bounds("board-shape-diamond")
+            .expect("the toolbar exposes the diamond shape");
+        window.simulate_click(center(diamond), gpui::Modifiers::none());
+        window.run_until_parked();
+        let bounds_a = window.debug_bounds(selector_a).expect("diamond node");
+        assert!(
+            (f32::from(bounds_a.size.width) - 112.).abs() < 0.01
+                && (f32::from(bounds_a.size.height) - 112.).abs() < 0.01,
+            "the diamond shape also has a fixed rendered size"
+        );
+
+        // Drag A one cell down. The drop snaps to an empty grid slot; the
+        // persisted model never learns a pixel coordinate.
+        let grab = center(bounds_a);
+        window.simulate_mouse_down(grab, gpui::MouseButton::Left, gpui::Modifiers::none());
+        window.simulate_mouse_move(
+            point(grab.x, grab.y + px(156.)),
+            Some(gpui::MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        window.simulate_mouse_up(
+            point(grab.x, grab.y + px(156.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        window.run_until_parked();
+        let moved = window.read(|app| {
+            let this = workspace.read(app);
+            let board = this
+                .session
+                .boards
+                .board_for_page(board_page)
+                .expect("board");
+            let a = board
+                .nodes
+                .iter()
+                .find(|node| node.page == node_a)
+                .expect("node A");
+            let b = board
+                .nodes
+                .iter()
+                .find(|node| node.page == node_b)
+                .expect("node B");
+            (a.col, a.row, a.shape, b.shape)
+        });
+        assert_eq!(
+            moved,
+            (0, 1, BoardShape::Diamond, BoardShape::Circle),
+            "dragging moves one grid cell; the shapes remain the selected kinds"
+        );
+
+        // A reads as one endpoint and B as the other. The edge starts solid
+        // with an arrow and both style tokens can be changed independently.
+        let connect = window
+            .debug_bounds("board-connect")
+            .expect("a selected node enables the connect tool");
+        window.simulate_click(center(connect), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).board_connect_from),
+            Some(node_a.0),
+            "连接 arms the selected node as the edge source"
+        );
+        let target = window.debug_bounds(selector_b).expect("node B after the drag");
+        window.simulate_click(center(target), gpui::Modifiers::none());
+        window.run_until_parked();
+        let edge = window.read(|app| {
+            let this = workspace.read(app);
+            let board = this
+                .session
+                .boards
+                .board_for_page(board_page)
+                .expect("board");
+            let a = board.nodes.iter().find(|node| node.page == node_a).unwrap();
+            let b = board.nodes.iter().find(|node| node.page == node_b).unwrap();
+            board
+                .edges
+                .iter()
+                .find(|edge| edge.from == a.uuid && edge.to == b.uuid)
+                .expect("clicking the target creates the edge")
+                .clone()
+        });
+        assert!(
+            edge.arrow && !edge.dashed,
+            "new edges are solid arrows by default"
+        );
+
+        let dashed = window
+            .debug_bounds("board-edge-dashed")
+            .expect("selected edges expose their line style");
+        window.simulate_click(center(dashed), gpui::Modifiers::none());
+        window.run_until_parked();
+        let arrow = window
+            .debug_bounds("board-edge-arrow")
+            .expect("selected edges expose their arrow style");
+        window.simulate_click(center(arrow), gpui::Modifiers::none());
+        window.run_until_parked();
+        let edge = window.read(|app| {
+            let this = workspace.read(app);
+            let board = this
+                .session
+                .boards
+                .board_for_page(board_page)
+                .expect("board");
+            let a = board.nodes.iter().find(|node| node.page == node_a).unwrap();
+            let b = board.nodes.iter().find(|node| node.page == node_b).unwrap();
+            board
+                .edges
+                .iter()
+                .find(|edge| edge.from == a.uuid && edge.to == b.uuid)
+                .expect("edge")
+                .clone()
+        });
+        assert!(
+            edge.dashed && !edge.arrow,
+            "dashed and arrow are independent edge tokens"
+        );
+
+        window.update(|_, app| {
+            workspace.update(app, |this, _| {
+                this.session
+                    .persistence
+                    .force_flush()
+                    .expect("board changes must reach the database");
+            })
+        });
+        let saved = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .repo
+                .load()
+                .expect("reload the board rows")
+                .boards
+                .into_iter()
+                .find(|board| board.page == board_page)
+                .expect("the page owns one persisted board")
+        });
+        assert_eq!(
+            saved.edges.first().map(|edge| (edge.dashed, edge.arrow)),
+            Some((true, false)),
+            "the style toggles persist in core, not only in settings or memory"
+        );
+
+        // Selecting A and using the node action is the same jump the node
+        // text offers. A document page opens as a document, not as a board.
+        let node_a_after_drag = window
+            .debug_bounds(selector_a)
+            .expect("node A after the drag");
+        window.simulate_click(center(node_a_after_drag), gpui::Modifiers::none());
+        window.run_until_parked();
+        let open = window
+            .debug_bounds("board-open-node")
+            .expect("a linked node exposes the page action");
+        window.simulate_click(center(open), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).session.page.id),
+            node_a,
+            "the node action must land on the target page"
+        );
+        assert!(
+            !window.read(|app| workspace.read(app).board_mode),
+            "a target page without a board reopens its normal document view"
+        );
+
+        // The node itself is also a double-click link. Navigate back first so
+        // the click has a board to land on, then send the platform's double
+        // click count rather than calling the jump function directly.
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.activate_page(board_page, window, cx))
+        });
+        window.run_until_parked();
+        let bounds_a = window.debug_bounds(selector_a).expect("node A on return");
+        window.simulate_event(gpui::MouseDownEvent {
+            position: center(bounds_a),
+            button: gpui::MouseButton::Left,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).session.page.id),
+            node_a,
+            "double-clicking a node lands on its page without using the toolbar"
+        );
+    }
+
+    #[gpui::test]
+    fn the_document_top_bar_opens_a_board_and_adds_a_page_node(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-board-entry");
+        let db = scratch.path().join("quire.db");
+        let mut session = Session::open(&db).expect("isolated session");
+        let board_page = session.page.id;
+        let target = session.create_page(None);
+        session.set_page_title("要放进画板的目标页面".into());
+        session
+            .persistence
+            .force_flush()
+            .expect("page fixture must reach the database");
+        drop(session);
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+
+        let toggle = window
+            .debug_bounds("board-toggle")
+            .expect("the document top bar exposes the board entry");
+        window.simulate_click(center(toggle), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(window.debug_bounds("board-view").is_some());
+        assert!(
+            window
+                .debug_bounds(static_selector(format!("board-node-{}", board_page.0)))
+                .is_none(),
+            "a new board has no implicit node for its own page"
+        );
+        assert_eq!(
+            window.read(|app| {
+                workspace
+                    .read(app)
+                    .session
+                    .setting(&board_view_key(board_page.0))
+                    .map(str::to_owned)
+            }),
+            Some("1".to_owned()),
+            "the entry toggle persists the per-page board mode"
+        );
+
+        let add = window
+            .debug_bounds("board-add-page")
+            .expect("the empty board toolbar can add a node");
+        window.simulate_click(center(add), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(window.debug_bounds("board-page-picker-overlay").is_some());
+        let pick = window
+            .debug_bounds(static_selector(format!("board-pick-page-{}", target.0)))
+            .expect("the picker lists pages that are not on the board yet");
+        window.simulate_click(center(pick), gpui::Modifiers::none());
+        window.run_until_parked();
+        let added = window.read(|app| {
+            let this = workspace.read(app);
+            let board = this
+                .session
+                .boards
+                .board_for_page(board_page)
+                .expect("the top-bar toggle created the board row");
+            (
+                board
+                    .nodes
+                    .iter()
+                    .find(|node| node.page == target)
+                    .map(|node| node.shape),
+                board.nodes.len(),
+                this.board_selection.clone(),
+            )
+        });
+        assert_eq!(
+            added,
+            (
+                Some(BoardShape::Rectangle),
+                1,
+                Some(super::BoardSelection::Node(target.0))
+            )
+        );
+
+        // Switching back restores the ordinary document view without
+        // deleting the canvas that the next toggle will show again.
+        let toggle = window.debug_bounds("board-toggle").expect("board toggle");
+        window.simulate_click(center(toggle), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(!window.read(|app| workspace.read(app).board_mode));
+        let toggle = window.debug_bounds("board-toggle").expect("board toggle");
+        window.simulate_click(center(toggle), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(
+            window
+                .debug_bounds(static_selector(format!("board-node-{}", target.0)))
+                .is_some()
         );
     }
 
@@ -2656,6 +3092,74 @@ mod view_tests {
         assert!(
             !recents_flag,
             "collapsing favourites must not touch the recents choice"
+        );
+    }
+
+    #[gpui::test]
+    fn the_sidebar_selection_follows_the_visible_area_not_focus(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) =
+            mounted_workspace(cx, "gpui-sidebar-area-selection");
+        let page_id = window.read(|app| workspace.read(app).session.page.id);
+        assert_eq!(
+            window.read(|app| workspace.read(app).sidebar_selection()),
+            SidebarSelection::Page
+        );
+
+        // Clicking 任务 lands on a div, so the document field that was being
+        // edited keeps keyboard focus. That stale focus used to hide the task
+        // wash while the page row stayed lit.
+        let document_focus_kept = window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                let input = this
+                    .inputs
+                    .values()
+                    .next()
+                    .cloned()
+                    .expect("the initial page must mount a block field");
+                window.focus(&input.read(cx).focus);
+                this.open_organizer_tab(true, true, window, cx);
+                input.read(cx).focus.is_focused(window)
+            })
+        });
+        window.run_until_parked();
+        assert!(
+            document_focus_kept,
+            "this gate needs the stale-focus state: the document field must still hold focus"
+        );
+        assert_eq!(
+            window.read(|app| workspace.read(app).sidebar_selection()),
+            SidebarSelection::Tasks,
+            "the task row owns the wash while a document field still has focus"
+        );
+
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.open_organizer_tab(false, true, window, cx))
+        });
+        assert_eq!(
+            window.read(|app| workspace.read(app).sidebar_selection()),
+            SidebarSelection::Notes
+        );
+
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.toggle_theme_picker(window, cx))
+        });
+        assert_eq!(
+            window.read(|app| workspace.read(app).sidebar_selection()),
+            SidebarSelection::Settings,
+            "settings covers the organizer, so it owns the selection"
+        );
+
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.close_settings(window, cx);
+                this.activate_page(page_id, window, cx);
+            })
+        });
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).sidebar_selection()),
+            SidebarSelection::Page,
+            "opening a page returns the wash to that page"
         );
     }
 
@@ -8441,7 +8945,13 @@ fn system_palette_id() -> &'static str {
             // tests). Ask Windows once; every later caller reads the cache.
             #[cfg(target_os = "windows")]
             let light = {
+                use std::os::windows::process::CommandExt;
+                // The app and its tests are GUI-subsystem processes. A console
+                // child without this flag gets its own visible console window,
+                // which steals focus from the running workspace.
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                 let output = std::process::Command::new("reg")
+                    .creation_flags(CREATE_NO_WINDOW)
                     .args([
                         "query",
                         r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
@@ -8493,6 +9003,22 @@ struct DocumentPoint {
     byte: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BoardSelection {
+    Node(u64),
+    Edge(String),
+}
+
+#[derive(Clone)]
+struct BoardNodeDrag {
+    page: u64,
+    start_x: f32,
+    start_y: f32,
+    origin_col: u32,
+    origin_row: u32,
+    moved: bool,
+}
+
 pub struct Workspace {
     session: Session,
     navigation_history: NavigationHistory,
@@ -8510,6 +9036,22 @@ pub struct Workspace {
     version_diff_rows: Vec<quire_core::core::diff::DiffLine>,
     title_subscription: Option<Subscription>,
     title_edit_original: Option<String>,
+    /// Local view state for the core-owned board. The data itself is in
+    /// `session.boards`; this only tracks which page's local "open the board"
+    /// preference was loaded last.
+    board_loaded_page: quire_core::core::types::PageId,
+    board_mode: bool,
+    board_selection: Option<BoardSelection>,
+    board_connect_from: Option<u64>,
+    board_picker_open: bool,
+    board_new_shape: BoardShape,
+    board_edge_dashed: bool,
+    board_edge_arrow: bool,
+    board_drag: Option<BoardNodeDrag>,
+    /// Last painted canvas bounds. The surface turns a pointer position into
+    /// board coordinates for edge selection; pointer deltas for dragging use
+    /// design px directly and do not need these bounds.
+    board_canvas_bounds: Rc<RefCell<Bounds<Pixels>>>,
     sync_name_input: Entity<TextInput>,
     sync_name_subscription: Option<Subscription>,
     sync_name_draft: String,
@@ -9131,6 +9673,15 @@ impl Workspace {
         // resolved, so no render path ever shells out to `reg` to pick a
         // palette.
         let _ = system_palette_id_for_appearance(window.appearance());
+        let board_loaded_page = session.page.id;
+        let board_exists = session.boards.has_board_for_page(board_loaded_page);
+        let board_mode = match session.setting(&board_view_key(board_loaded_page.0)) {
+            Some("1") if board_exists => true,
+            Some("0") => false,
+            // A board created on another device opens here as a board even if
+            // this device never wrote the local view preference.
+            _ => board_exists,
+        };
         let mut this = Self {
             session,
             version_name_input,
@@ -9144,6 +9695,16 @@ impl Workspace {
             title_input,
             title_subscription: None,
             title_edit_original: None,
+            board_loaded_page,
+            board_mode,
+            board_selection: None,
+            board_connect_from: None,
+            board_picker_open: false,
+            board_new_shape: BoardShape::Rectangle,
+            board_edge_dashed: false,
+            board_edge_arrow: true,
+            board_drag: None,
+            board_canvas_bounds: Rc::new(RefCell::new(Bounds::default())),
             sync_name_input,
             sync_name_subscription: None,
             sync_name_draft,
@@ -12789,6 +13350,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.board_mouse_move(event, cx);
         if !self.pointer_selecting || self.closing || !event.dragging() {
             return;
         }
@@ -18901,6 +19463,22 @@ impl Workspace {
             cx.notify();
         }
     }
+    /// The sidebar selection is the surface the content column is showing.
+    /// Settings covers everything else, even when the organizer was open
+    /// underneath it.
+    fn sidebar_selection(&self) -> SidebarSelection {
+        if self.theme_picker_open {
+            SidebarSelection::Settings
+        } else if self.organizer_open {
+            if self.organizer_tasks {
+                SidebarSelection::Tasks
+            } else {
+                SidebarSelection::Notes
+            }
+        } else {
+            SidebarSelection::Page
+        }
+    }
     fn open_organizer_tab(
         &mut self,
         tasks: bool,
@@ -19173,6 +19751,478 @@ impl Workspace {
         self.session.end_typing();
         self.sync_inputs(window, cx);
         self.schedule_save(true, window, cx);
+    }
+    /// Load the local view preference belonging to the page that just became
+    /// current. The board data itself is core-owned and already available from
+    /// `session.boards`; navigation only has to decide whether this shell shows
+    /// the board or the document first.
+    fn sync_board_for_page(&mut self) {
+        let page = self.session.page.id;
+        if self.board_loaded_page == page {
+            return;
+        }
+        self.board_loaded_page = page;
+        let exists = self.session.boards.has_board_for_page(page);
+        self.board_mode = match self.session.setting(&board_view_key(page.0)) {
+            Some("1") if exists => true,
+            Some("0") => false,
+            // A page whose board was created on another device opens as a board
+            // here; no local setting is required.
+            _ => exists,
+        };
+        self.board_selection = None;
+        self.board_connect_from = None;
+        self.board_picker_open = false;
+        self.board_drag = None;
+        self.board_edge_dashed = false;
+        self.board_edge_arrow = true;
+        if let Some(edge_selected) = self
+            .session
+            .boards
+            .board_for_page(page)
+            .and_then(|board| board.edges.first())
+        {
+            self.board_edge_dashed = edge_selected.dashed;
+            self.board_edge_arrow = edge_selected.arrow;
+        }
+    }
+    fn current_board(&self) -> Option<&Board> {
+        self.session.boards.board_for_page(self.session.page.id)
+    }
+    fn current_board_id(&self) -> Option<String> {
+        self.current_board().map(|board| board.uuid.clone())
+    }
+    fn persist_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.schedule_save(false, window, cx);
+        cx.notify();
+    }
+    fn toggle_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.theme_picker_open || self.organizer_open {
+            return;
+        }
+        if !self.board_mode {
+            let page = self.session.page.id;
+            if !self.session.boards.has_board_for_page(page) {
+                if self.session.page.locked || !self.session.create_board_for_page(page) {
+                    return;
+                }
+            }
+            self.board_mode = true;
+        } else {
+            self.board_mode = false;
+        }
+        self.board_selection = None;
+        self.board_connect_from = None;
+        self.board_picker_open = false;
+        self.board_drag = None;
+        self.board_loaded_page = self.session.page.id;
+        self.session.set_setting(
+            board_view_key(self.session.page.id.0),
+            if self.board_mode { "1" } else { "0" },
+        );
+        if self.page_options_open {
+            self.close_page_options(window);
+        }
+        self.schedule_save(false, window, cx);
+        cx.notify();
+    }
+    fn board_selected_node(&self) -> Option<u64> {
+        match &self.board_selection {
+            Some(BoardSelection::Node(page)) => Some(*page),
+            _ => None,
+        }
+    }
+    fn board_selected_edge(&self) -> Option<String> {
+        match &self.board_selection {
+            Some(BoardSelection::Edge(edge)) => Some(edge.clone()),
+            _ => None,
+        }
+    }
+    fn board_edge_flag_active(&self, dashed: bool) -> bool {
+        let selected = self.board_selected_edge();
+        match selected
+            .as_deref()
+            .and_then(|uuid| self.current_board()?.edges.iter().find(|edge| edge.uuid == uuid))
+        {
+            Some(edge) if dashed => edge.dashed,
+            Some(edge) => edge.arrow,
+            None if dashed => self.board_edge_dashed,
+            None => self.board_edge_arrow,
+        }
+    }
+    fn open_board_picker(&mut self, cx: &mut Context<Self>) {
+        if self.session.page.locked || self.current_board().is_none() {
+            return;
+        }
+        self.board_picker_open = true;
+        self.board_connect_from = None;
+        self.board_drag = None;
+        cx.notify();
+    }
+    fn add_board_node(
+        &mut self,
+        page: quire_core::core::types::PageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.page.locked
+            || page == self.session.page.id
+            || !self.session.pages.iter().any(|candidate| candidate.id == page)
+        {
+            return;
+        }
+        let Some(board) = self.current_board_id() else {
+            return;
+        };
+        self.board_picker_open = false;
+        if self.session.board_add_node(&board, page, self.board_new_shape) {
+            self.board_selection = Some(BoardSelection::Node(page.0));
+            self.board_connect_from = None;
+            self.persist_board(window, cx);
+        } else {
+            self.show_toast("这个页面已经在画板中", "每个页面在画板中只显示一个节点", cx);
+        }
+    }
+    fn open_board_page(
+        &mut self,
+        page: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let id = quire_core::core::types::PageId(page);
+        if !self
+            .session
+            .pages
+            .iter()
+            .any(|candidate| candidate.id == id && !candidate.template)
+        {
+            self.show_toast("这个节点对应的页面已删除", "可从画板删除这个节点", cx);
+            return false;
+        }
+        self.board_drag = None;
+        self.activate_page(id, window, cx);
+        true
+    }
+    fn board_node_mouse_down(
+        &mut self,
+        page: u64,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(from_page) = self.board_connect_from {
+            // Connection mode owns the click. This runs before the double
+            // click branch so the second click of a double click cannot
+            // navigate away halfway through placing an edge.
+            if from_page == page {
+                self.show_toast("不能连接到节点自身", "请选择另一个节点", cx);
+            } else if self.session.page.locked {
+                self.show_toast("页面已锁定", "解锁后才能编辑画板", cx);
+            } else {
+                let board = self.current_board_id();
+                let source = self
+                    .current_board()
+                    .and_then(|board| board.nodes.iter().find(|node| node.page.0 == from_page))
+                    .map(|node| node.uuid.clone());
+                let target = self
+                    .current_board()
+                    .and_then(|board| board.nodes.iter().find(|node| node.page.0 == page))
+                    .map(|node| node.uuid.clone());
+                if let (Some(board), Some(source), Some(target)) = (board, source, target) {
+                    let changed = self.session.board_set_edge(
+                        &board,
+                        &source,
+                        &target,
+                        self.board_edge_dashed,
+                        self.board_edge_arrow,
+                    );
+                    let edge = self
+                        .current_board()
+                        .and_then(|board| {
+                            board.edges.iter().find(|edge| {
+                                edge.from == source && edge.to == target
+                            })
+                        })
+                        .map(|edge| edge.uuid.clone());
+                    self.board_selection = edge.map(BoardSelection::Edge);
+                    self.board_connect_from = None;
+                    self.board_drag = None;
+                    if changed {
+                        self.persist_board(window, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if event.click_count >= 2 {
+            if self.open_board_page(page, window, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        self.board_selection = Some(BoardSelection::Node(page));
+        self.board_picker_open = false;
+        if self.session.page.locked {
+            self.board_drag = None;
+        } else if let Some(node) = self.current_board().and_then(|board| {
+            board.nodes.iter().find(|node| node.page.0 == page)
+        }) {
+            let zoom = quire_gpui::ui_scale::get().max(0.01);
+            self.board_drag = Some(BoardNodeDrag {
+                page,
+                start_x: f32::from(event.position.x) / zoom,
+                start_y: f32::from(event.position.y) / zoom,
+                origin_col: node.col,
+                origin_row: node.row,
+                moved: false,
+            });
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+    fn board_surface_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.board_drag = None;
+        if self.board_connect_from.take().is_some() {
+            self.board_selection = None;
+            cx.notify();
+            return;
+        }
+        let zoom = quire_gpui::ui_scale::get().max(0.01);
+        let bounds = self.board_canvas_bounds.borrow().clone();
+        let x = (f32::from(event.position.x) - f32::from(bounds.origin.x)) / zoom;
+        let y = (f32::from(event.position.y) - f32::from(bounds.origin.y)) / zoom;
+        let hit = self.current_board().and_then(|board| {
+            let edge_id = quire_gpui::board::hit_edge(board, x, y)?;
+            let edge = board.edges.iter().find(|edge| edge.uuid == edge_id)?;
+            Some((edge.uuid.clone(), edge.dashed, edge.arrow))
+        });
+        if let Some((edge, dashed, arrow)) = hit {
+            self.board_selection = Some(BoardSelection::Edge(edge));
+            self.board_edge_dashed = dashed;
+            self.board_edge_arrow = arrow;
+        } else {
+            self.board_selection = None;
+        }
+        cx.notify();
+    }
+    fn board_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(drag) = self.board_drag.as_mut() else {
+            return;
+        };
+        if !event.dragging() {
+            self.board_drag = None;
+            return;
+        }
+        if drag.moved {
+            return;
+        }
+        let zoom = quire_gpui::ui_scale::get().max(0.01);
+        let x = f32::from(event.position.x) / zoom;
+        let y = f32::from(event.position.y) / zoom;
+        if (x - drag.start_x).powi(2) + (y - drag.start_y).powi(2) > 4. * 4. {
+            drag.moved = true;
+            cx.notify();
+        }
+    }
+    fn board_mouse_up(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.board_drag.take() else {
+            return;
+        };
+        if drag.moved
+            && !self.session.page.locked
+            && self.board_loaded_page == self.session.page.id
+        {
+            let zoom = quire_gpui::ui_scale::get().max(0.01);
+            let delta_col =
+                ((f32::from(event.position.x) / zoom - drag.start_x) / NODE_CELL_WIDTH).round() as i64;
+            let delta_row =
+                ((f32::from(event.position.y) / zoom - drag.start_y) / NODE_CELL_HEIGHT).round()
+                    as i64;
+            let col = (drag.origin_col as i64 + delta_col).clamp(0, 9999) as u32;
+            let row = (drag.origin_row as i64 + delta_row).clamp(0, 9999) as u32;
+            let board = self.current_board_id();
+            let node = self
+                .current_board()
+                .and_then(|board| board.nodes.iter().find(|node| node.page.0 == drag.page))
+                .map(|node| node.uuid.clone());
+            if let (Some(board), Some(node)) = (board, node) {
+                if self.session.board_move_node(&board, &node, col, row) {
+                    self.persist_board(window, cx);
+                    return;
+                }
+            }
+            cx.notify();
+        } else {
+            cx.notify();
+        }
+    }
+    fn choose_board_shape(
+        &mut self,
+        shape: BoardShape,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.page.locked {
+            return;
+        }
+        self.board_new_shape = shape;
+        if let Some(page) = self.board_selected_node() {
+            let board = self.current_board_id();
+            let node = self
+                .current_board()
+                .and_then(|board| board.nodes.iter().find(|node| node.page.0 == page))
+                .map(|node| node.uuid.clone());
+            if let (Some(board), Some(node)) = (board, node) {
+                if self.session.board_set_shape(&board, &node, shape) {
+                    self.persist_board(window, cx);
+                    return;
+                }
+            }
+        }
+        cx.notify();
+    }
+    fn toggle_board_connection(&mut self, cx: &mut Context<Self>) {
+        if self.session.page.locked {
+            return;
+        }
+        if self.board_connect_from.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if let Some(page) = self.board_selected_node() {
+            self.board_connect_from = Some(page);
+            self.board_drag = None;
+        }
+        cx.notify();
+    }
+    fn toggle_board_edge_style(
+        &mut self,
+        dashed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.page.locked {
+            return;
+        }
+        let next_dashed = if dashed {
+            !self.board_edge_flag_active(true)
+        } else {
+            self.board_edge_flag_active(true)
+        };
+        let next_arrow = if dashed {
+            self.board_edge_flag_active(false)
+        } else {
+            !self.board_edge_flag_active(false)
+        };
+        self.board_edge_dashed = next_dashed;
+        self.board_edge_arrow = next_arrow;
+        let selected = self.board_selected_edge();
+        let edge = selected.and_then(|uuid| {
+            self.current_board()?
+                .edges
+                .iter()
+                .find(|edge| edge.uuid == uuid)
+                .cloned()
+        });
+        if let Some(edge) = edge {
+            let board = edge.board.clone();
+            if self
+                .session
+                .board_set_edge(&board, &edge.from, &edge.to, next_dashed, next_arrow)
+            {
+                self.persist_board(window, cx);
+                return;
+            }
+        }
+        cx.notify();
+    }
+    fn open_selected_board_node(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(page) = self.board_selected_node() {
+            self.open_board_page(page, window, cx);
+        }
+    }
+    fn delete_board_selection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.page.locked {
+            return;
+        }
+        let changed = match self.board_selection.clone() {
+            Some(BoardSelection::Node(page)) => {
+                let board = self.current_board_id();
+                let node = self
+                    .current_board()
+                    .and_then(|board| board.nodes.iter().find(|node| node.page.0 == page))
+                    .map(|node| node.uuid.clone());
+                match (board, node) {
+                    (Some(board), Some(node)) => self.session.board_remove_node(&board, &node),
+                    _ => false,
+                }
+            }
+            Some(BoardSelection::Edge(edge)) => match self.current_board_id() {
+                Some(board) => self.session.board_remove_edge(&board, &edge),
+                None => false,
+            },
+            None => false,
+        };
+        self.board_selection = None;
+        self.board_connect_from = None;
+        self.board_drag = None;
+        if changed {
+            self.persist_board(window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+    fn board_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.board_mode
+            || self.theme_picker_open
+            || self.organizer_open
+            || event.keystroke.modifiers.modified()
+        {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "escape" if self.board_picker_open => {
+                self.board_picker_open = false;
+            }
+            "escape" if self.board_connect_from.take().is_some() => {}
+            "escape" if self.board_selection.take().is_some() => {}
+            "delete" | "backspace"
+                if self.board_picker_open || self.board_selection.is_none() =>
+            {
+                return;
+            }
+            "delete" | "backspace" if !self.session.page.locked => {
+                self.delete_board_selection(window, cx);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
     fn toggle_page_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page_options_open {
@@ -27828,8 +28878,636 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// The board replaces the document body, not the page. The title stays in
+    /// the shared top bar; switching back is one click with no data loss.
+    fn render_board_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette.clone();
+        let text = Palette::color(&p.fg);
+        let muted = Palette::color(&p.muted);
+        let accent = Palette::color(&p.accent);
+        let border = Palette::color(&p.border);
+        let elevated = Palette::color(&p.elevated);
+        let elevated2 = Palette::color(&p.elevated2);
+        let page_titles: HashMap<u64, String> = self
+            .session
+            .pages
+            .iter()
+            .filter(|page| !page.template)
+            .map(|page| {
+                (
+                    page.id.0,
+                    if page.title.trim().is_empty() {
+                        "未命名".to_owned()
+                    } else {
+                        page.title.trim().to_owned()
+                    },
+                )
+            })
+            .collect();
+        let board_snapshot = self.current_board().cloned();
+        let board_nodes = board_snapshot
+            .as_ref()
+            .map(|board| board.nodes.clone())
+            .unwrap_or_default();
+        let selected_node = self.board_selected_node();
+        let selected_edge = self.board_selected_edge();
+        let selected_shape = selected_node
+            .and_then(|page| board_nodes.iter().find(|node| node.page.0 == page))
+            .map(|node| node.shape)
+            .unwrap_or(self.board_new_shape);
+        let locked = self.session.page.locked;
+        let connecting = self.board_connect_from.is_some();
+        let dragging = self
+            .board_drag
+            .as_ref()
+            .is_some_and(|drag| drag.moved);
+        let has_selection = self.board_selection.is_some();
+
+        let add_button = board_tool_button("board-add-page", "＋ 添加页面", false, !locked, &p)
+            .on_click(cx.listener(|this, _, _, cx| this.open_board_picker(cx)));
+        let shape_buttons = BoardShape::ALL
+            .into_iter()
+            .map(|shape| {
+                board_tool_button(
+                    match shape {
+                        BoardShape::Rectangle => "board-shape-rectangle",
+                        BoardShape::Circle => "board-shape-circle",
+                        BoardShape::Diamond => "board-shape-diamond",
+                    },
+                    board_shape_label(shape),
+                    selected_shape == shape,
+                    !locked,
+                    &p,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.choose_board_shape(shape, window, cx)
+                }))
+            })
+            .collect::<Vec<_>>();
+        let connect_button = board_tool_button(
+            "board-connect",
+            if connecting { "取消连线" } else { "连线" },
+            connecting,
+            !locked && selected_node.is_some(),
+            &p,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_board_connection(cx)));
+        let dashed_button = board_tool_button(
+            "board-edge-dashed",
+            "虚线",
+            self.board_edge_flag_active(true),
+            !locked,
+            &p,
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.toggle_board_edge_style(true, window, cx)
+        }));
+        let arrow_button = board_tool_button(
+            "board-edge-arrow",
+            "箭头",
+            self.board_edge_flag_active(false),
+            !locked,
+            &p,
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.toggle_board_edge_style(false, window, cx)
+        }));
+        let open_button = board_tool_button(
+            "board-open-node",
+            "打开页面 ↗",
+            false,
+            selected_node.is_some_and(|page| page_titles.contains_key(&page)),
+            &p,
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.open_selected_board_node(window, cx)
+        }));
+        let delete_label = match &self.board_selection {
+            Some(BoardSelection::Node(_)) => "删除节点",
+            Some(BoardSelection::Edge(_)) => "删除连线",
+            None => "",
+        };
+
+        let hint = if locked {
+            "页面已锁定 · 仅可查看与跳转"
+        } else if connecting {
+            "正在连线：点击目标节点，Esc 取消"
+        } else if dragging {
+            "松开鼠标 · 节点吸附到最近网格"
+        } else {
+            "点击选择节点或连线 · 拖动节点吸附网格 · 双击节点打开页面"
+        };
+        let toolbar = div()
+            .id("board-toolbar")
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .px(px(16.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .mr(px(2.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text)
+                    .child(crate::icons::icon("board", 15., accent))
+                    .child("画板"),
+            )
+            .child(add_button)
+            .child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(border))
+            .children(shape_buttons)
+            .child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(border))
+            .child(connect_button)
+            .child(dashed_button)
+            .child(arrow_button)
+            .when(selected_node.is_some(), |bar| {
+                bar.child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(border))
+                    .child(open_button)
+            })
+            .when(has_selection, |bar| {
+                bar.child(
+                    board_tool_button("board-delete", delete_label, false, !locked, &p)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.delete_board_selection(window, cx)
+                        })),
+                )
+            });
+
+        let surface_size = board_snapshot
+            .as_ref()
+            .map(quire_gpui::board::surface_size)
+            .unwrap_or((
+                quire_gpui::board::BOARD_MIN_WIDTH,
+                quire_gpui::board::BOARD_MIN_HEIGHT,
+            ));
+        let board_for_paint = board_snapshot.clone();
+        let bounds_slot = self.board_canvas_bounds.clone();
+        let selected_edge_for_paint = selected_edge;
+        let edge_color = text.opacity(if p.light { 0.34 } else { 0.30 });
+        let plot = canvas(
+            move |bounds, _, _| {
+                *bounds_slot.borrow_mut() = bounds.clone();
+                let mut paths: Vec<(Path<Pixels>, Hsla, Option<Path<Pixels>>)> = Vec::new();
+                let Some(board) = board_for_paint else {
+                    return paths;
+                };
+                for edge in &board.edges {
+                    let Some(line) = quire_gpui::board::edge_line(&board, edge) else {
+                        continue;
+                    };
+                    let selected = selected_edge_for_paint.as_deref() == Some(edge.uuid.as_str());
+                    let color = if selected { accent } else { edge_color };
+                    let start = point(
+                        bounds.origin.x + px(line.start.0),
+                        bounds.origin.y + px(line.start.1),
+                    );
+                    let end = point(
+                        bounds.origin.x + px(line.end.0),
+                        bounds.origin.y + px(line.end.1),
+                    );
+                    let mut stroke = PathBuilder::stroke(px(if selected { 2. } else { 1.35 }));
+                    if edge.dashed {
+                        stroke = stroke.dash_array(&[px(6.), px(5.)]);
+                    }
+                    stroke.move_to(start);
+                    stroke.line_to(end);
+                    let Ok(stroke) = stroke.build() else {
+                        continue;
+                    };
+                    let arrow = if edge.arrow {
+                        let (sx, sy) = line.start;
+                        let (ex, ey) = line.end;
+                        let length = ((ex - sx).powi(2) + (ey - sy).powi(2)).sqrt();
+                        if length <= f32::EPSILON {
+                            None
+                        } else {
+                            let (ux, uy) = ((ex - sx) / length, (ey - sy) / length);
+                            let (bx, by) = (ex - ux * 10., ey - uy * 10.);
+                            let mut head = PathBuilder::fill();
+                            head.add_polygon(
+                                &[
+                                    point(
+                                        bounds.origin.x + px(ex),
+                                        bounds.origin.y + px(ey),
+                                    ),
+                                    point(
+                                        bounds.origin.x + px(bx - uy * 4.5),
+                                        bounds.origin.y + px(by + ux * 4.5),
+                                    ),
+                                    point(
+                                        bounds.origin.x + px(bx + uy * 4.5),
+                                        bounds.origin.y + px(by - ux * 4.5),
+                                    ),
+                                ],
+                                true,
+                            );
+                            head.build().ok()
+                        }
+                    } else {
+                        None
+                    };
+                    paths.push((stroke, color, arrow));
+                }
+                paths
+            },
+            move |_, paths, window, _| {
+                for (stroke, color, arrow) in paths {
+                    window.paint_path(stroke, color);
+                    if let Some(arrow) = arrow {
+                        window.paint_path(arrow, color);
+                    }
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+
+        let node_elements = board_nodes
+            .iter()
+            .map(|node| {
+                let page = node.page.0;
+                let rect = quire_gpui::board::node_rect(node);
+                let is_selected = selected_node == Some(page);
+                let title = page_titles
+                    .get(&page)
+                    .cloned()
+                    .unwrap_or_else(|| "页面已删除".to_owned());
+                let missing = !page_titles.contains_key(&page);
+                let label_color = if missing {
+                    muted.opacity(0.76)
+                } else {
+                    text
+                };
+                let fill = if is_selected {
+                    accent.opacity(0.13)
+                } else {
+                    elevated
+                };
+                let node_border = if missing {
+                    muted.opacity(0.45)
+                } else if is_selected {
+                    accent
+                } else {
+                    text.opacity(0.20)
+                };
+                let border_width = if is_selected { 2. } else { 1.4 };
+                let surface = match node.shape {
+                    BoardShape::Rectangle => div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(13.))
+                        .border_1()
+                        .when(is_selected, |shape| shape.border_2())
+                        .border_color(node_border)
+                        .bg(fill)
+                        .into_any_element(),
+                    BoardShape::Circle => div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(rect.width / 2.))
+                        .border_1()
+                        .when(is_selected, |shape| shape.border_2())
+                        .border_color(node_border)
+                        .bg(fill)
+                        .into_any_element(),
+                    BoardShape::Diamond => {
+                        let diamond_fill = fill;
+                        let diamond_border = node_border;
+                        canvas(
+                            move |bounds, _, _| {
+                                let pad = px(border_width);
+                                let left = bounds.origin.x + pad;
+                                let top = bounds.origin.y + pad;
+                                let right = bounds.origin.x + bounds.size.width - pad;
+                                let bottom = bounds.origin.y + bounds.size.height - pad;
+                                let polygon = [
+                                    point((left + right) / 2., top),
+                                    point(right, (top + bottom) / 2.),
+                                    point((left + right) / 2., bottom),
+                                    point(left, (top + bottom) / 2.),
+                                ];
+                                let mut fill_path = PathBuilder::fill();
+                                fill_path.add_polygon(&polygon, true);
+                                let mut stroke_path = PathBuilder::stroke(px(border_width));
+                                stroke_path.add_polygon(&polygon, true);
+                                (fill_path.build().ok(), stroke_path.build().ok())
+                            },
+                            move |_, (fill_path, stroke_path), window, _| {
+                                if let Some(path) = fill_path {
+                                    window.paint_path(path, diamond_fill);
+                                }
+                                if let Some(path) = stroke_path {
+                                    window.paint_path(path, diamond_border);
+                                }
+                            },
+                        )
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .into_any_element()
+                    }
+                };
+                let horizontal_padding = match node.shape {
+                    BoardShape::Rectangle => 14.,
+                    BoardShape::Circle => 22.,
+                    BoardShape::Diamond => 24.,
+                };
+                let vertical_padding = match node.shape {
+                    BoardShape::Rectangle => 6.,
+                    BoardShape::Circle => 18.,
+                    BoardShape::Diamond => 23.,
+                };
+                div()
+                    .id(SharedString::from(format!("board-node-{page}")))
+                    .debug_selector(move || format!("board-node-{page}"))
+                    .absolute()
+                    .left(px(rect.x))
+                    .top(px(rect.y))
+                    .w(px(rect.width))
+                    .h(px(rect.height))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event, window, cx| {
+                            this.board_node_mouse_down(page, event, window, cx)
+                        }),
+                    )
+                    .child(surface)
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .px(px(horizontal_padding))
+                            .py(px(vertical_padding))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_size(px(if node.shape == BoardShape::Rectangle {
+                                        13.
+                                    } else {
+                                        12.
+                                    }))
+                                    .font_weight(if is_selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(label_color)
+                                    .text_center()
+                                    .line_clamp(2)
+                                    .child(title),
+                            ),
+                    )
+            })
+            .collect::<Vec<_>>();
+
+        let empty_state = if board_nodes.is_empty() {
+            Some(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text)
+                            .child("画板还是空的"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(muted)
+                            .child("添加一个页面作为节点，节点大小固定，位置吸附到网格。"),
+                    )
+                    .child(
+                        board_tool_button("board-empty-add", "＋ 选择页面", false, !locked, &p)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_board_picker(cx))),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
+        let surface = div()
+            .id("board-surface")
+            .relative()
+            .w_full()
+            .min_w(px(surface_size.0))
+            .h(px(surface_size.1))
+            .flex_none()
+            .overflow_hidden()
+            .bg(Palette::color(&p.bg).opacity(if p.light { 0.84 } else { 0.66 }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event, _, cx| {
+                    this.board_surface_mouse_down(event, cx)
+                }),
+            )
+            .child(plot)
+            .children(node_elements)
+            .when_some(empty_state, |surface, empty| surface.child(empty));
+
+        let candidates = self
+            .session
+            .pages
+            .iter()
+            .filter(|page| {
+                !page.template
+                    && page.id != self.session.page.id
+                    && !board_nodes.iter().any(|node| node.page.0 == page.id.0)
+            })
+            .map(|page| {
+                (
+                    page.id,
+                    if page.title.trim().is_empty() {
+                        "未命名".to_owned()
+                    } else {
+                        page.title.trim().to_owned()
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let picker_rows = candidates
+            .iter()
+            .map(|(page_id, title)| {
+                let page = *page_id;
+                menu_row(false, false, &p)
+                    .id(SharedString::from(format!("board-pick-page-{}", page.0)))
+                    .debug_selector(move || format!("board-pick-page-{}", page.0))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.add_board_node(page, window, cx)
+                    }))
+                    .child(crate::icons::icon("doc", 15., muted.opacity(0.8)))
+                    .child(title.clone())
+            })
+            .collect::<Vec<_>>();
+        let picker_overlay = self.board_picker_open.then(|| {
+            let rows = if picker_rows.is_empty() {
+                vec![
+                    div()
+                        .px(px(10.))
+                        .py(px(18.))
+                        .text_size(px(12.))
+                        .text_color(muted)
+                        .child("没有可添加的页面：每个现有页面都已在画板中。")
+                        .into_any_element(),
+                ]
+            } else {
+                picker_rows.into_iter().map(IntoElement::into_any_element).collect()
+            };
+            div()
+                .id("board-page-picker-overlay")
+                .debug_selector(|| "board-page-picker-overlay".to_owned())
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(hsla(0., 0., 0., 0.58))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.board_picker_open = false;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .id("board-page-picker-card")
+                        .w(px(420.))
+                        .max_h(px(520.))
+                        .flex()
+                        .flex_col()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(border)
+                        .bg(elevated2)
+                        .shadow_lg()
+                        .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
+                            cx.stop_propagation()
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .px(px(16.))
+                                .py(px(13.))
+                                .border_b_1()
+                                .border_color(border)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .child(
+                                            div()
+                                                .text_size(px(14.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(text)
+                                                .child("添加到画板"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(muted)
+                                                .child("选择一个页面，它将成为画板里的下一个固定大小节点。"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("board-page-picker-close")
+                                        .w(px(28.))
+                                        .h(px(28.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(6.))
+                                        .cursor_pointer()
+                                        .text_color(muted)
+                                        .hover(move |button| {
+                                            button.bg(text.opacity(0.08)).text_color(text)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.board_picker_open = false;
+                                            cx.notify();
+                                        }))
+                                        .child(crate::icons::icon("x", 14., muted)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("board-page-picker-list")
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.))
+                                .p(px(6.))
+                                .overflow_y_scroll()
+                                .children(rows),
+                        ),
+                )
+                .into_any_element()
+        });
+
+        div()
+            .id("board-view")
+            .debug_selector(|| "board-view".to_owned())
+            .relative()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .flex_col()
+            .child(toolbar)
+            .child(
+                div()
+                    .id("board-hint")
+                    .h(px(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(px(18.))
+                    .text_size(px(11.))
+                    .text_color(muted)
+                    .child(hint),
+            )
+            .child(
+                div()
+                    .id("board-scroll")
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_scroll()
+                    .child(surface),
+            )
+            .when_some(picker_overlay, |root, overlay| root.child(overlay))
+            .into_any_element()
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_board_for_page();
         let sidebar_transition = self.sidebar_transition;
         let p = self.palette.clone();
         let maximized = window.is_maximized();
@@ -27866,12 +29544,8 @@ impl Render for Workspace {
         let sidebar_hover = Palette::color(&p.fg).opacity(if p.light { 0.045 } else { 0.07 });
         let sidebar_active = Palette::color(&p.fg).opacity(if p.light { 0.085 } else { 0.12 });
         // Breadcrumb path for the top bar
-        let organizer_selection_visible = self.organizer_open
-            && !self.theme_picker_open
-            && !self
-                .inputs
-                .values()
-                .any(|input| input.read(cx).focus.is_focused(window));
+        let sidebar_selection = self.sidebar_selection();
+        let page_selection_visible = sidebar_selection == SidebarSelection::Page;
         let snapshot_notice_top = if self.startup_notice.is_some() {
             px(100.)
         } else {
@@ -28702,7 +30376,7 @@ impl Render for Workspace {
         let page_rows = listed
             .into_iter()
             .map(|(page, depth)| {
-                let selected = page.id == self.session.page.id;
+                let selected = page_selection_visible && page.id == self.session.page.id;
                 let page_id = page.id;
                 let has_children = page_forest
                     .as_ref()
@@ -28805,7 +30479,7 @@ impl Render for Workspace {
             .filter(|page| page.favorite && !page.template)
             .map(|page| {
                 let page_id = page.id;
-                let selected = page_id == self.session.page.id;
+                let selected = page_selection_visible && page_id == self.session.page.id;
                 div()
                     .id(SharedString::from(format!("favorite-nav-{}", page_id.0)))
                     .debug_selector(move || format!("favorite-nav-{}", page_id.0))
@@ -30580,30 +32254,36 @@ impl Render for Workspace {
                                 )
                                 .when(self.organizer_trash, |row| {
                                     row.child(
-                                        div()
-                                            .id(SharedString::from(format!(
+                                        toolbar_icon_button(
+                                            SharedString::from(format!(
                                                 "organizer-task-trash-{id:?}"
-                                            )))
-                                            .text_size(px(11.))
-                                            .text_color(accent)
+                                            )),
+                                            "undo",
+                                            "恢复任务",
+                                            accent,
+                                            false,
+                                            &p,
+                                        )
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.restore_task(id, window, cx)
-                                            }))
-                                            .child("恢复"),
+                                            })),
                                     )
                                     .child(
-                                        div()
-                                            .id(SharedString::from(format!(
+                                        toolbar_icon_button(
+                                            SharedString::from(format!(
                                                 "organizer-task-purge-{id:?}"
-                                            )))
-                                            .text_size(px(11.))
-                                            .text_color(rgb(0xe5534b))
+                                            )),
+                                            "trash",
+                                            "彻底删除",
+                                            Hsla::from(rgb(0xe5534b)),
+                                            false,
+                                            &p,
+                                        )
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.purge_task(id, window, cx)
-                                            }))
-                                            .child("彻底删除"),
+                                            })),
                                     )
                                 })
                                 .when(!self.organizer_trash && !self.task_multi_select, |row| {
@@ -30928,29 +32608,21 @@ impl Render for Workspace {
                                 .child(card_views),
                         )
                         .child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "organizer-board-add-{list_id:?}"
-                                )))
-                                .h(px(30.))
-                                .px(px(8.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(5.))
-                                .cursor_pointer()
-                                .text_size(px(12.))
-                                .text_color(muted)
-                                .hover(|button| {
-                                    button.text_color(text).bg(Palette::color(&p.elevated))
-                                })
+                            toolbar_icon_button(
+                                SharedString::from(format!("organizer-board-add-{list_id:?}")),
+                                "plus",
+                                "添加任务",
+                                muted,
+                                false,
+                                &p,
+                            )
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     let id =
                                         this.session.create_task_in(list_id, "新任务".to_owned());
                                     this.selected_task = Some(id);
                                     this.schedule_save(true, window, cx);
                                     cx.notify();
-                                }))
-                                .child("＋ 添加任务"),
+                                })),
                         )
                 })
                 .collect::<Vec<_>>()
@@ -31848,12 +33520,12 @@ impl Render for Workspace {
                             .flex()
                             .items_center()
                             .flex_wrap()
-                            .gap(px(6.))
+                            .gap(px(2.))
                             .justify_between()
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w(px(120.))
+                                    .min_w(px(100.))
                                     .flex()
                                     .items_center()
                                     .gap(px(8.))
@@ -31898,11 +33570,13 @@ impl Render for Workspace {
                                     ),
                             )
                             .child(
-                                toolbar_chip(
+                                toolbar_icon_button(
+                                    "organizer-search-toggle",
+                                    "search",
                                     if self.organizer_tasks {
-                                        "搜索任务".into()
+                                        "搜索任务"
                                     } else {
-                                        "搜索".into()
+                                        "搜索笔记"
                                     },
                                     if self.organizer_search_open
                                         || !self.search_query.trim().is_empty()
@@ -31915,20 +33589,20 @@ impl Render for Workspace {
                                         || !self.search_query.trim().is_empty(),
                                     &p,
                                 )
-                                .id("organizer-search-toggle")
-                                .debug_selector(|| "organizer-search-toggle".to_owned())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.toggle_organizer_search(window, cx)
                                 })),
                             )
                             .when(self.organizer_tasks || self.organizer_trash, |header| header.child(
-                                toolbar_chip(
+                                toolbar_icon_button(
+                                    "organizer-create-note",
+                                    if self.organizer_trash { "trash" } else { "plus" },
                                     if self.organizer_trash {
-                                        "清空回收站".into()
+                                        "清空回收站"
                                     } else if self.organizer_tasks {
-                                        "＋ 新建任务".into()
+                                        "新建任务"
                                     } else {
-                                        "＋ 新建笔记".into()
+                                        "新建笔记"
                                     },
                                     if self.organizer_trash {
                                         Hsla::from(rgb(0xe5534b))
@@ -31938,7 +33612,6 @@ impl Render for Workspace {
                                     false,
                                     &p,
                                 )
-                                .id("organizer-create-note")
                                 .when(!self.organizer_trash, |button| {
                                     button.on_click(cx.listener(|this, _, window, cx| {
                                         this.create_task(window, cx);
@@ -31953,32 +33626,44 @@ impl Render for Workspace {
                             ))
                             .when(self.organizer_tasks && !self.organizer_trash, |row| {
                                 row.child(
-                                    toolbar_chip(
-                                        if self.organizer_board_mode { "列表".into() } else { "平铺".into() },
+                                    toolbar_icon_button(
+                                        "organizer-task-view-mode",
+                                        if self.organizer_board_mode { "list" } else { "columns-2" },
+                                        if self.organizer_board_mode {
+                                            "切换为列表视图"
+                                        } else {
+                                            "切换为看板视图"
+                                        },
                                         accent,
                                         false,
                                         &p,
                                     )
-                                    .id("organizer-task-view-mode")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_organizer_board_mode(window, cx)
                                     })),
                                 )
                                 .child(
-                                    toolbar_chip("＋清单".into(), muted, false, &p)
-                                        .id("organizer-create-task-list")
+                                    toolbar_icon_button(
+                                        "organizer-create-task-list",
+                                        "plus-square",
+                                        "新建清单",
+                                        muted,
+                                        false,
+                                        &p,
+                                    )
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.create_task_list(window, cx)
                                         })),
                                 )
                                 .child(
-                                    toolbar_chip(
-                                        if self.task_multi_select { "取消多选".into() } else { "多选".into() },
+                                    toolbar_icon_button(
+                                        "organizer-task-multiselect-toggle",
+                                        "todo",
+                                        if self.task_multi_select { "取消多选" } else { "多选" },
                                         if self.task_multi_select { accent } else { muted },
                                         self.task_multi_select,
                                         &p,
                                     )
-                                    .id("organizer-task-multiselect-toggle")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_task_multi_select_mode(window, cx);
                                     })),
@@ -31988,13 +33673,14 @@ impl Render for Workspace {
                                     let all_selected = !ids.is_empty()
                                         && ids.iter().all(|id| self.selected_task_ids.contains(id));
                                     row.child(
-                                        toolbar_chip(
-                                            if all_selected { "取消全选".into() } else { "全选".into() },
+                                        toolbar_icon_button(
+                                            "organizer-task-select-all",
+                                            "check-square",
+                                            if all_selected { "取消全选" } else { "全选" },
                                             muted,
                                             false,
                                             &p,
                                         )
-                                        .id("organizer-task-select-all")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if all_selected {
                                                 this.selected_task_ids.clear();
@@ -32028,24 +33714,34 @@ impl Render for Workspace {
                                     toolbar
                                         .when(!self.organizer_trash, |toolbar| {
                                             toolbar.child(
-                                                toolbar_chip("指令…".into(), accent, false, &p)
-                                                    .id("organizer-note-command-open")
+                                                toolbar_icon_button(
+                                                    "organizer-note-command-open",
+                                                    "terminal",
+                                                    "批量操作指令",
+                                                    accent,
+                                                    false,
+                                                    &p,
+                                                )
                                                     .on_click(cx.listener(|this, _, window, cx| this.open_organizer_commands(false, window, cx))),
                                             )
                                         })
                                         .child(
-                                            toolbar_chip(
-                                                match self.note_sort_mode {
-                                                    0 => "最新创建  ⌄".into(),
-                                                    1 => "最新更新  ⌄".into(),
-                                                    2 => "按内容  ⌄".into(),
-                                                    _ => "手动排序  ⌄".into(),
-                                                },
+                                            toolbar_icon_button(
+                                                "organizer-note-sort-toggle",
+                                                "sort",
+                                                format!(
+                                                    "排序：{}",
+                                                    match self.note_sort_mode {
+                                                        0 => "最新创建",
+                                                        1 => "最新更新",
+                                                        2 => "按内容",
+                                                        _ => "手动排序",
+                                                    }
+                                                ),
                                                 muted,
                                                 false,
                                                 &p,
                                             )
-                                            .id("organizer-note-sort-toggle")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.note_sort_mode = (this.note_sort_mode + 1) % 4;
                                                 cx.notify();
@@ -32066,23 +33762,28 @@ impl Render for Workspace {
                                                 .child(format!("已选 {selected_count} 项")),
                                         )
                                         .child(
-                                            toolbar_chip(
-                                                if all_selected { "取消全选".into() } else { "全选".into() },
+                                            toolbar_icon_button(
+                                                "organizer-note-select-all",
+                                                "check-square",
+                                                if all_selected { "取消全选" } else { "全选" },
                                                 muted,
                                                 false,
                                                 &p,
                                             )
-                                            .id("organizer-note-select-all")
-                                            .debug_selector(|| "organizer-note-select-all".to_owned())
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.toggle_all_visible_notes(&all_ids, cx)
                                             })),
                                         );
                                     if selected_count > 0 {
                                         let toolbar = toolbar.child(
-                                            toolbar_chip("复制".into(), accent, false, &p)
-                                                .id("organizer-note-bulk-copy")
-                                                .debug_selector(|| "organizer-note-bulk-copy".to_owned())
+                                            toolbar_icon_button(
+                                                "organizer-note-bulk-copy",
+                                                "copy",
+                                                "复制所选笔记",
+                                                accent,
+                                                false,
+                                                &p,
+                                            )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.bulk_copy_notes(&copy_ids, cx)
                                                 })),
@@ -32090,21 +33791,28 @@ impl Render for Workspace {
                                         if self.organizer_trash {
                                             let restore_ids = visible_note_ids.clone();
                                             toolbar.child(
-                                                toolbar_chip("恢复所选".into(), accent, false, &p)
-                                                    .id("organizer-note-bulk-restore")
+                                                toolbar_icon_button(
+                                                    "organizer-note-bulk-restore",
+                                                    "undo",
+                                                    "恢复所选笔记",
+                                                    accent,
+                                                    false,
+                                                    &p,
+                                                )
                                                     .on_click(cx.listener(move |this, _, window, cx| {
                                                         this.bulk_restore_notes(&restore_ids, window, cx)
                                                     })),
                                             )
                                         } else {
                                             toolbar.child(
-                                                toolbar_chip(
-                                                    "删除".into(),
+                                                toolbar_icon_button(
+                                                    "organizer-note-bulk-trash",
+                                                    "trash",
+                                                    "移入回收站",
                                                     Hsla::from(rgb(0xe5534b)),
                                                     false,
                                                     &p,
                                                 )
-                                                .id("organizer-note-bulk-trash")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.bulk_trash_notes(window, cx)
                                                 })),
@@ -32115,14 +33823,14 @@ impl Render for Workspace {
                                     }
                                 })
                                 .child(
-                                    toolbar_chip(
-                                        if self.note_multi_select { "取消多选".into() } else { "多选".into() },
+                                    toolbar_icon_button(
+                                        "organizer-note-multiselect-toggle",
+                                        "todo",
+                                        if self.note_multi_select { "取消多选" } else { "多选" },
                                         if self.note_multi_select { accent } else { muted },
                                         self.note_multi_select,
                                         &p,
                                     )
-                                    .id("organizer-note-multiselect-toggle")
-                                    .debug_selector(|| "organizer-note-multiselect-toggle".to_owned())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_note_multi_select(window, cx)
                                     })),
@@ -32153,22 +33861,32 @@ impl Render for Workspace {
                         list.child(
                             div().flex().flex_wrap().items_center().gap(px(6.))
                                 .child(
-                                    toolbar_chip(
-                                        match self.task_sort {
-                                            1 => "排序：截止日期".into(),
-                                            2 => "排序：优先级".into(),
-                                            _ => "排序：手动顺序".into(),
-                                        },
+                                    toolbar_icon_button(
+                                        "organizer-task-sort-toggle",
+                                        "sort",
+                                        format!(
+                                            "排序：{}",
+                                            match self.task_sort {
+                                                1 => "截止日期",
+                                                2 => "优先级",
+                                                _ => "手动顺序",
+                                            }
+                                        ),
                                         muted,
                                         false,
                                         &p,
                                     )
-                                    .id("organizer-task-sort-toggle")
                                     .on_click(cx.listener(|this, _, _, cx| this.cycle_task_sort(cx))),
                                 )
                                 .child(
-                                    toolbar_chip("批量操作指令…".into(), accent, false, &p)
-                                        .id("organizer-task-command-open")
+                                    toolbar_icon_button(
+                                        "organizer-task-command-open",
+                                        "terminal",
+                                        "批量操作指令",
+                                        accent,
+                                        false,
+                                        &p,
+                                    )
                                         .on_click(cx.listener(|this, _, window, cx| this.open_organizer_commands(true, window, cx))),
                                 ),
                         )
@@ -32180,9 +33898,26 @@ impl Render for Workspace {
                             let list = list.child(
                                 div()
                                     .flex()
+                                    .items_center()
                                     .gap(px(5.))
-                                    .child(div().id("organizer-task-select-all-bulk").px(px(7.)).py(px(5.))
-                                        .rounded(px(4.)).cursor_pointer().text_size(px(10.)).text_color(muted)
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(muted)
+                                            .child(format!(
+                                                "已选 {} 项",
+                                                self.selected_task_ids.len()
+                                            )),
+                                    )
+                                    .child(
+                                        toolbar_icon_button(
+                                            "organizer-task-select-all-bulk",
+                                            "check-square",
+                                            if all_selected { "取消全选" } else { "全选" },
+                                            muted,
+                                            false,
+                                            &p,
+                                        )
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if all_selected {
                                                 this.selected_task_ids.clear();
@@ -32190,45 +33925,68 @@ impl Render for Workspace {
                                                 this.selected_task_ids = all_ids.iter().copied().collect();
                                             }
                                             cx.notify();
-                                        }))
-                                        .child(if all_selected { "取消全选" } else { "全选" }))
-                                    .child(div().id("organizer-task-bulk-copy").px(px(7.)).py(px(5.))
-                                        .rounded(px(4.)).cursor_pointer().text_size(px(10.)).text_color(accent)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.bulk_copy_tasks(&copy_ids, cx)
-                                        }))
-                                        .child("复制"))
-                                    .child(
-                                        div()
-                                            .id("organizer-bulk-complete")
-                                            .flex_1()
-                                            .px(px(6.))
-                                            .py(px(5.))
-                                            .rounded(px(4.))
-                                            .cursor_pointer()
-                                            .text_color(accent)
-                                            .hover(|button| button.bg(Palette::color(&p.elevated)))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.bulk_complete_tasks(window, cx)
-                                            }))
-                                            .child(format!(
-                                                "完成 {} 项",
-                                                self.selected_task_ids.len()
-                                            )),
+                                        })),
                                     )
                                     .child(
-                                        div()
-                                            .id("organizer-bulk-trash")
-                                            .px(px(7.))
-                                            .py(px(5.))
-                                            .rounded(px(4.))
-                                            .cursor_pointer()
-                                            .text_color(muted)
-                                            .hover(|button| button.text_color(rgb(0xe5534b)))
+                                        toolbar_icon_button(
+                                            "organizer-task-bulk-copy",
+                                            "copy",
+                                            "复制所选任务",
+                                            accent,
+                                            false,
+                                            &p,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.bulk_copy_tasks(&copy_ids, cx)
+                                        })),
+                                    )
+                                    .child(
+                                        toolbar_icon_button(
+                                            "organizer-bulk-complete",
+                                            "todo-check",
+                                            "完成所选任务",
+                                            accent,
+                                            false,
+                                            &p,
+                                        )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.bulk_complete_tasks(window, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        toolbar_icon_button(
+                                            "organizer-bulk-trash",
+                                            "trash",
+                                            "移入回收站",
+                                            Hsla::from(rgb(0xe5534b)),
+                                            false,
+                                            &p,
+                                        )
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.bulk_trash_tasks(window, cx)
-                                            }))
-                                            .child("移入回收站"),
+                                            })),
+                                    )
+                                    .child(
+                                        toolbar_icon_button(
+                                            "organizer-task-bulk-move-toggle",
+                                            if self.task_bulk_move_open {
+                                                "x"
+                                            } else {
+                                                "folder"
+                                            },
+                                            if self.task_bulk_move_open {
+                                                "取消移动"
+                                            } else {
+                                                "移至清单"
+                                            },
+                                            accent,
+                                            self.task_bulk_move_open,
+                                            &p,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.task_bulk_move_open = !this.task_bulk_move_open;
+                                            cx.notify();
+                                        })),
                                     ),
                             );
                             let targets = std::iter::once((
@@ -32243,27 +34001,6 @@ impl Render for Workspace {
                                     .map(|list| (list.id, list.name.clone())),
                             )
                             .collect::<Vec<_>>();
-                            let list = list.child(
-                                div()
-                                    .id("organizer-task-bulk-move-toggle")
-                                    .w_full()
-                                    .px(px(7.))
-                                    .py(px(5.))
-                                    .rounded(px(4.))
-                                    .cursor_pointer()
-                                    .text_size(px(10.))
-                                    .text_color(accent)
-                                    .hover(|button| button.bg(Palette::color(&p.elevated)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.task_bulk_move_open = !this.task_bulk_move_open;
-                                        cx.notify();
-                                    }))
-                                    .child(if self.task_bulk_move_open {
-                                        "取消移动"
-                                    } else {
-                                        "移至清单…"
-                                    }),
-                            );
                             if self.task_bulk_move_open {
                                 list.child(
                                     div()
@@ -32318,17 +34055,21 @@ impl Render for Workspace {
                                 .items_center()
                                 .gap(px(6.))
                                 .child(
-                                    div()
-                                        .id("organizer-task-trash-multiselect-toggle")
-                                        .px(px(7.))
-                                        .py(px(5.))
-                                        .rounded(px(4.))
-                                        .cursor_pointer()
-                                        .text_color(if self.task_multi_select { accent } else { muted })
+                                    toolbar_icon_button(
+                                        "organizer-task-trash-multiselect-toggle",
+                                        "todo",
+                                        if self.task_multi_select {
+                                            "取消多选"
+                                        } else {
+                                            "多选恢复"
+                                        },
+                                        if self.task_multi_select { accent } else { muted },
+                                        self.task_multi_select,
+                                        &p,
+                                    )
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.toggle_task_multi_select_mode(window, cx)
-                                        }))
-                                        .child(if self.task_multi_select { "取消多选" } else { "多选恢复" }),
+                                        })),
                                 )
                                 .when(self.task_multi_select, |bar| {
                                     let all_selected = !ids.is_empty()
@@ -32337,8 +34078,14 @@ impl Render for Workspace {
                                     let select_ids = ids.clone();
                                     bar.child(div().flex_1().text_size(px(11.)).text_color(muted)
                                         .child(format!("已选 {selected_count} 项")))
-                                        .child(div().id("organizer-task-trash-select-all").px(px(7.)).py(px(5.)).rounded(px(4.))
-                                            .cursor_pointer().text_color(muted)
+                                        .child(toolbar_icon_button(
+                                            "organizer-task-trash-select-all",
+                                            "check-square",
+                                            if all_selected { "取消全选" } else { "全选" },
+                                            muted,
+                                            false,
+                                            &p,
+                                        )
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if all_selected {
                                                     this.selected_task_ids.clear();
@@ -32346,15 +34093,19 @@ impl Render for Workspace {
                                                     this.selected_task_ids = select_ids.iter().copied().collect();
                                                 }
                                                 cx.notify();
-                                            }))
-                                            .child(if all_selected { "取消全选" } else { "全选" }))
+                                            })))
                                         .when(selected_count > 0, |bar| {
-                                            bar.child(div().id("organizer-task-trash-restore-selected").px(px(7.)).py(px(5.)).rounded(px(4.))
-                                                .cursor_pointer().text_color(accent)
+                                            bar.child(toolbar_icon_button(
+                                                "organizer-task-trash-restore-selected",
+                                                "undo",
+                                                "恢复所选任务",
+                                                accent,
+                                                false,
+                                                &p,
+                                            )
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     this.bulk_restore_tasks(&ids, window, cx)
-                                                }))
-                                                .child("恢复所选"))
+                                                })))
                                         })
                                 }),
                         )
@@ -32531,21 +34282,21 @@ impl Render for Workspace {
                                 .text_color(muted)
                                 .when(self.selected_task_smart_view != Some(4), |footer| {
                                     footer.child(
-                                        div()
-                                            .id("organizer-show-done-toggle")
-                                            .px(px(8.))
-                                            .py(px(4.))
-                                            .rounded(px(4.))
-                                            .cursor_pointer()
-                                            .hover(|row| row.bg(Palette::color(&p.elevated)))
+                                        toolbar_icon_button(
+                                            "organizer-show-done-toggle",
+                                            "todo-check",
+                                            if self.show_task_done {
+                                                "隐藏已完成任务"
+                                            } else {
+                                                "显示已完成任务"
+                                            },
+                                            if self.show_task_done { accent } else { muted },
+                                            self.show_task_done,
+                                            &p,
+                                        )
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.toggle_show_task_done(window, cx)
-                                            }))
-                                            .child(if self.show_task_done {
-                                                "☑ 显示已完成"
-                                            } else {
-                                                "□ 显示已完成"
-                                            }),
+                                            })),
                                     )
                                 })
                             .when(self.organizer_tasks && !self.organizer_trash, |list| {
@@ -33045,6 +34796,8 @@ impl Render for Workspace {
                 .into_any_element()
         } else if self.organizer_open {
             organizer_view.into_any_element()
+        } else if self.board_mode {
+            self.render_board_view(cx)
         } else {
             div()
                 .id("document-scroll")
@@ -33102,6 +34855,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::zoom_reset))
+            .capture_key_down(cx.listener(Self::board_key_down))
             .capture_key_down(cx.listener(Self::page_context_menu_key_down))
             .capture_key_down(cx.listener(Self::page_options_key_down))
             .capture_key_down(cx.listener(Self::fixed_context_menu_key_down))
@@ -33140,6 +34894,18 @@ impl Render for Workspace {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.document_selection_mouse_up(cx)
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    this.board_mouse_up(event, window, cx)
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    this.board_mouse_up(event, window, cx)
                 }),
             )
             // Paint the page ramp on a real full-window quad. Keeping the
@@ -33270,6 +35036,37 @@ impl Render for Workspace {
                                             } else {
                                                 self.session.page.title.clone()
                                             }),
+                                    )
+                                    .when(
+                                        !self.theme_picker_open && !self.organizer_open,
+                                        |row| {
+                                            row.child(
+                                                chrome_button(
+                                                    "board-toggle",
+                                                    "board",
+                                                    if self.board_mode {
+                                                        "返回文档"
+                                                    } else {
+                                                        "画板"
+                                                    },
+                                                    24.,
+                                                    13.,
+                                                    if self.board_mode { accent } else { muted },
+                                                    5.,
+                                                    true,
+                                                    &p,
+                                                    None,
+                                                )
+                                                .when(self.board_mode, |button| {
+                                                    button.bg(accent.opacity(0.14))
+                                                })
+                                                .on_click(cx.listener(
+                                                    |this, _, window, cx| {
+                                                        this.toggle_board(window, cx)
+                                                    },
+                                                )),
+                                            )
+                                        },
                                     )
                                     .child(
                                         chrome_button(
@@ -33925,12 +35722,12 @@ impl Render for Workspace {
                                     .gap(px(8.))
                                     .rounded(px(6.))
                                     .cursor_pointer()
-                                    .text_color(if organizer_selection_visible && !self.organizer_tasks {
+                                    .text_color(if sidebar_selection == SidebarSelection::Notes {
                                         text
                                     } else {
                                         Palette::color(&p.fg).opacity(0.78)
                                     })
-                                    .when(organizer_selection_visible && !self.organizer_tasks, |row| {
+                                    .when(sidebar_selection == SidebarSelection::Notes, |row| {
                                         row.bg(sidebar_active)
                                     })
                                     .hover(|row| row.bg(sidebar_hover))
@@ -33951,7 +35748,7 @@ impl Render for Workspace {
                                             .justify_center()
                                             .child(sidebar_glyph(
                                                 SidebarGlyph::Note,
-                                                if organizer_selection_visible && !self.organizer_tasks {
+                                                if sidebar_selection == SidebarSelection::Notes {
                                                     text
                                                 } else {
                                                     muted
@@ -33972,12 +35769,12 @@ impl Render for Workspace {
                                     .gap(px(8.))
                                     .rounded(px(6.))
                                     .cursor_pointer()
-                                    .text_color(if organizer_selection_visible && self.organizer_tasks {
+                                    .text_color(if sidebar_selection == SidebarSelection::Tasks {
                                         text
                                     } else {
                                         Palette::color(&p.fg).opacity(0.78)
                                     })
-                                    .when(organizer_selection_visible && self.organizer_tasks, |row| {
+                                    .when(sidebar_selection == SidebarSelection::Tasks, |row| {
                                         row.bg(sidebar_active)
                                     })
                                     .hover(|row| row.bg(sidebar_hover))
@@ -33998,7 +35795,7 @@ impl Render for Workspace {
                                             .justify_center()
                                             .child(sidebar_glyph(
                                                 SidebarGlyph::TodoCheck,
-                                                if organizer_selection_visible && self.organizer_tasks {
+                                                if sidebar_selection == SidebarSelection::Tasks {
                                                     text
                                                 } else {
                                                     muted
@@ -34174,12 +35971,12 @@ impl Render for Workspace {
                                     .gap(px(8.))
                                     .rounded(px(6.))
                                     .cursor_pointer()
-                                    .text_color(if self.theme_picker_open {
+                                    .text_color(if sidebar_selection == SidebarSelection::Settings {
                                         text
                                     } else {
                                         muted
                                     })
-                                    .when(self.theme_picker_open, |row| {
+                                    .when(sidebar_selection == SidebarSelection::Settings, |row| {
                                         row.bg(sidebar_active)
                                     })
                                     .hover(|row| row.bg(sidebar_hover))

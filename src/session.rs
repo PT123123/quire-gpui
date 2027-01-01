@@ -2,6 +2,7 @@
 use anyhow::{Context, Result, bail};
 use quire_core::{
     core::{
+        board::BoardCatalog,
         command::{self, Command},
         database::{
             DatabaseCatalog, DatabaseDraft, DatabaseId, PropertyId, RecordId, View, ViewId,
@@ -93,6 +94,10 @@ pub struct Session {
     pub repo: Arc<SqliteRepository>,
     pub attachments: BTreeMap<u64, Attachment>,
     pub organizer: OrganizerCatalog,
+    /// Shared page boards, loaded whole like the organizer. The shells mutate
+    /// them only through the core catalog so the change stream and the sync
+    /// revisions describe the same event.
+    pub boards: BoardCatalog,
     pub databases: DatabaseCatalog,
     attachment_store: AttachmentStore,
     next_attachment_id: u64,
@@ -152,6 +157,13 @@ fn snap_left(text: &str, byte: usize) -> usize {
         .take_while(|(start, _)| *start <= byte)
         .last()
         .map_or(0, |(start, _)| start)
+}
+
+fn board_now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
 }
 
 fn resolve_organizer_note(
@@ -704,6 +716,7 @@ impl Session {
             .saturating_add(1)
             .max(1);
         let attachment_store = AttachmentStore::for_db(Some(path));
+        let boards = BoardCatalog::from_persisted(loaded.boards.clone());
         let mut pages = loaded.pages.clone();
         pages.sort_by_key(|p| p.order);
         let selected = restored_current
@@ -771,6 +784,7 @@ impl Session {
             repo,
             attachments,
             organizer,
+            boards,
             databases,
             attachment_store,
             next_attachment_id,
@@ -798,6 +812,8 @@ impl Session {
         // pre-fix library has: children that only exist in the tree get the
         // body row Notion would have drawn. The marker inside makes it once.
         session.backfill_page_body_blocks();
+        let board_device = session.sync_self_info().id;
+        session.boards.set_device(&board_device);
         // Startup runs before the event loop, not in render or a keystroke handler.
         session.persistence.force_flush()?;
         Ok(session)
@@ -3359,6 +3375,9 @@ impl Session {
         self.end_typing();
         self.document.drop_page(template_id);
         self.pages.retain(|page| page.id != template_id);
+        if let Some(board) = self.boards.board_for_page(template_id).map(|board| board.uuid.clone()) {
+            self.boards.delete_board(&board);
+        }
         self.persistence
             .record(vec![Change::PageDeleted { id: template_id }]);
         true
@@ -3916,8 +3935,8 @@ impl Session {
         use quire_core::{
             core::database::{CellValue, DatabaseId, PropertyId, PropertyKind},
             services::sync::model::{
-                self, SAttachment, SBlock, SNote, SPage, SRecord, STask, STaskList, SValue,
-                SyncSnapshot,
+                self, SAttachment, SBlock, SBoard, SBoardEdge, SBoardNode, SNote, SPage, SRecord,
+                STask, STaskList, SValue, SyncSnapshot,
             },
         };
         let me = self.sync_self_info();
@@ -3951,6 +3970,20 @@ impl Session {
             )
             .collect::<HashSet<_>>();
         snapshot.blocks = shared_blocks.into_iter().map(SBlock::from).collect();
+        for board in self
+            .boards
+            .boards()
+            .iter()
+            .filter(|board| shared_page_ids.contains(&board.page))
+        {
+            snapshot.boards.push(SBoard::from(board));
+            snapshot
+                .board_nodes
+                .extend(board.nodes.iter().map(SBoardNode::from));
+            snapshot
+                .board_edges
+                .extend(board.edges.iter().map(SBoardEdge::from));
+        }
         snapshot.databases = model::catalog_schema(&self.databases);
         for database in &mut snapshot.databases {
             let records = self.repo.records_of(DatabaseId(database.id))?;
@@ -4018,6 +4051,7 @@ impl Session {
     /// rows the merge may have replaced.
     fn reload_in_memory(&mut self) -> anyhow::Result<()> {
         let loaded = self.repo.load()?;
+        let board_device = self.boards.device().to_owned();
         let organizer = self.repo.load_organizer()?;
         let databases = self.repo.load_databases()?;
         let attachments = self
@@ -4057,6 +4091,8 @@ impl Session {
         self.document = document;
         self.pages = pages;
         self.organizer = organizer;
+        self.boards = BoardCatalog::from_persisted(loaded.boards.clone());
+        self.boards.set_device(&board_device);
         self.databases = databases;
         self.attachments = attachments;
         self.next_attachment_id = next_attachment_id;
@@ -4401,6 +4437,7 @@ impl Session {
             .chain(template_pages)
             .collect();
         base.blocks = merged.blocks.iter().map(|block| block.to_core()).collect();
+        base.boards = merged.board_rows();
         self.repo
             .replace_all(&base)
             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
@@ -4557,6 +4594,116 @@ impl Session {
             id: self.page.id,
             locked,
         }]);
+    }
+
+    // ─── shared page boards ────────────────────────────────────────────────
+    //
+    // The catalog carries the invariants and revisions; this is only the one
+    // writer funnel. Every successful mutation records the catalog's exact
+    // changes, so a board write goes through the same persistence queue as the
+    // document and the organizer.
+
+    pub fn create_board_for_page(&mut self, page: PageId) -> bool {
+        if !self
+            .pages
+            .iter()
+            .any(|candidate| candidate.id == page && !candidate.template)
+        {
+            return false;
+        }
+        let Some(changes) = self.boards.create_board(page, board_now_millis()) else {
+            return false;
+        };
+        self.persistence.record(changes);
+        true
+    }
+
+    pub fn board_delete(&mut self, board: &str) -> bool {
+        let Some(changes) = self.boards.delete_board(board) else {
+            return false;
+        };
+        self.persistence.record(changes);
+        true
+    }
+
+    pub fn board_add_node(
+        &mut self,
+        board: &str,
+        page: PageId,
+        shape: quire_core::core::board::BoardShape,
+    ) -> bool {
+        if !self.pages.iter().any(|candidate| candidate.id == page && !candidate.template) {
+            return false;
+        }
+        let Some(changes) = self
+            .boards
+            .add_node(board, page, shape, None, board_now_millis())
+        else {
+            return false;
+        };
+        self.persistence.record(changes);
+        true
+    }
+
+    pub fn board_remove_node(&mut self, board: &str, node: &str) -> bool {
+        let Some(changes) = self.boards.remove_node(board, node) else {
+            return false;
+        };
+        self.persistence.record(changes);
+        true
+    }
+
+    pub fn board_move_node(&mut self, board: &str, node: &str, col: u32, row: u32) -> bool {
+        let Some(changes) = self
+            .boards
+            .move_node(board, node, col, row, board_now_millis())
+        else {
+            return false;
+        };
+        self.persistence.record(changes);
+        true
+    }
+
+    pub fn board_set_shape(
+        &mut self,
+        board: &str,
+        node: &str,
+        shape: quire_core::core::board::BoardShape,
+    ) -> bool {
+        let Some(changes) = self
+            .boards
+            .set_shape(board, node, shape, board_now_millis())
+        else {
+            return false;
+        };
+        self.persistence.record(changes);
+        true
+    }
+
+    pub fn board_set_edge(
+        &mut self,
+        board: &str,
+        from: &str,
+        to: &str,
+        dashed: bool,
+        arrow: bool,
+    ) -> bool {
+        let Some(changes) = self
+            .boards
+            .set_edge(board, from, to, dashed, arrow, board_now_millis())
+        else {
+            return false;
+        };
+        self.persistence.record(changes);
+        true
+    }
+
+    pub fn board_remove_edge(&mut self, board: &str, edge: &str) -> bool {
+        let Some(changes) = self.boards.remove_edge(board, edge) else {
+            return false;
+        };
+        self.persistence.record(changes);
+        true
     }
 
     pub fn set_sync_source(&mut self, id: BlockId, source: Option<BlockId>) -> bool {
@@ -6820,6 +6967,17 @@ impl Session {
                 self.persistence.record(changes);
             }
             self.document.drop_page(*page_id);
+            // The board belongs to its page. Its in-memory row has to leave at
+            // the same time as the page; SQLite's owner FK removes the stored
+            // row through the same PageDeleted batch. Nodes on *other* boards
+            // that pointed at this page stay as dangling links by design.
+            if let Some(board) = self
+                .boards
+                .board_for_page(*page_id)
+                .map(|board| board.uuid.clone())
+            {
+                self.boards.delete_board(&board);
+            }
         }
         self.pages.retain(|page| !subtree.contains(&page.id));
         let recent = self
@@ -7923,9 +8081,20 @@ mod tests {
     #[test]
     fn sync_export_carries_pages_blocks_database_rows_and_organizer() -> Result<()> {
         use quire_core::core::database::{CellValue, PropertyKind};
+        use quire_core::core::board::BoardShape;
 
         let scratch = quire_core::testing::ScratchDir::new("gpui-sync-export");
         let mut session = Session::open(&scratch.path().join("sync.db"))?;
+        let board_owner = session.page.id;
+        let board_target = session.create_page(None);
+        assert!(session.create_board_for_page(board_owner));
+        let board_uuid = session
+            .boards
+            .board_for_page(board_owner)
+            .unwrap()
+            .uuid
+            .clone();
+        assert!(session.board_add_node(&board_uuid, board_target, BoardShape::Diamond));
         let note = session.create_note();
         session.update_note_editor(note, "sync note".into(), "body".into(), vec![]);
         let task = session.create_task("sync task".into());
@@ -7959,6 +8128,15 @@ mod tests {
         assert!(database.records.iter().any(|row| row.id == record.0));
         assert!(snapshot.notes.iter().any(|row| row.id == note.0));
         assert!(snapshot.tasks.iter().any(|row| row.id == task.0));
+        assert!(
+            snapshot
+                .boards
+                .iter()
+                .any(|row| row.page == board_owner.0 && row.uuid == board_uuid)
+        );
+        assert!(snapshot.board_nodes.iter().any(|row| {
+            row.page == board_target.0 && row.shape == "diamond" && row.board == board_uuid
+        }));
         let attachment_id = match session.repo.cell(record, files)? {
             CellValue::Items(ids) if ids.len() == 1 => ids[0].parse::<u64>().unwrap(),
             value => panic!("unexpected files cell: {value:?}"),
@@ -8151,6 +8329,70 @@ mod tests {
                 .iter()
                 .any(|page| page.id == *id && page.template)
         }));
+        Ok(())
+    }
+
+    #[test]
+    fn sync_merge_applies_a_newer_remote_board_node_and_reloads_the_catalog() -> Result<()> {
+        use quire_core::core::board::BoardShape;
+
+        let scratch = quire_core::testing::ScratchDir::new("gpui-sync-board");
+        let path = scratch.path().join("sync.db");
+        let mut session = Session::open(&path)?;
+        let owner = session.page.id;
+        let target = session.create_page(None);
+        assert!(session.create_board_for_page(owner));
+        let board = session.boards.board_for_page(owner).unwrap().uuid.clone();
+        assert!(session.board_add_node(&board, target, BoardShape::Rectangle));
+        let mut remote = session.sync_export()?;
+        remote.device_id = "remote-board-device".into();
+        remote.device = "Remote board".into();
+        let node = remote
+            .board_nodes
+            .iter_mut()
+            .find(|node| node.page == target.0)
+            .unwrap();
+        node.shape = "circle".into();
+        node.rev = "9999999999999-remote-board-device".into();
+        let peer = quire_core::services::sync::engine::PeerRecord {
+            id: remote.device_id.clone(),
+            name: remote.device.clone(),
+            kind: "android".into(),
+            ip: "127.0.0.1".into(),
+            port: quire_core::services::sync::SYNC_PORT,
+            paired: true,
+            last_seen: 0,
+            last_sync: String::new(),
+        };
+
+        session.sync_apply_remote(&remote, &[], &peer)?;
+        assert_eq!(
+            session
+                .boards
+                .board_for_page(owner)
+                .unwrap()
+                .nodes
+                .iter()
+                .find(|node| node.page == target)
+                .unwrap()
+                .shape,
+            BoardShape::Circle
+        );
+        drop(session);
+        let reopened = Session::open(&path)?;
+        assert_eq!(
+            reopened
+                .boards
+                .board_for_page(owner)
+                .unwrap()
+                .nodes
+                .iter()
+                .find(|node| node.page == target)
+                .unwrap()
+                .shape,
+            BoardShape::Circle,
+            "the merged board must be written through replace_all and reloaded"
+        );
         Ok(())
     }
 

@@ -1,4 +1,4 @@
-﻿# GPUI 复刻实施计划
+# GPUI 复刻实施计划
 
 状态：GPUI 主要功能、同步/MCP 和隔离兼容回归已接通，Release 包已刷新。GPUI `b745d36` 与 Slint `9112467` 的同机性能基线已记录在 `docs/DELIVERY-STATUS.md` 第二百七十七轮；按用户要求，待本轮功能收尾后以最终代码重测。全量真人窗口验收、DPI/IME、真实设备网络和逐项视觉场景仍未关闭；以下阶段不是工时承诺，按阶段推进。
 
@@ -150,3 +150,11 @@ P5 整理区已新增笔记/任务 JSON 指令面板和行菜单；链接编辑�
 
 - 按用户要求把 ← → 从顶栏搬到右栏顶部，与面包屑合成内容导航条：顶栏只剩侧栏开关和拖动区；30×30 字体箭头、1px×16 竖线与面包屑分组、禁用态保留占位、hover 与 tooltip、Alt+←/→ 和鼠标侧键共用同一历史；前进可用性来自新增 `NavigationHistory::peek_forward`；历史步进时内容区 150ms 定向滑入淡入，从设置页按箭头离开会先关设置。
 - 验证：fmt 通过；bin 151 项串行全绿（新增 `the_content_navigation_arrows_walk_the_page_history`、`the_content_navigation_bar_follows_the_ui_scale`，扩展 `peeking_back_matches_going_back`，`the_title_bar_window_buttons_are_the_systems_and_close_saves_first` 同步改断顶栏只剩开关）；release 构建通过；隔离新库 `--smoke-test` 退出码 0（71 个检查点，测试库已删除）；随 0.1.50 出包到 `C:\workshop\quire-gpui-0.1.50`，旧 0.1.49 经 WM_CLOSE 落盘后结束，新实例已启动。PrintWindow 实拍（界面缩放 150%，1536×864）确认顶栏只有侧栏开关，内容导航条 `[←][→] │ 工作区 › 笔记` 在侧栏右侧 18px 处，空历史时两条箭头保留占位并变暗；hover 与 tooltip 外观未验证。详见 `docs/DIFFERENCES.md` 第一条。
+
+### 当前执行记录（2027-01-02）
+
+- 新增页面级画板（新功能，不引入 WebView）：参考 Quiet.md 的 Excalidraw 画板“节点关联页面、关系画线”的意图，但不搬它的逐节点宽高、旋转、粗糙手绘、颜色/填充等控制。初版把画板 JSON 放进 GPUI settings 只够原型；按 2027-01-02 的跨端要求已下沉到 `quire-core`：模型、行级变更、SQLite 迁移、同步合并均归 core，GPUI 的 `src/board.rs` 只剩固定 px 尺寸（方 176×72、圆 116×116、菱形 112×112）和边线几何。节点只存 target page、形状与整数网格槽位；文字实时读取目标页标题，删除节点时连同其关系一起删除。
+- 入口在文档顶栏的“画板”按钮。画板内容经 `Session::{create_board_for_page, board_add_node, board_move_node, board_set_shape, board_set_edge, …}` 写 core 的 `boards/board_nodes/board_edges`；本地只保留 `gpui.board.view.<page>` 这一显示偏好。没有本地偏好但 core 里已有画板时默认打开画板，所以手机创建的画板桌面也能直接看到。画板视图含添加页面、三种形状、连线（点源节点→工具栏“连线”→点目标节点）、虚线/箭头开关、删除；拖动节点吸附网格，不能堆叠，Esc 取消连线/选择，Delete/Backspace 删除所选。页面锁定时仅可查看和跳转。
+- 验证（画板跨端存储，2027-01-02）：core `board` 模型/同步合并/迁移与 SQLite 测试、GPUI 几何测试、GPUI board 入口与交互测试、GPUI sync export/apply 测试、Compose bridge board 往返测试与 Kotlin board wire model 测试通过；Compose debug APK 成功编出。GPUI 仍用隐藏 runner 运行。最终的完整套件数字见 `docs/DELIVERY-STATUS.md` 本轮记录；当前 core 与两套 Cargo 依赖暂以本地 `[patch]` 指向未推送的 `quire-core`，提交/发布前必须先落 core 再改两端的 rev pin。
+- 用户反馈两处任务区问题（2027-01-02）：选中“任务”后侧栏仍高亮上一篇文档；工具栏“搜索任务”“＋ 新建任务”“排序：手动顺序”“批量操作指令”“平铺”“＋清单”“多选”等仍是文字 chip。修复：侧栏选中态改由当前可见区域唯一决定（`SidebarSelection`），不再被文档编辑器的残留焦点劫持；整理区打开时页面树与收藏不再高亮。任务与笔记的工具栏、批量操作、看板列“添加任务”和回收站行的“恢复/彻底删除”改为 28×28 图标按钮，文案移入悬停 tooltip，动态状态（排序方式、全选/取消全选、多选/取消多选）随 tooltip 更新；“已选 N 项”保留为状态文本。验证：新增 `the_sidebar_selection_follows_the_visible_area_not_focus`、`the_task_toolbar_actions_are_compact_icon_buttons` 通过，另跑笔记多选行、笔记/任务搜索、侧栏头部等定向回归共 6 项通过；完整 bin 套件 157 过 / 6 失败，失败项仍是改动前已有的块拖选/导轨断言；隔离 `%TEMP%` 库 1280×800 深色实窗确认“任务”高亮、“未命名”页不高亮，任务详情打开时标题栏 5 个图标不折行，多选后 6 个标题栏图标与批量操作图标条正常显示，悬停显示“排序：手动顺序”“完成所选任务”等提示；debug 构建通过，未发布、未提交、未 bump 版本。
+- 测试弹控制台窗口（2027-01-02，用户反馈每条测试都弹 cmd、抢占窗口焦点）：GPUI 测试本身用 headless `TestPlatform`，弹的是每条 `cargo test` 自己的控制台；此前逐条循环跑 6 个定向测试就会产生 6 个可见控制台。新增 `tools/run-tests-hidden.ps1`：用一个隐藏的 cargo 进程执行，异步收 stdout/stderr，透传退出码；`just test` 走同一入口；`AGENTS.md` 写入“不要逐条直接 `cargo test`”。另外把 `system_palette_id` 的 `reg query` 补上 `CREATE_NO_WINDOW`，避免任何测试/应用路径再拉起可见控制台。验证：通过隐藏入口跑 `the_sidebar_selection_follows_the_visible_area_not_focus` 通过且 `EXIT=0`；运行前后用 CUA 看可见窗口列表均无 cmd/powershell/terminal/conhost；全量 bin 走同一入口 155 过 / 8 失败（6 项原有块拖选/导轨 + 2 项并行画板重构尚未收口的画板测试，本次未改画板）。

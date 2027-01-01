@@ -4,6 +4,11 @@ set shell := ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Co
 default:
     @just --list
 
+# Run headless tests in one hidden process; no console window is opened or
+# activated. Pass -Filter <name>, -Target lib|all, or -NoRun as needed.
+test *args:
+    @powershell -NoProfile -ExecutionPolicy Bypass -File tools/run-tests-hidden.ps1 {{args}}
+
 # The door this shell was missing: bump the patch in Cargo.toml (and the
 # quire-gpui entry in Cargo.lock), build the release exe with --locked, commit
 # and push the bump as its own `chore(release): <version>`, then put the

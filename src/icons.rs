@@ -197,6 +197,22 @@ const ICONS: &[(&str, &str)] = &[
         "icons/undo.svg",
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M4.8 7.2H11C13.1 7.2 14.7 8.8 14.7 10.8C14.7 12.8 13.1 14.4 11 14.4H7.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M7.4 4.2L4.3 7.2L7.4 10.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
     ),
+    (
+        "icons/board.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="2.25" y="2.5" width="5" height="4" rx="1" stroke="currentColor" stroke-width="1.35"/><rect x="10.75" y="2.5" width="5" height="4" rx="1" stroke="currentColor" stroke-width="1.35"/><rect x="6.5" y="11.5" width="5" height="4" rx="1" stroke="currentColor" stroke-width="1.35"/><path d="M7.25 4.5H10.75M4.5 6.5L8 11.5M13.5 6.5L10 11.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/sort.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M6.25 14.25V3.75M3.5 6.5L6.25 3.75L9 6.5M11.75 3.75V14.25M9 11.5L11.75 14.25L14.5 11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/check-square.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="2.75" y="2.75" width="12.5" height="12.5" rx="2.2" stroke="currentColor" stroke-width="1.4"/><path d="M5.75 9.25L8 11.5L12.25 6.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/terminal.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="2.25" y="3" width="13.5" height="12" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M5.75 7L8.25 9L5.75 11M9.75 11.25H12.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
 ];
 
 /// In-memory asset source for the app and the UI test harness alike.

@@ -2154,3 +2154,34 @@
 - 根因：0.1.37 删除速记窗内小票后，唯一回执落在主窗口右下角的 workspace toast；Alt+N 唤出速记时主窗口通常隐藏在托盘，用户看不到任何反馈。
 - 修复：速记小窗提交后保持 900ms 在窗内显示唯一的“已发送 / 笔记已保存到列表”小票再自动关闭，同时不再触发主窗口 toast，避免重叠；提交时释放窗口句柄以便立即再次 Alt+N。
 - 验证：`cargo test --locked --bin quire-gpui quick_note_popup -- --nocapture` 通过（1 passed）；已随 0.1.51 发版、未触碰真实用户库。
+
+## 2027-01-02：页面画板（Quiet.md 精简移植）
+
+- 用户要求 GPUI 支持 Quiet.md 的画板，但去掉可自定义尺寸/花哨属性：节点固定大小，节点文字对应页面跳转，形状支持方形/圆形/菱形，关系支持实线/虚线/箭头。对照官方 `s1dashu/quiet-md` 安装来源与 `crates/core/src/board_model` 的 Excalidraw 模型，只迁移“节点=页面、关系=线”的语义，未复制 Excalidraw 的宽高/角度/颜色/粗糙度等字段。
+- 初版将整个画板以 JSON 写入 `gpui.board.data.<page>` 的 settings 路径，只适合单机原型；按用户“手机也要用同一套数据”的要求已下沉到 `quire-core`（core ADR-0008）：UUID 标识的 board/node/edge 行、行级 `Change`、SQLite schema v31、同步快照 v5 与按节点/边的修订合并。GPUI 的 `src/board.rs` 现在只保留固定 px 形状尺寸和边线几何；节点只含 target page、形状、网格槽位，边只含两个节点 UUID 和 dashed/arrow。`src/view.rs` 的入口、工具栏、拖动吸附、连线/样式、删除、页面选择器和双击跳转保留，且写操作全部改走 core 的 board catalog。
+- 交互边界：点击节点选中；拖到另一空格移动一格；双击节点或“打开页面”跳转；工具栏“连线”后点目标节点建边；“虚线”“箭头”相互独立；删除节点会级联删除相关边；锁定页只读。节点文字实时从页面列表取标题，页面不存在时显示“页面已删除”。
+- 验证：core 的 board 模型/同步合并/SQLite 级联测试、GPUI 的几何与 2 项视图门、GPUI sync export/apply 测试均覆盖 core 存储；GPUI 2 项视图门仍覆盖入口、页面选择器、固定渲染尺寸、换形、拖动、建边、样式持久化、工具栏跳转和双击跳转。用隔离 `%TEMP%` 库在 1280×800 深色窗口实拍过初版画板；core 迁移后的真窗复验与最终全量数字见下文 2027-01-02“画板存储下沉”条。
+
+## 2027-01-02：任务区侧栏选中态与图标化操作栏
+
+- 用户反馈 GPUI 点击“任务”后侧栏仍高亮文档页。根因是整理区高亮把“文档块输入是否聚焦”当成条件（点击任务不会转移键盘焦点），而页面树/收藏只按当前页 id 高亮，没有让位给整理区。现在由 `Workspace::sidebar_selection()` 按当前可见的页面/笔记/任务/设置唯一决定高亮，整理区打开（含任务详情、多选）时页面树与收藏不再保留高亮；设置页覆盖整理区时只有“设置”亮。
+- 任务/笔记工具栏及批量条、看板列的“＋ 添加任务”、回收站的“恢复/彻底删除”改为固定 28×28 图标按钮；新增 `sort`、`check-square`、`terminal` 三个内嵌图标。悬停 tooltip 保留原文字与当前排序模式；“已选 N 项”作为非按钮状态文本保留，多选/批量完成不再丢失数量反馈。标题栏图标间距收紧，详情打开时 5 个标题栏图标保持同排。
+- 验证：`the_sidebar_selection_follows_the_visible_area_not_focus`、`the_task_toolbar_actions_are_compact_icon_buttons` 通过，笔记多选行、笔记/任务搜索、侧栏头部等定向回归合计 6 项通过；完整 bin 套件 157 过 / 6 失败，失败项均为改动前已有的块拖选/导轨断言；隔离库 1280×800 深色真窗核对侧栏高亮切换、图标排布与悬停提示（“排序：手动顺序”“完成所选任务”）；debug 构建通过。未发布、未提交、未 bump 版本。
+
+## 2027-01-02：测试不再弹控制台窗口
+
+- 用户反馈逐条测试都弹 cmd、导致正在用的窗口反复失去焦点。根因是 `cargo.exe` 是控制台程序，逐条从 GUI shell 启动时每个进程都会有自己的控制台窗口；GPUI 的测试本身走 headless `TestPlatform`，不创建真实窗口。
+- 修复：新增 `tools/run-tests-hidden.ps1`，用单个隐藏的 cargo 进程跑测试，异步读取 stdout/stderr 并原样透传退出码；新增 `just test` 入口；`AGENTS.md` 写入测试统一走该入口的约定。`system_palette_id` 的 Windows `reg query` 增加 `CREATE_NO_WINDOW`，应用和测试都不再产生控制台子窗口。
+- 验证：用隐藏入口跑 `the_sidebar_selection_follows_the_visible_area_not_focus` 通过、`EXIT=0`；运行前后 CUA 可见窗口列表都没有 cmd/powershell/terminal/conhost。全量 bin 经同一入口 155 过 / 8 失败（6 项原有块拖选/导轨 + 2 项并行画板重构中未收口的画板测试）。本次未改画板相关实现，也未读取真实用户库。
+
+## 2027-01-02：画板存储下沉到 quire-core（跨端）
+
+- 用户指出手机也要实现画板，先 Compose、后 iOS；前一版把整张图写在 GPUI settings 的 JSON 只够单机原型。依据 core ADR-0008，画板成为 `quire-core::core::board` 的一等共享实体：board/node/edge 三张 UUID 行表，节点只含目标页、形状、整数网格槽，边只含两个节点 UUID、dashed、arrow；渲染 px/dp 不进入 core 或数据库。每个节点/边带与 organizer 相同的 `(millis, device)` 修订，同步可按行合并两端分别改的节点；owner page 是级联外键，target page 故意不做外键（删除后仍能显示“页面已删除”）。
+- SQLite migration 31（`CURRENT_VERSION = 31`）、`PersistedState.boards`、行级 `Change`（BoardCreated/Deleted、BoardNodeSet/Deleted、BoardEdgeSet/Deleted）和 `Repository` 的 load/apply/replace_all 都已接入；三个新表进 `check_schema` 与 REPLAYABLE 修复路径。同步模型升至 `SNAPSHOT_VERSION = 5`，三组集合不带 serde 默认，旧端会拒绝对话而不是把它们当删除；合并按 UUID/修订并让 owner/target 跟随 page renumber。
+- GPUI 删除 `gpui.board.data.<page>` 的读取/写入与旧模型；`src/board.rs` 只余固定 px 几何与命中；`Session.boards` 加载 core catalog，视图层所有增删改边都走 `create_board_for_page/board_add_node/...`（persist 队列与 core 变更一致）。本地只保留 `gpui.board.view.<page>`；本机没有该偏好但 core 已有画板时默认打开画板，因此手机建的画板桌面也可见。DELETE/保留页与模板处理同步更新了 in-memory catalog。
+- Compose 已接入同一 catalog：`ui/Board.kt` 固定 dp 画布（边先画、形状与文字后画）、页面选择器、点选/拖动吸附、连线、虚线/箭头、删除、打开页面、本机文档切换；bridge 新增 board 请求并投影当前页 `board`，节点标题实时解析；sync export/import 带三组 board 集合。Compose 的 `SNAPSHOT_VERSION` 也是 5。
+- 依赖接线尚未提交/推送：本地 core 是未发布源码，GPUI 的 `Cargo.toml` 与 Compose 的 `rust/Cargo.toml` 暂时用 `[patch."https://github.com/PT123123/quire-core.git"]` 指向 sibling checkout；提交和发布前必须先把 core 的变更推到 origin，再把两端的 git rev pin 移到那个提交并删掉 patch。当前没有自动提交、推送、出包、装机或替换运行中的实例。
+- 验证（2027-01-02）：
+  - core：`cargo test --all-targets` 333 lib + 20 backup + 3 board + 9 find + 70 markdown + 18 search + 52 storage 通过；board revision/sync 合并/迁移/owner 与 target 级联测试覆盖；9+2 ignored 为原有探针。
+  - GPUI：隐藏 runner `-Target lib` 80 项全过（含 board 几何 4、sync export board、remote board apply、79 个其余）；`-Target bin` 串行（`RUST_TEST_THREADS=1`）163 项中 157 过 / 6 失败，失败全是改动前已有的跨块拖选/导轨断言；并行跑时另有 2 项共享 UI 缩放/布局测试互相干扰但单独运行通过，因此以串行数字为准。debug 窗口曾在隔离库上实拍过初版画板，迁移后尚未再做真窗视觉。
+  - Compose：bridge `cargo test --lib` 25 项、`cargo test --test session_test` 39 项全过（含画板 bridge 往返：创建、加两节点、建边、移动、flush、重开、删除节点级联删边）；`:app:testDebugUnitTest` 通过（新增 `BoardModelTest`）；`:app:assembleDebug` 成功，cargo-ndk arm64-v8a 编入新 bridge。未安装到实体设备，触摸拖动手感/视觉密度未验证。
