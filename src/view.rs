@@ -1113,6 +1113,21 @@ fn repeat_label(repeat: Repeat) -> &'static str {
     }
 }
 
+fn color_kind_label(color: ColorKind) -> &'static str {
+    match color {
+        ColorKind::Default => "默认",
+        ColorKind::Gray => "灰色",
+        ColorKind::Brown => "棕色",
+        ColorKind::Orange => "橙色",
+        ColorKind::Yellow => "黄色",
+        ColorKind::Green => "绿色",
+        ColorKind::Blue => "蓝色",
+        ColorKind::Purple => "紫色",
+        ColorKind::Pink => "粉色",
+        ColorKind::Red => "红色",
+    }
+}
+
 fn database_kind_label(kind: quire_core::core::database::PropertyKind) -> &'static str {
     use quire_core::core::database::PropertyKind as Kind;
     match kind {
@@ -8982,6 +8997,99 @@ mod view_tests {
         assert_eq!(ids, vec![0, 1, 2, 3, 6, 4, 9]);
     }
 
+    #[gpui::test]
+    fn block_menu_conversion_keeps_the_blocks_text(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-block-convert-text");
+        let block = window.read(|app| workspace.read(app).session.blocks()[0].id);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.session.replace(block, "保留这段文字".into(), true);
+                this.sync_inputs(window, cx);
+                this.toggle_block_context_menu(block, (500., 300.), window, cx);
+            })
+        });
+        window.run_until_parked();
+        let convert = window
+            .debug_bounds(static_selector(format!(
+                "block-menu-action-{block:?}-0"
+            )))
+            .expect("the block menu exposes 转换为…");
+        window.simulate_click(center(convert), gpui::Modifiers::none());
+        window.run_until_parked();
+        let heading = window
+            .debug_bounds(static_selector(format!(
+                "block-menu-kind-{block:?}-{:?}",
+                super::SlashAction::Convert(BlockKind::Heading1)
+            )))
+            .expect("the convert submenu exposes 标题 1");
+        window.simulate_click(center(heading), gpui::Modifiers::none());
+        window.run_until_parked();
+        let state = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .document
+                .block(block)
+                .map(|block| (block.kind, block.text.clone()))
+        });
+        assert_eq!(
+            state,
+            Some((BlockKind::Heading1, "保留这段文字".to_owned())),
+            "turning an existing block into a heading must not clear its words"
+        );
+    }
+
+    #[gpui::test]
+    fn block_menu_background_picker_applies_a_named_color(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-block-background-color");
+        let block = window.read(|app| workspace.read(app).session.blocks()[0].id);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.session.replace(block, "有背景的块".into(), true);
+                this.sync_inputs(window, cx);
+                this.toggle_block_context_menu(block, (500., 300.), window, cx);
+            })
+        });
+        window.run_until_parked();
+        let background = window
+            .debug_bounds(static_selector(format!(
+                "block-menu-action-{block:?}-2"
+            )))
+            .expect("the block menu exposes 背景颜色");
+        window.simulate_click(center(background), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(
+            window
+                .read(|app| workspace.read(app).color_picker.is_some()),
+            "choosing 背景颜色 opens the picker instead of closing silently"
+        );
+        let yellow = ColorKind::Yellow;
+        let swatch = window
+            .debug_bounds(static_selector(format!(
+                "block-color-{block:?}-true-{}",
+                yellow.slot()
+            )))
+            .expect("the picker exposes a named yellow swatch");
+        window.simulate_click(center(swatch), gpui::Modifiers::none());
+        window.run_until_parked();
+        let state = window.read(|app| {
+            let this = workspace.read(app);
+            let block = this.session.document.block(block).unwrap();
+            (
+                block.background,
+                block.text.clone(),
+                this.color_picker.is_some(),
+            )
+        });
+        assert_eq!(
+            state.0,
+            ColorKind::Yellow,
+            "clicking the swatch changes the block background"
+        );
+        assert_eq!(state.1, "有背景的块");
+        assert!(!state.2, "applying a color closes the picker");
+    }
+
     #[test]
     fn overlay_origins_clamp_to_the_window_and_survive_tiny_windows() {
         // A click near the bottom-right keeps the 184×250 panel fully visible.
@@ -15024,38 +15132,78 @@ impl Workspace {
             .active
             .or_else(|| self.session.blocks().first().map(|b| b.id));
         if let Some(id) = target {
-            if kind == BlockKind::Database {
-                self.session.make_database(id, "新数据库".into());
-                self.sync_inputs(window, cx);
-                self.active = Some(id);
-                self.schedule_save(false, window, cx);
-                cx.notify();
-                return;
-            }
-            if kind == BlockKind::Page {
-                // Notion's "Turn into page": the line becomes a new subpage
-                // here, not a picker over pages that already exist. Its words
-                // become the new page's title.
-                let title = self
-                    .session
-                    .document
-                    .block(id)
-                    .map(|block| block.text.clone())
-                    .unwrap_or_default();
-                self.convert_to_child_page(id, title, window, cx);
-                return;
-            }
-            self.session.execute(Command::SetBlockType { id, kind });
-            if kind == BlockKind::Link {
-                // A link with no target is not finished: open its picker.
-                self.page_reference_picker = Some(id.0);
-            } else if self.page_reference_picker == Some(id.0) {
-                self.page_reference_picker = None;
-            }
+            self.change_block_kind_for(id, kind, window, cx);
+        }
+    }
+    /// Turn a block into another kind from the normal editing UI. Unlike the
+    /// slash popup, this path must never treat the block's words as a slash
+    /// filter: the text survives the type change (and becomes the title for
+    /// page / database conversions).
+    fn change_block_kind_for(
+        &mut self,
+        id: BlockId,
+        kind: BlockKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.composing(cx) || self.closing || self.session.page.locked {
+            return;
+        }
+        let Some(block) = self.session.document.block(id).cloned() else {
+            return;
+        };
+        if block.kind == kind {
+            return;
+        }
+        if matches!(kind, BlockKind::Image | BlockKind::File) {
+            self.pick_attachment(id, kind == BlockKind::Image, true, None, window, cx);
+            return;
+        }
+        if kind == BlockKind::Database {
+            let name = if block.text.trim().is_empty() {
+                "新数据库".to_owned()
+            } else {
+                block.text.trim().chars().take(80).collect()
+            };
+            self.session.make_database(id, name);
             self.sync_inputs(window, cx);
-            self.active = Some(self.first_child_editor(id, kind).unwrap_or(id));
-            self.restore_focus(window, cx);
+            self.active = Some(id);
             self.schedule_save(false, window, cx);
+            cx.notify();
+            return;
+        }
+        if kind == BlockKind::Page {
+            // Notion's "Turn into page": the line becomes a new subpage
+            // here, not a picker over pages that already exist. Its words
+            // become the new page's title.
+            self.convert_to_child_page(id, block.text, window, cx);
+            return;
+        }
+        self.session.execute(Command::SetBlockType { id, kind });
+        if kind == BlockKind::Link {
+            // A link with no target is not finished: open its picker.
+            self.page_reference_picker = Some(id.0);
+        } else if self.page_reference_picker == Some(id.0) {
+            self.page_reference_picker = None;
+        }
+        self.sync_inputs(window, cx);
+        self.active = Some(self.first_child_editor(id, kind).unwrap_or(id));
+        self.restore_focus(window, cx);
+        self.schedule_save(false, window, cx);
+    }
+    /// The block context menu's conversion rows are not the slash popup: they
+    /// carry an existing block, so preserve its text. Linked-database still
+    /// needs its existing target picker rather than a plain type change.
+    fn convert_block_from_menu(
+        &mut self,
+        id: BlockId,
+        action: SlashAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            SlashAction::Convert(kind) => self.change_block_kind_for(id, kind, window, cx),
+            SlashAction::LinkDatabase => self.open_linked_database_picker(id, window, cx),
         }
     }
     /// Both "Turn into 页面" and the "/页面" row land here: the line becomes a
@@ -16105,9 +16253,33 @@ impl Workspace {
                 self.block_color_focus_return = window.focused(cx);
             }
             // The picker replaces the block menu at the spot the menu opened.
-            self.color_picker_at = self.block_menu_at;
+            let scale = quire_gpui::ui_scale::get();
+            let bounds = window.bounds().size;
+            let height = menu_height(ColorKind::ALL.len(), 0) + 37.;
+            self.color_picker_at = (
+                self.block_menu_at.0.clamp(
+                    0.,
+                    (f32::from(bounds.width) / scale - MENU_WIDTH).max(0.),
+                ),
+                self.block_menu_at.1.clamp(
+                    0.,
+                    (f32::from(bounds.height) / scale - height).max(0.),
+                ),
+            );
             self.color_picker = Some((id, background));
-            self.block_color_selection = 0;
+            self.block_color_selection = self
+                .session
+                .document
+                .block(id)
+                .map(|block| {
+                    if background {
+                        block.background.slot()
+                    } else {
+                        block.color.slot()
+                    }
+                })
+                .unwrap_or(0)
+                .clamp(0, ColorKind::ALL.len() as i32 - 1) as usize;
             window.focus(&self.block_color_focus);
         }
         cx.notify();
@@ -16413,7 +16585,7 @@ impl Workspace {
                             .nth(self.block_menu_selection - 1)
                         {
                             self.close_block_context_menu(window);
-                            self.select_slash_action(id, *action, window, cx);
+                            self.convert_block_from_menu(id, *action, window, cx);
                         }
                     }
                 }
@@ -32918,9 +33090,12 @@ impl Render for Workspace {
                             .id(SharedString::from(format!(
                                 "block-menu-kind-{menu_id:?}-{action:?}"
                             )))
+                            .debug_selector(move || {
+                                format!("block-menu-kind-{menu_id:?}-{action:?}")
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.close_block_context_menu(window);
-                                this.select_slash_action(menu_id, action, window, cx);
+                                this.convert_block_from_menu(menu_id, action, window, cx);
                             }))
                             .child(menu_glyph(glyph, false, &p))
                             .child(label.to_string())
@@ -33031,6 +33206,9 @@ impl Render for Workspace {
                                     .id(SharedString::from(format!(
                                         "block-menu-quick-{menu_id:?}-{kind:?}"
                                     )))
+                                    .debug_selector(move || {
+                                        format!("block-menu-quick-{menu_id:?}-{kind:?}")
+                                    })
                                     .flex_1()
                                     .h(px(30.))
                                     .flex()
@@ -33041,14 +33219,14 @@ impl Render for Workspace {
                                     .when(active, |tile| tile.bg(quick_active))
                                     .hover(move |tile| tile.bg(quick_hover))
                                     .when(active, |tile| tile.bg(quick_active))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.close_block_context_menu(window);
-                                        if this.session.document.block(menu_id).map(|b| b.kind)
-                                            != Some(kind)
-                                        {
-                                            this.select_slash_kind(menu_id, kind, window, cx);
-                                        }
-                                    }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.close_block_context_menu(window);
+                                if this.session.document.block(menu_id).map(|b| b.kind)
+                                    != Some(kind)
+                                {
+                                    this.change_block_kind_for(menu_id, kind, window, cx);
+                                }
+                            }))
                                     .child(crate::icons::icon(
                                         crate::icons::block_kind_icon_name(kind),
                                         16.,
@@ -33087,6 +33265,9 @@ impl Render for Workspace {
                             .id(SharedString::from(format!(
                                 "block-menu-action-{menu_id:?}-{action}"
                             )))
+                            .debug_selector(move || {
+                                format!("block-menu-action-{menu_id:?}-{action}")
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.run_block_context_action(menu_id, action, window, cx);
                             }))
@@ -33120,6 +33301,7 @@ impl Render for Workspace {
                     0,
                     menu_row(self.block_menu_selection == 0, false, &p)
                         .id(SharedString::from(format!("block-menu-back-{menu_id:?}")))
+                        .debug_selector(move || format!("block-menu-back-{menu_id:?}"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.block_menu_open = Some((menu_id, BlockMenuMode::Actions));
                             this.block_menu_selection = 0;
@@ -33134,6 +33316,7 @@ impl Render for Workspace {
                 "block-menu-enter",
                 menu_panel(&p)
                     .id("block-context-menu-overlay")
+                    .debug_selector(|| "block-context-menu-overlay".to_owned())
                     .absolute()
                     .left(px(self.block_menu_at.0))
                     .top(px(self.block_menu_at.1))
@@ -33149,50 +33332,87 @@ impl Render for Workspace {
             )
         });
         let color_picker_overlay = self.color_picker.map(|(picker_id, background)| {
-            div()
+            let current = self
+                .session
+                .document
+                .block(picker_id)
+                .map(|block| {
+                    if background {
+                        block.background
+                    } else {
+                        block.color
+                    }
+                })
+                .unwrap_or(ColorKind::Default);
+            menu_panel(&p)
                 .id("block-color-picker-overlay")
+                .debug_selector(|| "block-color-picker-overlay".to_owned())
                 .absolute()
                 .left(px(self.color_picker_at.0))
                 .top(px(self.color_picker_at.1))
                 .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
                     this.dismiss_color_picker_after_mouse_down(picker_id, background, window, cx)
-                    },
-                ))
-                .w(px(222.))
-                .flex()
-                .flex_wrap()
-                .gap(px(5.))
-                .p(px(7.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(Palette::color(&p.border))
-                .bg(Palette::color(&p.elevated))
-                .shadow_lg()
+                }))
+                .w(px(MENU_WIDTH))
                 .track_focus(&self.block_color_focus)
-                .children(ColorKind::ALL.into_iter().enumerate().map(|(slot, _)| {
-                    let slot = slot as i32;
+                .child(
+                    div()
+                        .px(px(10.))
+                        .h(px(24.))
+                        .flex()
+                        .items_center()
+                        .text_size(px(11.))
+                        .text_color(muted)
+                        .child(if background {
+                            "背景颜色"
+                        } else {
+                            "文字颜色"
+                        }),
+                )
+                .child(menu_rule(&p))
+                .children(ColorKind::ALL.into_iter().map(|color| {
+                    let slot = color.slot();
                     let swatch = if background {
                         self.palette.block_bg(slot)
                     } else {
                         self.palette.block_text(slot)
                     };
-                    div()
+                    menu_row(self.block_color_selection == slot as usize, false, &p)
                         .id(SharedString::from(format!(
                             "block-color-{picker_id:?}-{background}-{slot}"
                         )))
-                        .size(px(19.))
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(if self.block_color_selection == slot as usize {
-                            accent
-                        } else {
-                            Palette::color(&p.border)
+                        .debug_selector(move || {
+                            format!("block-color-{picker_id:?}-{background}-{slot}")
                         })
-                        .bg(swatch)
-                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.set_block_color(picker_id, background, slot, window, cx)
                         }))
+                        .child(
+                            div()
+                                .size(px(16.))
+                                .flex_none()
+                                .rounded(px(5.))
+                                .border_1()
+                                .border_color(if color == ColorKind::Default {
+                                    Palette::color(&p.border)
+                                } else {
+                                    swatch
+                                })
+                                .bg(swatch),
+                        )
+                        .child(if color == ColorKind::Default {
+                            if background {
+                                "无背景"
+                            } else {
+                                "默认文字"
+                            }
+                        } else {
+                            color_kind_label(color)
+                        })
+                        .when(current == color, |row| {
+                            row.child(div().flex_1())
+                                .child(crate::icons::icon("todo-check", 14., accent))
+                        })
                 }))
         });
         let page_context_overlay = self.page_context_menu.and_then(|(page_id, x, y)| {
