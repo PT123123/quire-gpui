@@ -397,6 +397,7 @@ enum SidebarGlyph {
     TodoCheck,
     ChevronRight,
     ChevronDown,
+    NewTask,
 }
 
 fn sidebar_glyph(glyph: SidebarGlyph, color: Hsla, size: Pixels) -> impl IntoElement {
@@ -470,6 +471,36 @@ fn sidebar_glyph(glyph: SidebarGlyph, color: Hsla, size: Pixels) -> impl IntoEle
                     path.move_to(point_at(4., 8.));
                     path.line_to(point_at(12., 16.));
                     path.line_to(point_at(20., 8.));
+                }
+                SidebarGlyph::NewTask => {
+                    // ZCode's new-task mark: a speech bubble with a tail at the
+                    // lower left and a plus punched through the middle. The
+                    // corners are rounded with short diagonal runs (gpui's
+                    // PathBuilder only takes a single control point per
+                    // curve_to, so a true arc is overkill at 18px).
+                    let corner = |path: &mut PathBuilder, x: f32, y: f32, cx: f32, cy: f32| {
+                        path.line_to(point_at(x, y));
+                        path.curve_to(point_at(cx, cy), point_at(x + (cx - x) * 0.4, y + (cy - y) * 0.4));
+                    };
+                    path = PathBuilder::stroke(px(1.7));
+                    path.move_to(point_at(7.5, 4.));
+                    path.line_to(point_at(17.5, 4.));
+                    corner(&mut path, 20., 4., 21.5, 6.5);
+                    path.line_to(point_at(21.5, 9.));
+                    corner(&mut path, 21.5, 15., 21.5, 16.5);
+                    path.line_to(point_at(19.5, 18.));
+                    path.line_to(point_at(9.5, 18.));
+                    path.line_to(point_at(5.5, 21.25));
+                    path.line_to(point_at(5.5, 18.));
+                    path.line_to(point_at(4.5, 18.));
+                    corner(&mut path, 1.5, 12., 1.5, 9.5);
+                    path.line_to(point_at(1.5, 6.5));
+                    corner(&mut path, 6.5, 4., 7.5, 4.);
+                    path.close();
+                    path.move_to(point_at(11.5, 8.25));
+                    path.line_to(point_at(11.5, 13.75));
+                    path.move_to(point_at(8.75, 11.));
+                    path.line_to(point_at(14.25, 11.));
                 }
             }
             path.build().expect("static sidebar glyph path")
@@ -4291,6 +4322,80 @@ mod view_tests {
         );
     }
 
+    /// GPUI mutes every `on_hover` while a drag is live: the listener reads
+    /// `is_hovered` as `!cx.has_active_drag() && …`. Without a pin the row that
+    /// owns the handle reports a leave on the first move of the drag, arms the
+    /// 120ms fade, and the chrome the pointer is holding disappears. The rail
+    /// has to survive the gesture and come back out only after the drop.
+    #[gpui::test]
+    fn the_rail_handle_survives_the_drag_it_started(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-block-rail-drag-hold");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let rows = seed_paragraphs(&workspace, window, &["拖我", "落点"]);
+        let (first, second) = (rows[0], rows[1]);
+        hover_row(window, first);
+        let handle = rail_bounds(window, "rail-handle", first)
+            .expect("the drag has to start from a handle that is there");
+
+        let grab = center(handle);
+        let first_row = row_bounds(window, first);
+        let second_row = row_bounds(window, second);
+        let target = point(
+            first_row.origin.x + px(30.),
+            second_row.origin.y + second_row.size.height / 2.,
+        );
+
+        window.simulate_mouse_down(grab, gpui::MouseButton::Left, gpui::Modifiers::none());
+        window.run_until_parked();
+        // Cross GPUI's 2px threshold, which is what puts a drag in flight.
+        window.simulate_mouse_move(
+            point(grab.x + px(8.), grab.y),
+            Some(gpui::MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        window.run_until_parked();
+        assert!(
+            window.read(|app| app.has_active_drag()),
+            "the gesture has to register as a drag for this gate to mean anything"
+        );
+        advance_past(window, MOTION_HOVER_SETTLE);
+        assert!(
+            window.read(|app| workspace.read(app).block_drag_origin == Some(first.0)),
+            "the source row has to stay pinned for the whole gesture"
+        );
+        assert!(
+            rail_bounds(window, "rail-handle", first).is_some(),
+            "the handle must not vanish out from under the pointer that grabbed it"
+        );
+
+        // Dragging onto the second row keeps the source handle mounted …
+        window.simulate_mouse_move(
+            target,
+            Some(gpui::MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        window.run_until_parked();
+        assert!(
+            rail_bounds(window, "rail-handle", first).is_some(),
+            "the pin holds all the way across the document"
+        );
+
+        // … and the drop releases it, with the row no longer under the pointer.
+        window.simulate_mouse_up(target, gpui::MouseButton::Left, gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(
+            window.read(|app| workspace.read(app).block_drag_origin.is_none()),
+            "the drop has to release the pin"
+        );
+        advance_past(window, MOTION_HOVER_SETTLE);
+        assert!(
+            window.read(|app| workspace.read(app).document_rail_exit.is_none()),
+            "the fade the release starts has to finish on its own"
+        );
+    }
+
     /// Opens the find bar the way Ctrl-F does.
     fn open_find(window: &mut gpui::VisualTestContext, workspace: &gpui::Entity<super::Workspace>) {
         window.update(|window, app| {
@@ -4696,88 +4801,119 @@ mod view_tests {
             .collect()
     }
 
+    /// The top bar's middle shows the page the user is on: a folder glyph and
+    /// the page title, with the organizer's sections named in its place. The
+    /// breadcrumb trail that used to sit here was removed with the old chrome
+    /// (ZCode-style top bar, user request); the page tree still holds the
+    /// parenting, so the title must track it.
     #[gpui::test]
-    fn the_breadcrumb_walks_the_page_chain_and_back(cx: &mut TestAppContext) {
-        let scratch = quire_core::testing::ScratchDir::new("gpui-breadcrumb-chain");
+    fn the_top_bar_names_the_current_page(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-top-bar-title");
         let db = scratch.path().join("quire.db");
         let (workspace, window) = mounted_workspace_at(cx, &db, false);
         window.run_until_parked();
-        let root_body = seed_paragraphs(&workspace, window, &["根页正文"])[0];
-        // The page's top row now always exists (undo/redo ride it too), so the
-        // trail appearing need not push the text down; the round-trip check
-        // below still proves the row comes back to its resting height.
-        let body_at_root = row_bounds(window, root_body).origin.y;
+        let read_title = |window: &mut gpui::VisualTestContext| {
+            window.read(|app| workspace.read(app).session.page.title.clone())
+        };
         assert!(
-            window.debug_bounds("page-breadcrumb").is_none(),
-            "a page directly under the root has no trail to show"
+            !read_title(window).is_empty(),
+            "the fresh page arrives titled; the bar's route text is non-empty from the first frame"
         );
-        let (root, child, leaf) = window.update(|_, app| {
-            workspace.update(app, |this, _| {
+        assert!(
+            window.debug_bounds("top-bar-route").is_some(),
+            "the route row must be laid out in the top bar"
+        );
+        let route = window
+            .debug_bounds("top-bar-route")
+            .expect("the route row is laid out");
+        let top_bar = window
+            .debug_bounds("content-navigation")
+            .expect("the unified bar is laid out");
+        assert!(
+            route.origin.y >= top_bar.origin.y && route.bottom() <= top_bar.bottom(),
+            "the route row sits inside the unified bar"
+        );
+        let back = window
+            .debug_bounds("navigate-back")
+            .expect("the back arrow is laid out");
+        assert!(
+            route.origin.x >= back.origin.x + back.size.width,
+            "the route starts after the history arrows, like ZCode's bar"
+        );
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
                 let root = this.session.page.id;
                 this.session.set_page_title("根页面".into());
                 let child = this.session.create_page(Some(root));
                 this.session.set_page_title("中间页".into());
-                let leaf = this.session.create_page(Some(child));
-                this.session.set_page_title("叶子页".into());
-                (root, child, leaf)
+                this.activate_page_without_history(child, window, cx);
             })
         });
-        window.update(|window, app| workspace.update(app, |this, cx| this.sync_inputs(window, cx)));
         window.run_until_parked();
-        let leaf_body = seed_paragraphs(&workspace, window, &["叶子正文"])[0];
-        let trail_bounds = window
-            .debug_bounds("page-breadcrumb")
-            .expect("a nested page has to show where it hangs");
-        let leaf_body_bounds = row_bounds(window, leaf_body);
+        assert_eq!(read_title(window), "中间页", "the title is the text source");
         assert!(
-            trail_bounds.bottom() <= leaf_body_bounds.origin.y,
-            "the trail has to sit above the text, not over it: trail bottom {}, body top {}",
-            f32::from(trail_bounds.bottom()),
-            f32::from(leaf_body_bounds.origin.y)
+            window.debug_bounds("page-breadcrumb").is_none(),
+            "the breadcrumb trail left with the old top bar"
         );
-        assert_eq!(
-            window.read(|app| trail(&workspace.read(app).session.pages, leaf)),
-            [root, child],
-            "the trail is the ancestor chain, root first"
-        );
+    }
 
-        // Clicking a crumb goes to that page — the whole point of drawing it.
-        let crumb = window
-            .debug_bounds(static_selector(format!("breadcrumb-{child:?}")))
-            .expect("the ancestor crumb must be laid out to be clicked");
-        window.simulate_click(center(crumb), gpui::Modifiers::none());
+    /// The ZCode-shaped rail: its own top row holds the workspace mark and the
+    /// sidebar toggle, below it the new-task row with the Ctrl+N hint. The
+    /// toggle moved out of the window bar, so the bar starts with the arrows.
+    #[gpui::test]
+    fn the_sidebar_header_is_the_zcode_rail(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-rail-zcode");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
         window.run_until_parked();
-        assert_eq!(
-            window.read(|app| workspace.read(app).session.page.id),
-            child,
-            "the crumb labelled with a page must open that page"
-        );
-        assert_eq!(
-            window.read(|app| trail(&workspace.read(app).session.pages, child)),
-            [root],
-            "the trail lists the parents and never the page the user is on"
-        );
-        window.update(|window, app| {
-            workspace.update(app, |this, cx| {
-                this.activate_page(root, window, cx);
-            })
-        });
-        window.run_until_parked();
-        assert_eq!(
-            window.read(|app| workspace.read(app).session.page.id),
-            root,
-            "the test navigated back to the root"
+        let toggle = window
+            .debug_bounds("sidebar-toggle")
+            .expect("the sidebar toggle must be laid out");
+        let sidebar = window
+            .debug_bounds("sidebar-panel")
+            .expect("the sidebar panel must be laid out");
+        let new_task = window
+            .debug_bounds("sidebar-new-task")
+            .expect("the new-task row must be laid out");
+        assert!(
+            toggle.origin.x >= sidebar.origin.x + px(20.),
+            "the toggle lives inside the sidebar header, past the workspace mark"
         );
         assert!(
-            window.read(|app| trail(&workspace.read(app).session.pages, root).is_empty()),
-            "and the root page has no trail again"
+            new_task.origin.y >= toggle.origin.y,
+            "the new-task row hangs below the header row"
         );
-        assert_eq!(
-            row_bounds(window, root_body).origin.y,
-            body_at_root,
-            "the band the trail borrowed has to come back: {} at rest, {} after the round trip",
-            f32::from(body_at_root),
-            f32::from(row_bounds(window, root_body).origin.y)
+        let bar = window
+            .debug_bounds("content-navigation")
+            .expect("the unified bar is laid out");
+        assert!(
+            toggle.origin.x >= sidebar.origin.x
+                && toggle.origin.x < sidebar.origin.x + sidebar.size.width,
+            "the toggle is inside the sidebar column"
+        );
+        assert!(
+            toggle.origin.y >= bar.origin.y + bar.size.height,
+            "the toggle is in the sidebar header, below the window bar (bar bottom {}, toggle top {})",
+            f32::from(bar.origin.y + bar.size.height),
+            f32::from(toggle.origin.y)
+        );
+        // The window bar's left edge now belongs to the back arrow: the toggle
+        // no longer shares the bar with it.
+        let back = window
+            .debug_bounds("navigate-back")
+            .expect("the back arrow is laid out");
+        assert!(
+            back.origin.y < toggle.origin.y || back.origin.x + back.size.width <= toggle.origin.x,
+            "the arrows sit in the top bar while the toggle sits in the rail"
+        );
+        // Clicking the rail row adds a page, the same door Ctrl+N opens.
+        let before = window.read(|app| workspace.read(app).session.pages.len());
+        window.simulate_click(center(new_task), gpui::Modifiers::none());
+        window.run_until_parked();
+        let after = window.read(|app| workspace.read(app).session.pages.len());
+        assert!(
+            after > before,
+            "clicking the new-task row must add a page ({before} -> {after})"
         );
     }
 
@@ -6944,8 +7080,8 @@ mod view_tests {
         assert_eq!(back.size, size(scaled(28.), scaled(28.)));
         assert_eq!(forward.size, size(scaled(28.), scaled(28.)));
         let nav_y = (scaled(40.) - px(1.) - scaled(28.)) / 2.;
-        assert_eq!(back.origin, point(scaled(54.), nav_y));
-        assert_eq!(forward.origin, point(scaled(84.), nav_y));
+        assert_eq!(back.origin, point(scaled(14.), nav_y));
+        assert_eq!(forward.origin, point(scaled(44.), nav_y));
         // The scale is process-wide; leave it as the rest of the suite
         // expects to find it.
         quire_gpui::ui_scale::set(1.);
@@ -6986,18 +7122,21 @@ mod view_tests {
         );
         let window_width = window.update(|window, _| window.bounds().size.width);
         assert_eq!(close.origin.x + close.size.width, window_width - px(7.));
-        // The sidebar toggle opens the unified 40px bar, followed by the
-        // history arrows and the breadcrumb — no second navigation row.
-        let toggle = control(window, "sidebar-toggle");
-        assert_eq!(toggle.origin, point(px(14.), px(4.5)));
+        // The unified 40px bar opens with the history arrows (the sidebar
+        // toggle moved into the sidebar's own top row, ZCode-style).
         let (back, forward) = (
             control(window, "navigate-back"),
             control(window, "navigate-forward"),
         );
         assert_eq!(back.size, size(px(28.), px(28.)));
         assert_eq!(forward.size, size(px(28.), px(28.)));
-        assert_eq!(back.origin, point(px(54.), px(5.5)));
-        assert_eq!(forward.origin, point(px(84.), px(5.5)));
+        assert_eq!(back.origin, point(px(14.), px(5.5)));
+        assert_eq!(forward.origin, point(px(44.), px(5.5)));
+        let toggle = control(window, "sidebar-toggle");
+        assert!(
+            toggle.origin.y > px(40.),
+            "the toggle now sits in the sidebar header below the bar"
+        );
 
         // The test platform has no caption machinery, so a click on these
         // regions goes nowhere here — Windows handles the real ones. The path
@@ -8375,6 +8514,16 @@ pub struct Workspace {
     /// Guards the fade-out cleanup: a newer exit must not be cleared by the
     /// timer of an older one.
     document_rail_exit_seq: u64,
+    /// The block whose gutter started the drag currently in flight.
+    ///
+    /// GPUI reports every `on_hover` as gone the moment a drag goes live: the
+    /// listener in `vendor/gpui/src/elements/div.rs` reads
+    /// `is_hovered = has_mouse_down.is_none() && !cx.has_active_drag() && …`.
+    /// The row that owns the handle therefore reports a leave on the first
+    /// move of the drag, arms the 120ms fade, and the chrome the pointer is
+    /// holding evaporates. Pinning the rail to this block until the drop keeps
+    /// the handle mounted and inert-clickable for the whole gesture.
+    block_drag_origin: Option<u64>,
     /// The block that just landed from a drag, and the generation of its drop.
     /// Its row carries a short accent flash (Quiet's `drop_flash_el`).
     block_drop_flash: Option<(BlockId, u64)>,
@@ -8963,6 +9112,7 @@ impl Workspace {
             document_rail_hover: None,
             document_rail_exit: None,
             document_rail_exit_seq: 0,
+            block_drag_origin: None,
             block_drop_flash: None,
             block_drop_flash_seq: 0,
             document_row_ids: HashSet::new(),
@@ -12535,6 +12685,10 @@ impl Workspace {
             self.pointer_selecting = false;
             cx.notify();
         }
+        // A block drag ends with the same mouse-up that ends a pointer
+        // selection. Releasing the pin here covers the drop, a cancel, and a
+        // release over empty space.
+        self.unpin_block_rail(cx);
     }
     fn input_event(
         &mut self,
@@ -22098,15 +22252,6 @@ impl Workspace {
         muted: Hsla,
         p: &Palette,
     ) -> AnyElement {
-        let can_go_back = self
-            .navigation_history
-            .peek_back(self.current_navigation_stop(), &self.session.pages)
-            .is_some();
-        let can_go_forward = self
-            .navigation_history
-            .peek_forward(&self.session.pages)
-            .is_some();
-        let page_id = self.session.page.id;
         let backlinks_count = self.backlink_count;
         let backlink_rows = if self.backlinks_open {
             self.backlink_rows
@@ -22141,89 +22286,6 @@ impl Workspace {
             Vec::new()
         };
         let backlinks_empty = backlink_rows.is_empty();
-        let breadcrumb = page_breadcrumb(&self.session.pages, page_id)
-            .into_iter()
-            .map(|(ancestor, title)| {
-                div()
-                    .id(SharedString::from(format!("breadcrumb-{ancestor:?}")))
-                    .debug_selector(move || format!("breadcrumb-{ancestor:?}"))
-                    .flex_shrink_0()
-                    .px(px(4.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(muted)
-                    .hover(|crumb| {
-                        crumb
-                            .bg(Palette::color(&p.elevated))
-                            .text_color(Palette::color(&p.fg))
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.activate_page(ancestor, window, cx)
-                    }))
-                    .child(if title.trim().is_empty() {
-                        "未命名".to_owned()
-                    } else {
-                        title
-                    })
-                    .into_any_element()
-            })
-            .flat_map(|crumb| {
-                [
-                    crumb,
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(12.))
-                        .text_color(muted)
-                        .opacity(0.6)
-                        .child("›")
-                        .into_any_element(),
-                ]
-            })
-            .collect::<Vec<_>>();
-        // The page's top row carries only the breadcrumb trail. Undo/redo were
-        // once drawn here as ↶/↷ arrows, first in the title bar then on this
-        // row; the user asked for those arrows to go away, so Ctrl+Z / Ctrl+Y
-        // and the command palette are now the only entries.
-        // The trail only earns its debug selector when it has rows: the
-        // breadcrumb test reads the selector's absence as "nothing to show".
-        let breadcrumb_trail = {
-            let trail = div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .overflow_x_hidden()
-                .text_size(px(12.))
-                .text_color(muted);
-            if breadcrumb.is_empty() {
-                trail.into_any_element()
-            } else {
-                trail
-                    .id("page-breadcrumb")
-                    .debug_selector(|| "page-breadcrumb".to_owned())
-                    .children(breadcrumb)
-                    .into_any_element()
-            }
-        };
-        let breadcrumb_row = div()
-            .id("page-top-row")
-            .w_full()
-            .mb(px(10.))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(4.))
-            .child(breadcrumb_trail)
-            .child(
-                div()
-                    .text_size(px(38.))
-                    .font_weight(FontWeight::BOLD)
-                    .mb(px(0.))
-                    .child(self.title_input.clone()),
-            );
         let cover_path = self
             .session
             .page
@@ -22245,21 +22307,16 @@ impl Workspace {
                         .mb(px(16.)),
                 )
             })
-            // 文件路径/导航栏 与 标题同行，不再垂直堆叠
+            // The page title lives on its own row here. The breadcrumb moved up
+            // to the window bar, so nothing else competes with the heading for
+            // the top of the page.
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(breadcrumb_row)
-                    .child(
-                        div()
-                            .text_size(px(38.))
-                            .font_weight(FontWeight::BOLD)
-                            .mb(px(0.))
-                            .child(self.title_input.clone()),
-                    ),
+                    .w_full()
+                    .mb(px(18.))
+                    .text_size(px(38.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(self.title_input.clone()),
             )
             .when(self.session.page.locked, |d| {
                 d.child(div().text_color(muted).mb(px(12.)).child("此页面已锁定"))
@@ -22330,8 +22387,11 @@ impl Workspace {
         // height) both keep the chrome alive while the pointer crosses between
         // them.
         let hovered = self.document_hover == Some(id.0) || self.document_rail_hover == Some(id.0);
-        let fading = !hovered && self.document_rail_exit == Some(id.0);
-        if !hovered && !fading {
+        // The row the live drag started from keeps its rail even though every
+        // hover channel goes quiet for the duration of the gesture.
+        let pinned = self.block_drag_origin == Some(id.0);
+        let fading = !hovered && !pinned && self.document_rail_exit == Some(id.0);
+        if !hovered && !pinned && !fading {
             return None;
         }
         let border = Palette::color(&p.border);
@@ -22393,6 +22453,7 @@ impl Workspace {
             );
         }
         let locked = self.session.page.locked;
+        let rail_owner = cx.entity().downgrade();
         let title = if empty {
             block.kind.as_str().to_owned()
         } else {
@@ -22438,7 +22499,17 @@ impl Workspace {
                 );
             }))
             .when(!locked, |handle| {
+                let rail_owner = rail_owner.clone();
                 handle.on_drag(drag, move |drag, _, _, cx| {
+                    // The drag listener runs at the instant the gesture goes
+                    // live, which is also the instant GPUI stops delivering
+                    // hovers. Claim the rail here so the row under the pointer
+                    // keeps its buttons for the whole gesture.
+                    rail_owner
+                        .update(cx, |this: &mut Workspace, cx| {
+                            this.pin_block_rail(id.0, cx)
+                        })
+                        .ok();
                     cx.new(|_| EditorBlockDragPreview {
                         title: drag.title.clone(),
                         background: preview_background,
@@ -22545,6 +22616,36 @@ impl Workspace {
             return;
         }
         self.begin_document_rail_exit(block, cx);
+        cx.notify();
+    }
+
+    /// Pins the rail of the row a drag started from.
+    ///
+    /// The drag listener fires the moment the gesture crosses GPUI's 2px
+    /// threshold, and from that frame on every hover in the window reports
+    /// false. The row would otherwise lose its rail while the pointer is still
+    /// gripping it, so ownership is asserted here and released on mouse-up.
+    fn pin_block_rail(&mut self, block: u64, cx: &mut Context<Self>) {
+        if self.block_drag_origin == Some(block) {
+            return;
+        }
+        self.block_drag_origin = Some(block);
+        self.document_rail_exit = None;
+        self.document_rail_exit_seq = self.document_rail_exit_seq.wrapping_add(1);
+        cx.notify();
+    }
+
+    /// Releases the pin and hands the row back to the hover trackers. The row
+    /// keeps its rail for one fade if the pointer is no longer over it.
+    fn unpin_block_rail(&mut self, cx: &mut Context<Self>) {
+        let Some(block) = self.block_drag_origin.take() else {
+            return;
+        };
+        let still_under_pointer =
+            self.document_hover == Some(block) || self.document_rail_hover == Some(block);
+        if !still_under_pointer {
+            self.begin_document_rail_exit(block, cx);
+        }
         cx.notify();
     }
 
@@ -27619,6 +27720,11 @@ impl Render for Workspace {
         };
         let navigation_slide = (self.navigation_slide > 0)
             .then_some((self.navigation_slide, self.navigation_slide_forward));
+        let text = Palette::color(&p.fg);
+        let muted = Palette::color(&p.muted);
+        let accent = Palette::color(&p.accent);
+        let elevated = Palette::color(&p.elevated);
+        // Breadcrumb path for the top bar
         let organizer_selection_visible = self.organizer_open
             && !self.theme_picker_open
             && !self
@@ -27633,10 +27739,6 @@ impl Render for Workspace {
         let database_width = (window.bounds().size.width - px(356.))
             .min(px(760.))
             .max(px(200.));
-        let text = Palette::color(&p.fg);
-        let muted = Palette::color(&p.muted);
-        let accent = Palette::color(&p.accent);
-        let elevated = Palette::color(&p.elevated);
         let mcp_enabled = self.mcp_server.is_some();
         let mcp_status = self.mcp_status.clone();
         let mcp_endpoint = format!("http://127.0.0.1:{}/mcp", self.mcp_port);
@@ -32975,25 +33077,112 @@ impl Render for Workspace {
                     // The whole bar drags the window; interactive children call
                     // `occlude()` so their own hitboxes and caption areas win.
                     .window_control_area(WindowControlArea::Drag)
-            .child(
-                chrome_button(
-                    "sidebar-toggle",
-                    "sidebar",
-                    "切换侧栏",
-                    30.,
-                    16.,
-                    muted,
-                    6.,
-                    true,
-                    &p,
-                    None,
-                )
-                .ml(px(6.))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_sidebar(window, cx);
-                })),
-            )
-                    .child(div().flex_1().min_w(px(16.)))
+                    // The sidebar toggle is gone from this bar (user request):
+                    // it lives in the sidebar's own top row, and the bar's left
+                    // side is now the history arrows, exactly like ZCode's.
+                    .child(
+                        div()
+                            .ml(px(6.))
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .child(
+                                chrome_button(
+                                    "navigate-back",
+                                    "chevron-left",
+                                    "返回 · Alt+←",
+                                    28.,
+                                    15.,
+                                    muted,
+                                    6.,
+                                    can_go_back,
+                                    &p,
+                                    None,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.navigate_page_history(false, window, cx);
+                                })),
+                            )
+                            .child(
+                                chrome_button(
+                                    "navigate-forward",
+                                    "chevron-right",
+                                    "前进 · Alt+→",
+                                    28.,
+                                    15.,
+                                    muted,
+                                    6.,
+                                    can_go_forward,
+                                    &p,
+                                    None,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.navigate_page_history(true, window, cx);
+                                })),
+                            ),
+                    )
+                    // The bar's middle is the page itself: a folder glyph and
+                    // the page title (or the organizer section's name), with a
+                    // trailing ellipsis that opens the same page options menu
+                    // the ⋯ button used to expose.
+                    .child(
+                        div()
+                            .id("top-bar-route")
+                            .debug_selector(|| "top-bar-route".to_owned())
+                            .ml(px(14.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .min_w_0()
+                            .flex_1()
+                            .overflow_hidden()
+                            .child(crate::icons::icon("folder", 16., muted))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(Palette::color(&p.fg))
+                                    .child(if self.theme_picker_open {
+                                        "设置".to_owned()
+                                    } else if self.organizer_open {
+                                        if self.organizer_tasks {
+                                            "任务".to_owned()
+                                        } else {
+                                            "笔记".to_owned()
+                                        }
+                                    } else if self.session.page.title.trim().is_empty() {
+                                        "未命名".to_owned()
+                                    } else {
+                                        self.session.page.title.clone()
+                                    }),
+                            ),
+                    )
+                    .child(
+                        chrome_button(
+                            "page-options-toggle",
+                            "more-horizontal",
+                            "页面选项",
+                            28.,
+                            15.,
+                            muted,
+                            6.,
+                            true,
+                            &p,
+                            None,
+                        )
+                        .mr(px(118.))
+                        .when(self.page_options_open, |button| {
+                            button.bg(Palette::color(&p.elevated2))
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_page_options(window, cx);
+                        })),
+                    )
                     // Compact window controls: no divider, tight spacing.
                     .child(
                         div()
@@ -33481,45 +33670,100 @@ impl Render for Workspace {
                             .child(
                                 div()
                                     .id("sidebar-workspace-header")
-                                    .h(px(36.))
+                                    .h(px(40.))
                                     .px(px(4.))
                                     .flex()
                                     .items_center()
                                     .gap(px(8.))
+                                    // ZCode's left rail top row: the app mark on
+                                    // the left, the sidebar toggle on the right.
+                                    // The mark is the workspace's initial in the
+                                    // accent tile the header used to carry.
                                     .child(
                                         div()
-                                            .size(px(20.))
+                                            .size(px(22.))
                                             .rounded(px(6.))
-                                            .bg(accent)
+                                            .bg(Palette::color(&p.fg).opacity(0.92))
                                             .flex()
                                             .items_center()
                                             .justify_center()
                                             .text_color(Palette::color(&p.bg))
                                             .font_weight(FontWeight::BOLD)
+                                            .text_size(px(12.))
                                             .child("Q"),
                                     )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(text).child("工作区"))
-                                            .child(
-                                                div()
-                                                    .text_size(px(10.))
-                                                    .text_color(muted)
-                                                    .child(env!("CARGO_PKG_VERSION")),
-                                            ),
-                                    )
                                     .child(div().flex_1())
-                                    // The old switcher's chevron was decorative;
-                                    // this build drops it (user request) — the
-                                    // row's right-click menu stays.
+                                    .child(
+                                        chrome_button(
+                                            "sidebar-toggle",
+                                            "sidebar",
+                                            "收起侧栏",
+                                            28.,
+                                            15.,
+                                            muted,
+                                            6.,
+                                            true,
+                                            &p,
+                                            None,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_sidebar(window, cx);
+                                        })),
+                                    )
+                                    // The row's right-click menu stays (the old
+                                    // workspace switcher's chevron was dropped by
+                                    // user request); the mark itself is inert.
                                     .on_mouse_down(
                                         MouseButton::Right,
                                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
                                             this.open_fixed_context_menu(0, event, window, cx)
                                         }),
+                                    ),
+                            )
+                            // ZCode's "新建任务" row: same place, same weight —
+                            // a plus-in-a-bubble glyph, the label, and the
+                            // Ctrl+N hint flush right.
+                            .child(
+                                div()
+                                    .id("sidebar-new-task")
+                                    .debug_selector(|| "sidebar-new-task".to_owned())
+                                    .h(px(34.))
+                                    .px(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.24)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.add_page(window, cx)
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(18.))
+                                            .h(px(18.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(sidebar_glyph(
+                                                SidebarGlyph::NewTask,
+                                                muted,
+                                                px(18.),
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_size(px(13.))
+                                            .text_color(Palette::color(&p.fg).opacity(0.9))
+                                            .child("新建任务"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(muted)
+                                            .opacity(0.75)
+                                            .child("Ctrl+N"),
                                     ),
                             )
                             // Separator: header vs clickable tabs

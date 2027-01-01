@@ -102,6 +102,14 @@ const ICONS: &[(&str, &str)] = &[
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="2.5" y="3.5" width="13" height="11" rx="1.5" stroke="currentColor" stroke-width="1.4"/><circle cx="6.5" cy="7" r="1.1" fill="currentColor"/><path d="M3.5 13.25L7 9.5L9.5 12L11.75 10L14.5 13" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
     ),
     (
+        "icons/folder.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M2.25 5.25C2.25 4.15 3.15 3.25 4.25 3.25H6.9L8.6 5.25H13.75C14.85 5.25 15.75 6.15 15.75 7.25V12.75C15.75 13.85 14.85 14.75 13.75 14.75H4.25C3.15 14.75 2.25 13.85 2.25 12.75V5.25Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/more-horizontal.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="currentColor"><circle cx="4.5" cy="9" r="1.3"/><circle cx="9" cy="9" r="1.3"/><circle cx="13.5" cy="9" r="1.3"/></svg>"#,
+    ),
+    (
         "icons/columns-2.svg",
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="2.5" y="3.5" width="13" height="11" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M9 3.5V14.5" stroke="currentColor" stroke-width="1.4"/></svg>"#,
     ),
