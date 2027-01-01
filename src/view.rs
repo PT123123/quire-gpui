@@ -757,6 +757,77 @@ fn chrome_button(
     button.child(crate::icons::icon(icon_name, icon_size, ink))
 }
 
+/// Shared chrome for every pop-up menu (sidebar/page/block/organizer): an
+/// elevated card, inset pill rows with a leading glyph, hairline rules and a
+/// red destructive row — the look of the reference menus. `px()` already
+/// applies the app zoom, so these are 100% values.
+fn menu_panel(palette: &Palette) -> Div {
+    div()
+        .p(px(6.))
+        .flex()
+        .flex_col()
+        .gap(px(1.))
+        .rounded(px(12.))
+        .border_1()
+        .border_color(menu_hairline(palette))
+        .bg(Palette::color(&palette.elevated2))
+        .shadow_lg()
+}
+
+fn menu_hairline(palette: &Palette) -> Hsla {
+    Palette::color(&palette.fg).opacity(if palette.light { 0.09 } else { 0.08 })
+}
+
+fn menu_hover(palette: &Palette) -> Hsla {
+    Palette::color(&palette.fg).opacity(if palette.light { 0.06 } else { 0.075 })
+}
+
+fn menu_selected(palette: &Palette) -> Hsla {
+    Palette::color(&palette.fg).opacity(if palette.light { 0.09 } else { 0.105 })
+}
+
+fn menu_row(selected: bool, danger: bool, palette: &Palette) -> Div {
+    let hover = menu_hover(palette);
+    let active = menu_selected(palette);
+    let ink = if danger {
+        Palette::color(&palette.danger)
+    } else {
+        Palette::color(&palette.fg)
+    };
+    div()
+        .w_full()
+        .h(px(30.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .rounded(px(7.))
+        .cursor_pointer()
+        .text_size(px(13.))
+        .text_color(ink)
+        .hover(move |row| row.bg(hover))
+        .when(selected, move |row| row.bg(active))
+}
+
+/// Leading glyph of a menu row: quieter than the label, danger-coloured when
+/// the row itself is destructive.
+fn menu_glyph(name: &str, danger: bool, palette: &Palette) -> gpui::Svg {
+    let ink = if danger {
+        Palette::color(&palette.danger)
+    } else {
+        Palette::color(&palette.fg).opacity(0.72)
+    };
+    crate::icons::icon(name, 16., ink)
+}
+
+fn menu_rule(palette: &Palette) -> Div {
+    div()
+        .h(px(1.))
+        .mx(px(8.))
+        .my(px(4.))
+        .bg(menu_hairline(palette))
+}
+
 fn find_matches_in(text: &str, query: &str) -> Vec<Range<usize>> {
     if query.is_empty() || query.len() > text.len() {
         return Vec::new();
@@ -7104,7 +7175,10 @@ mod view_tests {
         let db = scratch.path().join("quire.db");
         {
             let mut session = Session::open(&db).expect("isolated session");
-            session.set_setting("gpui.ui-scale", "1.5");
+            // The pre-0.1.80 key is retired; a stale value there must not
+            // zoom the shell any more.
+            session.set_setting("gpui.ui-scale", "2.0");
+            session.set_setting("gpui.ui-scale-v2", "1.5");
             session
                 .persistence
                 .force_flush()
@@ -8204,6 +8278,7 @@ struct Palette {
     muted: String,
     border: String,
     accent: String,
+    danger: String,
     light: bool,
 }
 impl Palette {
@@ -8810,8 +8885,12 @@ impl Workspace {
         } else {
             session.setting("gpui.theme").unwrap_or(theme).to_owned()
         };
+        // The chrome is authored at 100% (`px()` already applies the zoom), so
+        // a zoom carried over from the old `gpui.ui-scale` key turned the whole
+        // shell into a size-larger copy of the surrounding apps. Start the new
+        // key at 100% once; Ctrl+= / the appearance page still write `gpui.ui-scale-v2`.
         let ui_zoom = session
-            .setting("gpui.ui-scale")
+            .setting("gpui.ui-scale-v2")
             .and_then(|value| value.parse::<f32>().ok())
             .filter(|value| (0.5..=3.0).contains(value))
             .unwrap_or(1.0);
@@ -15033,7 +15112,7 @@ impl Workspace {
         self.ui_zoom = zoom;
         quire_gpui::ui_scale::set(zoom);
         self.session
-            .set_setting("gpui.ui-scale", format!("{zoom:.2}"));
+            .set_setting("gpui.ui-scale-v2", format!("{zoom:.2}"));
         let mut inputs = vec![
             self.title_input.clone(),
             self.search_input.clone(),
@@ -29191,29 +29270,15 @@ impl Render for Workspace {
                             }
                             SlashAction::LinkDatabase => "table",
                         };
-                        div()
+                        menu_row(self.block_menu_selection == index + 1, false, &p)
                             .id(SharedString::from(format!(
                                 "block-menu-kind-{menu_id:?}-{action:?}"
                             )))
-                            .w_full()
-                            .h(px(30.))
-                            .px(px(8.))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .text_size(px(13.))
-                            .text_color(text)
-                            .hover(|item| item.bg(sidebar_hover))
-                            .when(self.block_menu_selection == index + 1, |item| {
-                                item.bg(sidebar_active)
-                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.close_block_context_menu(window);
                                 this.select_slash_action(menu_id, action, window, cx);
                             }))
-                            .child(crate::icons::icon(glyph, 16., muted))
+                            .child(menu_glyph(glyph, false, &p))
                             .child(label.to_string())
                             .into_any_element()
                     })
@@ -29229,29 +29294,15 @@ impl Render for Workspace {
                     .enumerate()
                     .map(|(index, percent)| {
                         let is_selected = selected == Some(percent);
-                        div()
+                        menu_row(self.block_menu_selection == index + 1, false, &p)
                             .id(SharedString::from(format!(
                                 "block-menu-image-width-{menu_id:?}-{percent}"
                             )))
-                            .w_full()
-                            .h(px(30.))
-                            .px(px(8.))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .text_size(px(13.))
-                            .text_color(text)
-                            .hover(|item| item.bg(sidebar_hover))
-                            .when(self.block_menu_selection == index + 1, |item| {
-                                item.bg(sidebar_active)
-                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.close_block_context_menu(window);
                                 this.set_image_width(menu_id, percent, window, cx);
                             }))
-                            .child(crate::icons::icon("image", 16., muted))
+                            .child(menu_glyph("image", false, &p))
                             .child(format!("{percent}%"))
                             .child(div().flex_1())
                             .when(is_selected, |row| {
@@ -29270,29 +29321,15 @@ impl Render for Workspace {
                     .enumerate()
                     .map(|(index, page)| {
                         let target = page.id;
-                        div()
+                        menu_row(self.block_menu_selection == index + 1, false, &p)
                             .id(SharedString::from(format!(
                                 "block-menu-move-selection-{}-{menu_id:?}",
                                 target.0
                             )))
-                            .w_full()
-                            .h(px(30.))
-                            .px(px(8.))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .text_size(px(13.))
-                            .text_color(text)
-                            .hover(|item| item.bg(sidebar_hover))
-                            .when(self.block_menu_selection == index + 1, |item| {
-                                item.bg(sidebar_active)
-                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.move_selected_blocks_to(target, window, cx);
                             }))
-                            .child(crate::icons::icon("doc", 16., muted))
+                            .child(menu_glyph("doc", false, &p))
                             .child(
                                 div()
                                     .flex_1()
@@ -29315,13 +29352,6 @@ impl Render for Workspace {
                             .is_some_and(block_clipboard_pasteable),
                 );
                 let mut rows: Vec<AnyElement> = Vec::new();
-                let rule = || {
-                    div()
-                        .h(px(1.))
-                        .mx(px(6.))
-                        .my(px(4.))
-                        .bg(Palette::color(&p.fg).opacity(0.09))
-                };
                 // Quick-type grid at the top of the menu, like the reference:
                 // two rows of six glyph tiles that switch the block's kind in
                 // one click instead of walking the Convert submenu.
@@ -29343,6 +29373,8 @@ impl Render for Workspace {
                         BlockKind::Divider,
                     ],
                 ];
+                let quick_hover = menu_hover(&p);
+                let quick_active = menu_selected(&p);
                 for group in quick {
                     rows.push(
                         div()
@@ -29360,10 +29392,11 @@ impl Render for Workspace {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(6.))
+                                    .rounded(px(7.))
                                     .cursor_pointer()
-                                    .when(active, |tile| tile.bg(sidebar_active))
-                                    .hover(|tile| tile.bg(sidebar_hover))
+                                    .when(active, |tile| tile.bg(quick_active))
+                                    .hover(move |tile| tile.bg(quick_hover))
+                                    .when(active, |tile| tile.bg(quick_active))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.close_block_context_menu(window);
                                         if this.session.document.block(menu_id).map(|b| b.kind)
@@ -29375,17 +29408,21 @@ impl Render for Workspace {
                                     .child(crate::icons::icon(
                                         crate::icons::block_kind_icon_name(kind),
                                         16.,
-                                        if active { text } else { muted },
+                                        if active {
+                                            text
+                                        } else {
+                                            Palette::color(&p.fg).opacity(0.72)
+                                        },
                                     ))
                                     .into_any_element()
                             }))
                             .into_any_element(),
                     );
                 }
-                rows.push(rule().into_any_element());
+                rows.push(menu_rule(&p).into_any_element());
                 for (index, (label, action)) in actions.into_iter().enumerate() {
                     if action == 3 || action == 7 {
-                        rows.push(rule().into_any_element());
+                        rows.push(menu_rule(&p).into_any_element());
                     }
                     let (glyph, chevron) = match action {
                         0 => ("swap", true),
@@ -29399,41 +29436,20 @@ impl Render for Workspace {
                         9 => ("grip-vertical", false),
                         _ => ("doc", false),
                     };
-                    let ink = if action == 4 {
-                        Hsla::from(rgb(0xe5534b))
-                    } else {
-                        text
-                    };
+                    let danger = action == 4;
+                    let chevron_ink = Palette::color(&p.fg).opacity(0.45);
                     rows.push(
-                        div()
+                        menu_row(self.block_menu_selection == index, danger, &p)
                             .id(SharedString::from(format!(
                                 "block-menu-action-{menu_id:?}-{action}"
                             )))
-                            .w_full()
-                            .h(px(30.))
-                            .px(px(8.))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .text_size(px(13.))
-                            .text_color(ink)
-                            .hover(|item| item.bg(sidebar_hover))
-                            .when(self.block_menu_selection == index, |item| {
-                                item.bg(sidebar_active)
-                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.run_block_context_action(menu_id, action, window, cx);
                             }))
-                            .child(crate::icons::icon(
-                                glyph,
-                                16.,
-                                if action == 4 { ink } else { muted },
-                            ))
+                            .child(menu_glyph(glyph, danger, &p))
                             .child(div().flex_1().min_w_0().child(label.to_owned()))
                             .when(chevron, |row| {
-                                row.child(crate::icons::icon("chevron-right", 14., muted))
+                                row.child(crate::icons::icon("chevron-right", 14., chevron_ink))
                             })
                             .into_any_element(),
                     );
@@ -29458,22 +29474,8 @@ impl Render for Workspace {
             if mode != BlockMenuMode::Actions && mode != BlockMenuMode::MoveSelection {
                 rows.insert(
                     0,
-                    div()
+                    menu_row(self.block_menu_selection == 0, false, &p)
                         .id(SharedString::from(format!("block-menu-back-{menu_id:?}")))
-                        .w_full()
-                        .h(px(30.))
-                        .px(px(8.))
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_size(px(13.))
-                        .text_color(muted)
-                        .hover(|item| item.bg(sidebar_hover))
-                        .when(self.block_menu_selection == 0, |item| {
-                            item.bg(sidebar_active)
-                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.block_menu_open = Some((menu_id, BlockMenuMode::Actions));
                             this.block_menu_selection = 0;
@@ -29486,28 +29488,19 @@ impl Render for Workspace {
             }
             enter_layer(
                 "block-menu-enter",
-                div()
+                menu_panel(&p)
                     .id("block-context-menu-overlay")
                     .absolute()
                     .left(px(self.block_menu_at.0))
                     .top(px(self.block_menu_at.1))
-                .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
-                    this.dismiss_block_menu_after_mouse_down(menu_id, window, cx)
-                }))
-                .track_focus(&self.block_menu_focus)
-                .w(px(236.))
-                .max_h(px(380.))
-                .overflow_y_scroll()
-                .p(px(6.))
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(Palette::color(&p.border))
-                .bg(Palette::color(&p.elevated))
-                .shadow_lg()
-                .children(rows),
+                    .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
+                        this.dismiss_block_menu_after_mouse_down(menu_id, window, cx)
+                    }))
+                    .track_focus(&self.block_menu_focus)
+                    .w(px(240.))
+                    .max_h(px(392.))
+                    .overflow_y_scroll()
+                    .children(rows),
                 0., 0.,
             )
         });
@@ -29565,15 +29558,17 @@ impl Render for Workspace {
                 .map(|page| {
                     let favorite = page.favorite;
                     let locked = page.locked;
-                    let actions = [
-                        ("打开页面", 0, false),
-                        ("新建子页面", 1, false),
-                        ("重命名", 2, false),
-                        ("复制", 3, false),
-                        ("上移", 4, false),
-                        ("下移", 5, false),
-                        ("缩进为子页面", 6, false),
-                        ("移回根级", 7, false),
+                    // (label, action, glyph, danger). Rules split the list into
+                    // open/create, rename/copy, ordering, favourite, delete.
+                    let actions: [(&str, u8, &str, bool); 10] = [
+                        ("打开页面", 0, "doc", false),
+                        ("新建子页面", 1, "file-plus", false),
+                        ("重命名", 2, "pencil", false),
+                        ("复制", 3, "copy", false),
+                        ("上移", 4, "arrow-up", false),
+                        ("下移", 5, "arrow-down", false),
+                        ("缩进为子页面", 6, "indent", false),
+                        ("移回根级", 7, "outdent", false),
                         (
                             if favorite {
                                 "取消收藏"
@@ -29581,25 +29576,17 @@ impl Render for Workspace {
                                 "添加到收藏"
                             },
                             8,
+                            "star",
                             false,
                         ),
-                        ("删除页面…", 9, true),
+                        ("删除页面…", 9, "trash", true),
                     ];
-                    div()
+                    menu_panel(&p)
                         .id("page-context-menu")
                         .absolute()
                         .left(px(x))
                         .top(px(y))
                         .w(px(228.))
-                        .p(px(5.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(Palette::color(&p.border))
-                        .bg(Palette::color(&p.elevated))
-                        .shadow_lg()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
                         .on_mouse_down_out(cx.listener(|_, _, window, cx| {
                             cx.defer_in(window, |this, _window, cx| {
                                 this.page_context_menu = None;
@@ -29608,54 +29595,50 @@ impl Render for Workspace {
                             });
                         }))
                         .track_focus(&self.page_context_focus)
-                        .children(actions.into_iter().enumerate().map(
-                            |(index, (label, action, danger))| {
-                                div()
+                        .children(actions.into_iter().enumerate().flat_map(
+                            |(index, (label, action, glyph, danger))| {
+                                let mut rows: Vec<AnyElement> = Vec::new();
+                                if matches!(action, 2 | 4 | 8 | 9) {
+                                    rows.push(menu_rule(&p).into_any_element());
+                                }
+                                rows.push(
+                                    menu_row(
+                                        self.page_context_selection == index,
+                                        danger,
+                                        &p,
+                                    )
                                     .id(SharedString::from(format!("page-context-action-{action}")))
-                                    .h(px(29.))
-                                    .px(px(9.))
-                                    .flex()
-                                    .items_center()
-                                    .rounded(px(4.))
-                                    .cursor_pointer()
-                                    .text_size(px(12.))
-                                    .text_color(if danger { rgb(0xe06c75).into() } else { text })
                                     .when(locked && action == 2, |row| row.opacity(0.48))
-                                    .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.38)))
-                                    .when(self.page_context_selection == index, |row| {
-                                        row.bg(Palette::color(&p.bg).opacity(0.38))
-                                    })
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.run_page_context_action(page_id, action, window, cx)
+                                        this.run_page_context_action(page_id, usize::from(action), window, cx)
                                     }))
+                                    .child(menu_glyph(glyph, danger, &p))
                                     .child(label)
+                                    .into_any_element(),
+                                );
+                                rows
                             },
                         ))
                 })
         });
         let fixed_context_overlay = self.fixed_context_menu.map(|(target, x, y)| {
-            let actions: &[(&str, u8)] = match target {
-                0 => &[("新建页面", 0), ("打开数据目录", 1), ("设置", 2)],
-                1 => &[("打开笔记", 0), ("新建笔记", 1)],
-                2 => &[("打开任务", 0), ("新建任务", 1)],
-                3 => &[("打开搜索", 0)],
-                _ => &[("打开设置", 0)],
+            let actions: &[(&str, u8, &str)] = match target {
+                0 => &[
+                    ("新建页面", 0, "file-plus"),
+                    ("打开数据目录", 1, "folder"),
+                    ("设置", 2, "settings"),
+                ],
+                1 => &[("打开笔记", 0, "doc"), ("新建笔记", 1, "plus")],
+                2 => &[("打开任务", 0, "todo"), ("新建任务", 1, "plus")],
+                3 => &[("打开搜索", 0, "search")],
+                _ => &[("打开设置", 0, "settings")],
             };
-            div()
+            menu_panel(&p)
                 .id("fixed-sidebar-context-menu")
                 .absolute()
                 .left(px(x))
                 .top(px(y))
-                .w(px(190.))
-                .p(px(5.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(Palette::color(&p.border))
-                .bg(Palette::color(&p.elevated))
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
+                .w(px(200.))
                 .on_mouse_down_out(cx.listener(|_, _, window, cx| {
                     cx.defer_in(window, |this, _window, cx| {
                         this.fixed_context_menu = None;
@@ -29664,26 +29647,15 @@ impl Render for Workspace {
                     });
                 }))
                 .track_focus(&self.fixed_context_focus)
-                .children(actions.iter().enumerate().map(|(index, (label, action))| {
-                    div()
+                .children(actions.iter().enumerate().map(|(index, (label, action, glyph))| {
+                    menu_row(self.fixed_context_selection == index, false, &p)
                         .id(SharedString::from(format!(
                             "fixed-context-{target}-{action}"
                         )))
-                        .h(px(29.))
-                        .px(px(9.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .text_size(px(12.))
-                        .text_color(text)
-                        .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.38)))
-                        .when(self.fixed_context_selection == index, |row| {
-                            row.bg(Palette::color(&p.bg).opacity(0.38))
-                        })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.run_fixed_context_action(target, *action, window, cx)
                         }))
+                        .child(menu_glyph(glyph, false, &p))
                         .child(*label)
                 }))
         });
@@ -29752,10 +29724,14 @@ impl Render for Workspace {
                 )
         });
         let organizer_context_overlay = self.organizer_context_menu.map(|(kind, id, x, y)| {
-            let actions: Vec<(&str, u8)> = if self.organizer_trash {
-                vec![("恢复", 5), ("彻底删除", 6)]
+            // (label, action, glyph, danger)
+            let actions: Vec<(&str, u8, &str, bool)> = if self.organizer_trash {
+                vec![
+                    ("恢复", 5, "undo", false),
+                    ("彻底删除", 6, "trash", true),
+                ]
             } else if self.note_multi_select && kind == 0 {
-                vec![("取消选中", 7)]
+                vec![("取消选中", 7, "x", false)]
             } else if kind == 0 {
                 let pinned = self
                     .session
@@ -29763,12 +29739,12 @@ impl Render for Workspace {
                     .note(quire_core::core::organizer::NoteId(id))
                     .is_some_and(|note| note.pinned);
                 vec![
-                    ("打开详情", 0),
-                    ("复制内容和 ID", 1),
-                    (if pinned { "取消置顶" } else { "置顶" }, 2),
-                    ("转为任务", 3),
-                    ("移入回收站", 4),
-                    ("进入多选模式", 7),
+                    ("打开详情", 0, "doc", false),
+                    ("复制内容和 ID", 1, "copy", false),
+                    (if pinned { "取消置顶" } else { "置顶" }, 2, "pin", false),
+                    ("转为任务", 3, "todo-check", false),
+                    ("进入多选模式", 7, "list", false),
+                    ("移入回收站", 4, "trash", true),
                 ]
             } else {
                 let done = self
@@ -29777,8 +29753,8 @@ impl Render for Workspace {
                     .task(quire_core::core::organizer::TaskId(id))
                     .is_some_and(|task| task.done);
                 vec![
-                    ("打开详情", 0),
-                    ("复制内容和 ID", 1),
+                    ("打开详情", 0, "doc", false),
+                    ("复制内容和 ID", 1, "copy", false),
                     (
                         if done {
                             "设为未完成"
@@ -29786,25 +29762,18 @@ impl Render for Workspace {
                             "标记完成"
                         },
                         2,
+                        "todo-check",
+                        false,
                     ),
-                    ("移入回收站", 4),
+                    ("移入回收站", 4, "trash", true),
                 ]
             };
-            div()
+            menu_panel(&p)
                 .id("organizer-item-context-menu")
                 .absolute()
                 .left(px(x))
                 .top(px(y))
-                .w(px(196.))
-                .p(px(5.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(Palette::color(&p.border))
-                .bg(Palette::color(&p.elevated))
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
+                .w(px(210.))
                 .on_mouse_down_out(cx.listener(|_, _, window, cx| {
                     cx.defer_in(window, |this, _, cx| {
                         this.organizer_context_menu = None;
@@ -29813,37 +29782,27 @@ impl Render for Workspace {
                     });
                 }))
                 .track_focus(&self.organizer_context_focus)
-                .children(
-                    actions
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, (label, action))| {
-                            div()
+                .children(actions.into_iter().enumerate().flat_map(
+                    |(index, (label, action, glyph, danger))| {
+                        let mut rows: Vec<AnyElement> = Vec::new();
+                        if action == 4 || action == 6 {
+                            rows.push(menu_rule(&p).into_any_element());
+                        }
+                        rows.push(
+                            menu_row(self.organizer_context_selection == index, danger, &p)
                                 .id(SharedString::from(format!(
                                     "organizer-context-{kind}-{id}-{action}"
                                 )))
-                                .h(px(29.))
-                                .px(px(9.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .text_size(px(12.))
-                                .text_color(if action == 4 || action == 6 {
-                                    Hsla::from(rgb(0xe5534b))
-                                } else {
-                                    text
-                                })
-                                .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.38)))
-                                .when(self.organizer_context_selection == index, |row| {
-                                    row.bg(Palette::color(&p.bg).opacity(0.38))
-                                })
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.run_organizer_context_action(kind, id, action, window, cx)
                                 }))
+                                .child(menu_glyph(glyph, danger, &p))
                                 .child(label)
-                        }),
-                )
+                                .into_any_element(),
+                        );
+                        rows
+                    },
+                ))
         });
         let kind_buttons =
             [
@@ -31205,18 +31164,11 @@ impl Render for Workspace {
                                 .position_mode(AnchoredPositionMode::Local)
                                 .offset(point(px(22.), px(28.)))
                                 .child(
-                                    div()
+                                    menu_panel(&p)
                                         .id(SharedString::from(format!(
                                             "organizer-list-menu-{id:?}"
                                         )))
-                                        .p(px(4.))
-                                        .rounded(px(6.))
-                                        .border_1()
-                                        .border_color(Palette::color(&p.border))
-                                        .bg(Palette::color(&p.elevated))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.))
+                                        .w(px(176.))
                                         .track_focus(&self.task_list_menu_focus)
                                         .on_mouse_down_out(cx.listener(
                                             move |this, _, window, cx| {
@@ -31226,91 +31178,56 @@ impl Render for Workspace {
                                             },
                                         ))
                                         .child(
-                                            div()
+                                            menu_row(self.task_list_menu_selection == 0, false, &p)
                                                 .id(SharedString::from(format!(
                                                     "organizer-list-menu-rename-{id:?}"
                                                 )))
-                                                .w_full()
-                                                .h(px(27.))
-                                                .px(px(8.))
-                                                .flex()
-                                                .items_center()
-                                                .rounded(px(4.))
-                                                .cursor_pointer()
-                                                .text_size(px(12.))
-                                                .text_color(text)
-                                                .hover(|item| {
-                                                    item.bg(Palette::color(&p.bg).opacity(0.35))
-                                                })
-                                                .when(self.task_list_menu_selection == 0, |item| {
-                                                    item.bg(Palette::color(&p.bg).opacity(0.35))
-                                                })
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         this.start_task_list_rename(id, window, cx)
                                                     },
                                                 ))
+                                                .child(menu_glyph("pencil", false, &p))
                                                 .child("重命名"),
                                         )
                                         .child(
-                                            div()
+                                            menu_row(self.task_list_menu_selection == 1, false, &p)
                                                 .id(SharedString::from(format!(
                                                     "organizer-list-menu-color-{id:?}"
                                                 )))
-                                                .w_full()
-                                                .h(px(27.))
-                                                .px(px(8.))
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .rounded(px(4.))
-                                                .cursor_pointer()
-                                                .text_size(px(12.))
-                                                .text_color(text)
-                                                .hover(|item| {
-                                                    item.bg(Palette::color(&p.bg).opacity(0.35))
-                                                })
-                                                .when(self.task_list_menu_selection == 1, |item| {
-                                                    item.bg(Palette::color(&p.bg).opacity(0.35))
-                                                })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.toggle_task_list_color_picker(id, cx)
                                                 }))
+                                                .child(menu_glyph("palette", false, &p))
                                                 .child("颜色")
+                                                .child(div().flex_1())
                                                 .child(
                                                     div()
+                                                        .text_size(px(11.))
                                                         .text_color(
                                                             Palette::load(&self.theme_choice)
                                                                 .block_text(list_color.slot()),
                                                         )
-                                                        .child("●  ›"),
-                                                ),
+                                                        .child("●"),
+                                                )
+                                                .child(crate::icons::icon(
+                                                    "chevron-right",
+                                                    14.,
+                                                    Palette::color(&p.fg).opacity(0.45),
+                                                )),
                                         )
+                                        .child(menu_rule(&p))
                                         .child(
-                                            div()
+                                            menu_row(self.task_list_menu_selection == 2, true, &p)
                                                 .id(SharedString::from(format!(
                                                     "organizer-list-menu-delete-{id:?}"
                                                 )))
-                                                .w_full()
-                                                .h(px(27.))
-                                                .px(px(8.))
-                                                .flex()
-                                                .items_center()
-                                                .rounded(px(4.))
-                                                .cursor_pointer()
-                                                .text_size(px(12.))
-                                                .text_color(Hsla::from(rgb(0xe5534b)))
-                                                .hover(|item| {
-                                                    item.bg(Palette::color(&p.bg).opacity(0.35))
-                                                })
-                                                .when(self.task_list_menu_selection == 2, |item| {
-                                                    item.bg(Palette::color(&p.bg).opacity(0.35))
-                                                })
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         this.delete_task_list(id, window, cx)
                                                     },
                                                 ))
+                                                .child(menu_glyph("trash", true, &p))
                                                 .child("删除清单"),
                                         ),
                                 ),

@@ -149,6 +149,54 @@ const ICONS: &[(&str, &str)] = &[
         "icons/toggle.svg",
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="2.75" y="3.5" width="12.5" height="11" rx="2.2" stroke="currentColor" stroke-width="1.4"/><path d="M7.25 6.75L10.25 9L7.25 11.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
     ),
+    (
+        "icons/file-plus.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M4.5 2.5H10L14 6.5V14.5C14 15.05 13.55 15.5 13 15.5H4.5C3.95 15.5 3.5 15.05 3.5 14.5V3.5C3.5 2.95 3.95 2.5 4.5 2.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M10 2.5V6.5H14" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8.75 9.4V12.9M7.05 11.15H10.45" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/pencil.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M3.2 14.8L3.9 11.5L11.7 3.7C12.2 3.2 13 3.2 13.5 3.7L14.3 4.5C14.8 5 14.8 5.8 14.3 6.3L6.5 14.1L3.2 14.8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M10.5 4.9L13.1 7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/star.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M9 2.6L11 6.9L15.6 7.5L12.2 10.7L13.1 15.3L9 13L4.9 15.3L5.8 10.7L2.4 7.5L7 6.9L9 2.6Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/pin.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M7.25 3.2H10.75L10.25 6.4C10.2 6.9 10.35 7.3 10.7 7.6L11.35 8.2C11.7 8.5 11.85 8.9 11.85 9.4V10.3H6.15V9.4C6.15 8.9 6.3 8.5 6.65 8.2L7.3 7.6C7.65 7.3 7.8 6.9 7.75 6.4L7.25 3.2Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9 10.3V15.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/arrow-up.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M9 14.5V4M4.7 8.3L9 4L13.3 8.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/arrow-down.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M9 3.5V14M4.7 9.7L9 14L13.3 9.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/indent.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M3 4.5H15M3 13.5H15M8.4 9H15M3.4 6.8L5.6 9L3.4 11.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/outdent.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M3 4.5H15M3 13.5H15M9.6 9H15M5.9 6.8L3.7 9L5.9 11.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/settings.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><circle cx="9" cy="9" r="2.35" stroke="currentColor" stroke-width="1.4"/><path d="M9 2.8V4.5M9 13.5V15.2M2.8 9H4.5M13.5 9H15.2M4.6 4.6L5.8 5.8M12.2 12.2L13.4 13.4M13.4 4.6L12.2 5.8M5.8 12.2L4.6 13.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/search.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><circle cx="8" cy="8" r="4.5" stroke="currentColor" stroke-width="1.5"/><path d="M11.4 11.4L15.2 15.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/note.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M4.5 2.75H10.5L13.75 6V14.25C13.75 14.8 13.3 15.25 12.75 15.25H4.5C3.95 15.25 3.5 14.8 3.5 14.25V3.75C3.5 3.2 3.95 2.75 4.5 2.75Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M6.2 8.5H11.2M6.2 11.4H9.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/undo.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M4.8 7.2H11C13.1 7.2 14.7 8.8 14.7 10.8C14.7 12.8 13.1 14.4 11 14.4H7.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M7.4 4.2L4.3 7.2L7.4 10.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
 ];
 
 /// In-memory asset source for the app and the UI test harness alike.
