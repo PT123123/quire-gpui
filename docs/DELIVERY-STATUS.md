@@ -2221,3 +2221,12 @@
 - 修复：新增 `change_block_kind_for` 专用转换入口；块菜单“转换为…”、快捷类型格和键盘转换都改用它，保留原块文本；转页面用原文作标题，转数据库用原文作库名，转图片/文件保留文本作 caption；斜杠菜单继续使用原来的前缀清理路径。背景/文字颜色色板改为 252pt 菜单式列表：标题、10 个带名称行、16pt 色块、当前颜色勾选和键盘选中高亮；打开时选中当前值、按窗口边界钳制，点击后立即应用、关闭并持久化。
 - 验证：`block_menu_conversion_keeps_the_blocks_text` 通过真实渲染菜单点击“转换为…→ 标题 1”，断言类型为 `Heading1` 且“保留这段文字”完整；`block_menu_background_picker_applies_a_named_color` 点击黄色色块后断言 `block.background == ColorKind::Yellow`、正文不变、色板关闭。完整 bin 串行 175 项中 169 过 / 6 个既有跨块拖选/导轨失败；`slash_insert_menu_filters_the_whole_line_while_conversion_ignores_the_prefix` 通过。
 - 交付：功能提交 `3c20250` 已推送；`deploy-workshop` 发布 0.1.86（release `d7bd058`，DPI manifest `PerMonitorV2` PASS，目录 `C:\workshop\quire-gpui-0.1.86\`）。隔离 `--db` 1280×800 深色真窗复测：文本块 `keepthis` 执行“转换为…→标题 1”后文字保留并呈现标题样式；背景色面板显示标题、10 个带名称颜色行（无背景/灰/棕/橙/黄/绿/蓝/紫/粉/红）和当前“无背景”的勾选，点击“黄色”后块背景变为深黄褐色并关闭，正文不变。当前仅 PID 180084 的 `quire-gpui-0.1.86.exe` 响应，HKCU Run 指向新版 `--autostart`；临时窗口和临时库已关闭/删除，真实库未参与。
+
+## 2027-01-02：笔记/任务面板的间距与层级细修（0.1.87）
+
+- 用户说风格可以，但间距、对齐和层级等细节不够生产级，要求实际运行后修正。先用 0.1.86 真实窗口截了文档、侧栏、笔记、任务、块菜单和色板，对照 `reference/shots`、参考 Slint 排版与设计 token；没有换配色或搬回旧版卡片式笔记/任务。
+- 顶部与任务层级：笔记/任务标题统一为 19pt semibold、26pt 行高和 12pt 计数；笔记页原来的批量/排序/多选与任务页仅排序/批量的稀疏第二排都收进标题行，搜索固定在最右，排序/批量/多选非激活时用 muted，不再出现多个抢眼的蓝色图标。任务页的硬编码“今日任务”和重复分组行移除：标题取当前智能视图/清单（`task_view_heading`），折叠箭头直接放在标题前，箭头本身就是折叠控制，标题只显示一次。
+- 窄列：任务详情打开时列表按 320pt 参考宽度布局，七个操作与完整标题放不下。我在隔离真窗复现了标题被挤成一条细缝、操作绕到第二行；现在列表小于 360pt 时按钮收紧到 24×24、隐藏计数、保留折叠箭头和视图名，正常宽度仍为 28×28。快速添加框 40→36pt，水平内边距 12→10，图标文字间距 10→8。折叠 arrow 旧代码使用不存在的 `chevron-down`，已补 `icons/caret-down.svg` 并改为 caret。
+- 列表与 FAB：笔记列表行横向内边距 24→12、纵向 15→14，时间列 74→64、间距 16→12，正文内容整体左移且标题/计数/操作形成单轴线；卡片模式保留原内边距。笔记和任务的新建 FAB 统一 48×48、24pt 圆角、24pt 右边距，任务 FAB 保留页脚上方 44pt，不压“已完成”栏。
+- 验证：新增 `the_organizer_toolbars_fit_on_their_title_rows`（标题/操作同一行、无稀疏第二行、首条笔记 12pt 间距、任务详情窄列 24pt 按钮且标题组 ≥80pt、快速添加 36pt）与 `the_task_heading_names_the_selected_view_or_list`；`caret_down_is_embedded_for_collapsible_sections` 保证向下箭头真的内嵌。完整 GPUI lib 82 项全过；bin 串行 178 项中 172 过 / 6 失败，6 项仍是改动前已有的跨块拖选/导轨断言。原有笔记多选行、任务工具按钮、笔记/任务搜索等测试均通过。
+- 交付：功能提交 `af4c731` 已推送；`deploy-workshop` 发 0.1.87（release `ebd0ed2`，DPI manifest `PerMonitorV2` PASS，目录 `C:\workshop\quire-gpui-0.1.87\`）。隔离 `--db` 1280×800 深色真窗实拍：四篇笔记变为标题单行 + 紧接内容，任务为“收集箱 15 项”单行标题、折叠箭头可见；任务详情窄列下标题完整且操作不换行，FAB 不压页脚。正式实例已替换为 PID 167040 的 `quire-gpui-0.1.87.exe`，HKCU Run 指向新 exe `--autostart`；真实库仅由新版正常启动并切换笔记/任务页，没有播种或写入测试数据，临时窗口与临时库均已清理。
