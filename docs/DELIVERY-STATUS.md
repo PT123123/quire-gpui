@@ -2185,3 +2185,10 @@
   - core：`cargo test --all-targets` 333 lib + 20 backup + 3 board + 9 find + 70 markdown + 18 search + 52 storage 通过；board revision/sync 合并/迁移/owner 与 target 级联测试覆盖；9+2 ignored 为原有探针。
   - GPUI：隐藏 runner `-Target lib` 80 项全过（含 board 几何 4、sync export board、remote board apply、79 个其余）；`-Target bin` 串行（`RUST_TEST_THREADS=1`）163 项中 157 过 / 6 失败，失败全是改动前已有的跨块拖选/导轨断言；并行跑时另有 2 项共享 UI 缩放/布局测试互相干扰但单独运行通过，因此以串行数字为准。debug 窗口曾在隔离库上实拍过初版画板，迁移后尚未再做真窗视觉。
   - Compose：bridge `cargo test --lib` 25 项、`cargo test --test session_test` 39 项全过（含画板 bridge 往返：创建、加两节点、建边、移动、flush、重开、删除节点级联删边）；`:app:testDebugUnitTest` 通过（新增 `BoardModelTest`）；`:app:assembleDebug` 成功，cargo-ndk arm64-v8a 编入新 bridge。未安装到实体设备，触摸拖动手感/视觉密度未验证。
+
+## 2027-01-02：多选笔记批量转为任务（0.1.82）
+
+- 用户反馈 GPUI 多选时没有“转化为任务”，并问此前改的图标按钮是否没合并或没编译。核对：图标化操作栏在提交 `1581cbe` 已在源码和测试中（该提交于 2027-01-02 推送），但运行中的 0.1.81 是 `e3449a0` 旧构建，所以屏幕上仍是旧行为；多选此前的操作确实只有全选、复制、回收站。
+- Session 新增 `convert_notes_to_tasks`：按传入顺序（界面传当前可见顺序）把每条选中的活笔记建成一条收集箱任务；空标题沿用单条转换规则取正文第一条非空行并截到 50 字，正文放任务备注，标签原样保留；源笔记在同一 organizer batch 里写入 `deleted_at` 移入回收站。任务创建与笔记回收站更新共用一条 `Entry`，因此一次 Ctrl+Z 会同时撤掉所有新任务并恢复所有源笔记，Ctrl+Y 对称；重复 id 被去重。单条 `convert_note_to_task` 也改用这一批处理，不再拆成创建/改标签/延迟删除三步。
+- 笔记多选工具栏新增 28×28 的 `todo-check` 图标按钮（`organizer-note-bulk-convert`，tooltip“将所选笔记转为任务”），仅在非回收站且选中数大于 0 时出现；点击后清空多选，切到任务页并选中第一条新任务，toast 写“已将 N 条笔记转为任务 / Ctrl+Z 可撤销”。图标按钮沿用上一轮统一尺寸，旧文字按钮确实只在旧 0.1.81 构建里。
+- 验证：新增 session 测试 `converting_notes_to_tasks_is_one_organizer_undo_step_and_persists` 与 view 测试 `multi_selected_notes_convert_to_tasks_from_the_icon_toolbar`，均通过；后者从实际渲染的 28×28 按钮点击，核对两个任务、两个源笔记入回收站和页面切换。全量 lib 81 项全过；bin 串行 164 项中 158 过 / 6 失败，6 项仍是改动前已有的跨块拖选/导轨断言。随后由 `deploy-workshop` 升至 0.1.82、出包到 workshop 并启动替换运行中的 0.1.81，供用户实机确认。

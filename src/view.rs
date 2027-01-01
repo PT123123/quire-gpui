@@ -2184,6 +2184,88 @@ mod view_tests {
         }
     }
 
+    #[gpui::test]
+    fn multi_selected_notes_convert_to_tasks_from_the_icon_toolbar(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-note-bulk-convert");
+        let (first, second) = window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                let first = this.session.create_note_with_content(
+                    "买牛奶".into(),
+                    "两盒".into(),
+                    vec!["生活".into()],
+                );
+                let second = this.session.create_note_with_content(
+                    "交房租".into(),
+                    "月底前".into(),
+                    vec!["账单".into()],
+                );
+                this.open_organizer_tab(false, true, window, cx);
+                this.note_multi_select = true;
+                this.selected_note_ids = [first, second].into_iter().collect();
+                this.sync_inputs(window, cx);
+                cx.notify();
+                (first, second)
+            })
+        });
+        window.run_until_parked();
+
+        let convert = window
+            .debug_bounds("organizer-note-bulk-convert")
+            .expect("the multi-select note toolbar must offer 转为任务");
+        assert!(
+            (f32::from(convert.size.width) - 28.).abs() < 0.5
+                && (f32::from(convert.size.height) - 28.).abs() < 0.5,
+            "the new toolbar action must use the same 28×28 icon-only control"
+        );
+        window.simulate_click(center(convert), gpui::Modifiers::none());
+        window.run_until_parked();
+
+        let state = window.read(|app| {
+            let this = workspace.read(app);
+            let notes_trashed = [first, second]
+                .into_iter()
+                .all(|id| this.session.organizer.note(id).is_some_and(|note| note.is_trashed()));
+            let tasks = this
+                .session
+                .organizer
+                .tasks
+                .iter()
+                .filter(|task| !task.is_trashed())
+                .map(|task| (task.title.clone(), task.notes.clone(), task.tags.clone()))
+                .collect::<Vec<_>>();
+            (
+                notes_trashed,
+                tasks,
+                this.organizer_tasks,
+                this.note_multi_select,
+                this.selected_task.is_some(),
+            )
+        });
+        assert!(state.0, "both source notes move to the trash");
+        assert_eq!(
+            state.1.len(),
+            2,
+            "the click creates one Inbox task per selected note"
+        );
+        let milk = state
+            .1
+            .iter()
+            .find(|task| task.0 == "买牛奶")
+            .expect("the milk note became a task");
+        assert_eq!(milk.1, "两盒");
+        assert_eq!(milk.2, ["生活"]);
+        let rent = state
+            .1
+            .iter()
+            .find(|task| task.0 == "交房租")
+            .expect("the rent note became a task");
+        assert_eq!(rent.1, "月底前");
+        assert_eq!(rent.2, ["账单"]);
+        assert!(state.2, "the successful conversion opens the tasks area");
+        assert!(!state.3, "leaving multi-select clears the note selection mode");
+        assert!(state.4, "the first converted task is selected");
+    }
+
     fn mounted_workspace_at<'a>(
         cx: &'a mut TestAppContext,
         db: &Path,
@@ -17821,46 +17903,24 @@ impl Workspace {
         let Some(note) = self.session.organizer.note(id).cloned() else {
             return;
         };
-        let title = if note.title.trim().is_empty() {
-            note.body
-                .lines()
-                .map(|line| {
-                    line.trim()
-                        .trim_start_matches(['#', '>', '-', '*', '+'])
-                        .trim()
-                })
-                .find(|line| !line.is_empty())
-                .unwrap_or("新任务")
-                .chars()
-                .take(50)
-                .collect::<String>()
-        } else {
-            note.title.trim().chars().take(50).collect::<String>()
+        let title = note.title.trim().chars().take(50).collect::<String>();
+        let Some(task_id) = self.session.convert_notes_to_tasks(&[id]).into_iter().next() else {
+            return;
         };
         self.record_navigation_to(NavigationStop::Organizer { tasks: true });
-        let task_id = self
-            .session
-            .create_task_in(quire_core::core::organizer::ListId::INBOX, title.clone());
-        self.session.update_task_editor_tags(
-            task_id,
-            title.clone(),
-            note.body.clone(),
-            None,
-            note.tags.clone(),
-        );
-        self.defer_organizer_delete(
-            vec![id.0],
-            false,
-            format!("笔记「{title}」已转为待办"),
-            window,
-            cx,
-        );
         self.selected_note = None;
         self.note_detail_open = false;
         self.selected_task = Some(task_id);
         self.organizer_tasks = true;
         self.note_title_draft.clear();
         self.note_body_draft.clear();
+        self.schedule_save(true, window, cx);
+        let message = if title.is_empty() {
+            "已将笔记转为任务".to_owned()
+        } else {
+            format!("已将笔记「{title}」转为任务")
+        };
+        self.show_toast(message, "Ctrl+Z 可撤销", cx);
         cx.notify();
     }
     fn submit_note_reply(
@@ -18044,6 +18104,49 @@ impl Workspace {
         }
         self.selected_note_ids.clear();
         self.note_multi_select = false;
+        cx.notify();
+    }
+    fn bulk_convert_notes_to_tasks(
+        &mut self,
+        visible: &[quire_core::core::organizer::NoteId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_note_draft(window, cx);
+        let ids = visible
+            .iter()
+            .copied()
+            .filter(|id| self.selected_note_ids.contains(id))
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return;
+        }
+        let task_ids = self.session.convert_notes_to_tasks(&ids);
+        if task_ids.is_empty() {
+            return;
+        }
+        let converted = task_ids.len();
+        self.selected_note_ids.clear();
+        self.note_multi_select = false;
+        self.selected_note = None;
+        self.note_detail_open = false;
+        self.note_title_draft.clear();
+        self.note_body_draft.clear();
+        self.organizer_tags_draft.clear();
+        self.reset_organizer_item_inputs(cx);
+        self.selected_task = task_ids.first().copied();
+        self.task_multi_select = false;
+        self.selected_task_ids.clear();
+        self.task_bulk_move_open = false;
+        self.organizer_tasks = true;
+        self.organizer_trash = false;
+        self.record_navigation_to(NavigationStop::Organizer { tasks: true });
+        self.schedule_save(true, window, cx);
+        self.show_toast(
+            format!("已将 {converted} 条笔记转为任务"),
+            "Ctrl+Z 可撤销",
+            cx,
+        );
         cx.notify();
     }
     fn bulk_trash_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -33804,19 +33907,42 @@ impl Render for Workspace {
                                                     })),
                                             )
                                         } else {
-                                            toolbar.child(
-                                                toolbar_icon_button(
-                                                    "organizer-note-bulk-trash",
-                                                    "trash",
-                                                    "移入回收站",
-                                                    Hsla::from(rgb(0xe5534b)),
-                                                    false,
-                                                    &p,
+                                            let convert_ids = visible_note_ids.clone();
+                                            toolbar
+                                                .child(
+                                                    toolbar_icon_button(
+                                                        "organizer-note-bulk-convert",
+                                                        "todo-check",
+                                                        "将所选笔记转为任务",
+                                                        accent,
+                                                        false,
+                                                        &p,
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.bulk_convert_notes_to_tasks(
+                                                                &convert_ids,
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        },
+                                                    )),
                                                 )
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.bulk_trash_notes(window, cx)
-                                                })),
-                                            )
+                                                .child(
+                                                    toolbar_icon_button(
+                                                        "organizer-note-bulk-trash",
+                                                        "trash",
+                                                        "移入回收站",
+                                                        Hsla::from(rgb(0xe5534b)),
+                                                        false,
+                                                        &p,
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.bulk_trash_notes(window, cx)
+                                                        },
+                                                    )),
+                                                )
                                         }
                                     } else {
                                         toolbar

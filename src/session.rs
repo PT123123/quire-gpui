@@ -166,6 +166,25 @@ fn board_now_millis() -> i64 {
         .unwrap_or(0)
 }
 
+fn converted_note_task_title(note: &Note) -> String {
+    if note.title.trim().is_empty() {
+        note.body
+            .lines()
+            .map(|line| {
+                line.trim()
+                    .trim_start_matches(['#', '>', '-', '*', '+'])
+                    .trim()
+            })
+            .find(|line| !line.is_empty())
+            .unwrap_or("新任务")
+            .chars()
+            .take(50)
+            .collect()
+    } else {
+        note.title.trim().chars().take(50).collect()
+    }
+}
+
 fn resolve_organizer_note(
     catalog: &OrganizerCatalog,
     op: &serde_json::Value,
@@ -5129,6 +5148,90 @@ impl Session {
             self.apply_organizer_entry(entry);
         }
         id
+    }
+    /// Convert live notes into Inbox tasks and trash the source notes in one
+    /// organizer batch. One Ctrl+Z restores the notes and removes every task
+    /// the conversion created; no half-converted selection can be committed.
+    /// The order of `ids` is preserved so callers can pass the visible order.
+    pub fn convert_notes_to_tasks(&mut self, ids: &[NoteId]) -> Vec<TaskId> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        self.end_typing();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let millis = now.as_millis().min(i64::MAX as u128) as i64;
+        let seconds = now.as_secs().min(i64::MAX as u64) as i64;
+        let rev = organizer::rev(millis, "quire-gpui");
+        let mut next_task = self
+            .organizer
+            .tasks
+            .iter()
+            .map(|task| task.id.0)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+            .max(1);
+        let mut previous_order = self.organizer.tasks_in(ListId::INBOX).map(|task| task.ord).max();
+        let mut seen = HashSet::new();
+        let mut commands = Vec::new();
+        let mut task_ids = Vec::new();
+        for note_id in ids.iter().copied().filter(|id| seen.insert(*id)) {
+            if self.note_delete_is_pending(note_id) {
+                continue;
+            }
+            let Some(before) = self
+                .organizer
+                .note(note_id)
+                .filter(|note| !note.is_trashed())
+                .cloned()
+            else {
+                continue;
+            };
+            let task_id = TaskId(next_task);
+            next_task = next_task.saturating_add(1);
+            let order = OrderKey::between(previous_order, None).unwrap_or(OrderKey(
+                previous_order
+                    .unwrap_or(OrderKey::FIRST)
+                    .0
+                    .saturating_add(1),
+            ));
+            previous_order = Some(order);
+            let task = Task {
+                id: task_id,
+                uuid: organizer::new_uuid(),
+                list: ListId::INBOX,
+                title: converted_note_task_title(&before),
+                notes: before.body.clone(),
+                priority: Priority::None,
+                due: None,
+                repeat: Repeat::None,
+                done: false,
+                completed_at: None,
+                tags: before.tags.clone(),
+                subtasks: Vec::<Subtask>::new(),
+                created: seconds,
+                edited: seconds,
+                ord: order,
+                deleted_at: None,
+                rev: rev.clone(),
+            };
+            let mut after = before.clone();
+            after.deleted_at = Some(seconds);
+            after.rev = rev.clone();
+            commands.push(Command::CreateTask { task });
+            commands.push(Command::UpdateNote {
+                id: note_id,
+                before,
+                after,
+            });
+            task_ids.push(task_id);
+        }
+        if commands.is_empty() || !self.apply_organizer_batch(commands) {
+            return Vec::new();
+        }
+        task_ids
     }
     pub fn create_task_list(&mut self, name: String) -> ListId {
         let id = ListId(
@@ -11811,6 +11914,78 @@ mod tests {
         assert!(
             Session::open(&path).is_ok(),
             "a released library must open again"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn converting_notes_to_tasks_is_one_organizer_undo_step_and_persists() -> Result<()> {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-convert-notes");
+        let path = scratch.path().join("convert.db");
+        let mut session = Session::open(&path)?;
+        let first = session.create_note_with_content(
+            "买牛奶".into(),
+            "两盒".into(),
+            vec!["生活".into()],
+        );
+        let second = session.create_note_with_content(
+            String::new(),
+            "# 交房租\n月底前".into(),
+            vec!["账单".into(), "本月".into()],
+        );
+        let before_tasks = session.organizer.tasks.len();
+
+        let task_ids = session.convert_notes_to_tasks(&[first, second, first]);
+        assert_eq!(task_ids.len(), 2, "a duplicate selection makes one task");
+        assert_eq!(
+            session.organizer.tasks.len(),
+            before_tasks + 2,
+            "both notes become one Inbox task each"
+        );
+        let tasks = task_ids
+            .iter()
+            .map(|id| session.organizer.task(*id).cloned().expect("new task"))
+            .collect::<Vec<_>>();
+        assert_eq!(tasks[0].title, "买牛奶");
+        assert_eq!(tasks[0].notes, "两盒");
+        assert_eq!(tasks[0].tags, ["生活"]);
+        assert_eq!(tasks[1].title, "交房租", "the first body line is the fallback title");
+        assert_eq!(tasks[1].notes, "# 交房租\n月底前");
+        assert_eq!(tasks[1].tags, ["账单", "本月"]);
+        assert!(tasks.iter().all(|task| task.list == ListId::INBOX && !task.done));
+        assert!(
+            session.organizer.note(first).is_some_and(|note| note.is_trashed())
+                && session.organizer.note(second).is_some_and(|note| note.is_trashed()),
+            "the source notes move to the trash in the same batch"
+        );
+
+        assert!(session.undo_organizer());
+        assert!(
+            session.organizer.note(first).is_some_and(|note| !note.is_trashed())
+                && session.organizer.note(second).is_some_and(|note| !note.is_trashed()),
+            "one undo restores every source note"
+        );
+        assert_eq!(
+            session.organizer.tasks.len(),
+            before_tasks,
+            "the same undo removes every task the conversion made"
+        );
+        assert!(session.redo_organizer());
+        assert_eq!(session.organizer.tasks.len(), before_tasks + 2);
+        assert!(session.organizer.note(first).is_some_and(|note| note.is_trashed()));
+
+        session.persistence.force_flush()?;
+        drop(session);
+        let reopened = Session::open(&path)?;
+        assert_eq!(reopened.organizer.tasks.len(), before_tasks + 2);
+        assert!(reopened.organizer.note(first).is_some_and(|note| note.is_trashed()));
+        assert_eq!(
+            reopened
+                .organizer
+                .task(task_ids[1])
+                .map(|task| (task.title.as_str(), task.notes.as_str())),
+            Some(("交房租", "# 交房租\n月底前")),
+            "the converted task and its full body survive a reopen"
         );
         Ok(())
     }
