@@ -690,7 +690,10 @@ fn retire_legacy_instance(pid: u32) {
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const PROCESS_TERMINATE: u32 = 0x0001;
     unsafe extern "system" {
-        fn EnumWindows(callback: unsafe extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
+        fn EnumWindows(
+            callback: unsafe extern "system" fn(isize, isize) -> i32,
+            lparam: isize,
+        ) -> i32;
         fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
         fn IsWindowVisible(hwnd: isize) -> i32;
         fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
@@ -772,8 +775,7 @@ fn other_build_is_newer(pid: u32) -> bool {
         .take_while(|c| c.is_ascii_digit() || *c == '.')
         .collect();
     version_tuple(&candidate).is_some_and(|other| {
-        version_tuple(env!("CARGO_PKG_VERSION"))
-            .is_some_and(|mine| other > mine)
+        version_tuple(env!("CARGO_PKG_VERSION")).is_some_and(|mine| other > mine)
     })
 }
 
@@ -797,7 +799,8 @@ pub fn replace_running_instance(path: &Path, version: &str) -> bool {
         let Some(pid) = write_handoff_and_pid(path, command.as_bytes()) else {
             return false;
         };
-        let handle = unsafe { OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        let handle =
+            unsafe { OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if handle == 0 {
             return true;
         }

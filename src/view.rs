@@ -11,7 +11,10 @@ use quire_core::core::{
     organizer::{Note as OrganizerNote, OrganizerCatalog, Priority, Repeat, Task as OrganizerTask},
     types::{Block, BlockId, BlockKind, ColorKind, Lang, Mark, MarkKind},
 };
-use quire_gpui::board::{NODE_CELL_HEIGHT, NODE_CELL_WIDTH, board_layout_key};
+use quire_gpui::board::{
+    BOARD_MARGIN, NODE_CELL_HEIGHT, NODE_CELL_WIDTH, SQUIRCLE_EXPONENT, SQUIRCLE_RADIUS,
+    SQUIRCLE_SEGMENTS, board_layout_key, board_outline_order_key,
+};
 use quire_gpui::buffer::Buffer;
 use quire_gpui::session::Session;
 use quire_gpui::ui_scale::px;
@@ -34,9 +37,12 @@ const MOTION_HOVER: Duration = Duration::from_millis(120);
 /// frames are cut off. Same slack over the duration as MOTION_SETTLE keeps to
 /// MOTION_DURATION.
 const MOTION_HOVER_SETTLE: Duration = Duration::from_millis(140);
-const SIDEBAR_MIN_WIDTH: f32 = 200.;
-const SIDEBAR_MAX_WIDTH: f32 = 244.;
-const SIDEBAR_DEFAULT_WIDTH: f32 = 240.;
+const SIDEBAR_MIN_WIDTH: f32 = 240.;
+const SIDEBAR_MAX_WIDTH: f32 = 328.;
+const SIDEBAR_DEFAULT_WIDTH: f32 = 268.;
+/// The sidebar header follows the reference's 52pt brand row while the
+/// content bar keeps its own 40pt height.
+const SIDEBAR_HEADER_HEIGHT: f32 = 52.;
 
 // The spacing scale. Page-level layout stays on the 8pt multiples; 4pt is the
 // half-step for in-component details only (icon-to-label gaps, badges, inner
@@ -456,15 +462,12 @@ enum SidebarSelection {
     Page,
     Notes,
     Tasks,
+    Trash,
     Settings,
 }
 
 #[derive(Clone, Copy)]
 enum SidebarGlyph {
-    Search,
-    Settings,
-    Note,
-    TodoCheck,
     ChevronRight,
     ChevronDown,
 }
@@ -477,66 +480,14 @@ fn sidebar_glyph(glyph: SidebarGlyph, color: Hsla, size: Pixels) -> impl IntoEle
             let sx = size.width / 24.;
             let sy = size.height / 24.;
             let point_at = |x: f32, y: f32| point(origin.x + sx * x, origin.y + sy * y);
-            let mut path = PathBuilder::stroke(px(1.5));
+            let mut path = PathBuilder::stroke(px(1.8));
             match glyph {
-                SidebarGlyph::Search => {
-                    path.move_to(point_at(11., 4.));
-                    path.arc_to(
-                        point(sx * 7., sy * 7.),
-                        px(0.),
-                        false,
-                        true,
-                        point_at(11., 18.),
-                    );
-                    path.arc_to(
-                        point(sx * 7., sy * 7.),
-                        px(0.),
-                        false,
-                        true,
-                        point_at(11., 4.),
-                    );
-                    path.move_to(point_at(16., 16.));
-                    path.line_to(point_at(20., 20.));
-                }
-                SidebarGlyph::Settings => {
-                    path.move_to(point_at(4., 8.));
-                    path.line_to(point_at(20., 8.));
-                    path.move_to(point_at(9., 5.));
-                    path.line_to(point_at(9., 11.));
-                    path.move_to(point_at(4., 16.));
-                    path.line_to(point_at(20., 16.));
-                    path.move_to(point_at(17., 13.));
-                    path.line_to(point_at(17., 19.));
-                }
-                SidebarGlyph::Note => {
-                    path.move_to(point_at(5., 3.));
-                    path.line_to(point_at(15., 3.));
-                    path.line_to(point_at(19., 7.));
-                    path.line_to(point_at(19., 21.));
-                    path.line_to(point_at(5., 21.));
-                    path.close();
-                    path.move_to(point_at(15., 3.));
-                    path.line_to(point_at(15., 7.));
-                    path.line_to(point_at(19., 7.));
-                    path.move_to(point_at(8.5, 12.));
-                    path.line_to(point_at(15.5, 12.));
-                    path.move_to(point_at(8.5, 16.));
-                    path.line_to(point_at(15.5, 16.));
-                }
-                SidebarGlyph::TodoCheck => {
-                    path = PathBuilder::stroke(px(2.6));
-                    path.move_to(point_at(4.5, 12.5));
-                    path.line_to(point_at(9.5, 17.));
-                    path.line_to(point_at(19.5, 6.5));
-                }
                 SidebarGlyph::ChevronRight => {
-                    path = PathBuilder::stroke(px(1.8));
                     path.move_to(point_at(7., 4.));
                     path.line_to(point_at(14., 12.));
                     path.line_to(point_at(7., 20.));
                 }
                 SidebarGlyph::ChevronDown => {
-                    path = PathBuilder::stroke(px(1.8));
                     path.move_to(point_at(4., 8.));
                     path.line_to(point_at(12., 16.));
                     path.line_to(point_at(20., 8.));
@@ -923,6 +874,104 @@ fn board_tool_button(
         .child(label)
 }
 
+/// One icon-only board control. The caption lives in the hover tooltip, like
+/// the notes/tasks toolbars, so the canvas chrome stays a row of glyphs rather
+/// than a sentence of labels. The same debug id and hit area are kept for
+/// every state, enabled or not.
+fn board_icon_button(
+    id: &'static str,
+    icon_name: &'static str,
+    label: &'static str,
+    active: bool,
+    enabled: bool,
+    palette: &Palette,
+) -> Stateful<Div> {
+    let foreground = Palette::color(&palette.fg);
+    let muted = Palette::color(&palette.muted);
+    let accent = Palette::color(&palette.accent);
+    let hover = Palette::color(&palette.fg).opacity(if palette.light { 0.055 } else { 0.075 });
+    let tooltip_background = Palette::color(&palette.elevated);
+    let tooltip_border = Palette::color(&palette.border);
+    let tooltip_foreground = Palette::color(&palette.fg);
+    let ink = if !enabled {
+        muted.opacity(0.5)
+    } else if active {
+        accent
+    } else {
+        foreground.opacity(0.82)
+    };
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .w(px(28.))
+        .h(px(28.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(if active {
+            accent.opacity(0.48)
+        } else {
+            Hsla::transparent_black()
+        })
+        .when(active, |button| button.bg(accent.opacity(0.12)))
+        .when(enabled, move |button| {
+            button
+                .cursor_pointer()
+                .hover(move |button| button.bg(hover))
+        })
+        .tooltip(move |_, cx| {
+            cx.new(|_| ChromeTooltip {
+                label: label.into(),
+                background: tooltip_background,
+                border: tooltip_border,
+                foreground: tooltip_foreground,
+            })
+            .into()
+        })
+        .child(crate::icons::icon(icon_name, 16., ink))
+}
+
+/// The lifted surface every board node sits on. Two layers: a close contact
+/// shadow and a soft ambient drop, stronger on dark themes where black ink
+/// needs more alpha to read against the gradient background.
+fn board_node_shadow(palette: &Palette) -> Vec<BoxShadow> {
+    let ink = Palette::color("#000000");
+    if palette.light {
+        vec![
+            BoxShadow {
+                color: ink.opacity(0.10),
+                offset: point(px(0.), px(2.)),
+                blur_radius: px(6.),
+                spread_radius: px(-1.),
+            },
+            BoxShadow {
+                color: ink.opacity(0.08),
+                offset: point(px(0.), px(8.)),
+                blur_radius: px(18.),
+                spread_radius: px(-4.),
+            },
+        ]
+    } else {
+        vec![
+            BoxShadow {
+                color: ink.opacity(0.42),
+                offset: point(px(0.), px(3.)),
+                blur_radius: px(8.),
+                spread_radius: px(-1.),
+            },
+            BoxShadow {
+                color: ink.opacity(0.34),
+                offset: point(px(0.), px(10.)),
+                blur_radius: px(22.),
+                spread_radius: px(-4.),
+            },
+        ]
+    }
+}
+
 fn board_shape_label(shape: BoardShape) -> &'static str {
     match shape {
         BoardShape::Rectangle => "方形",
@@ -962,8 +1011,7 @@ const CAPTION_ICON_SIZE: f32 = 10.;
 /// with 12pt of air on each side.
 const CAPTION_DIVIDER_HEIGHT: f32 = 16.;
 const CAPTION_DIVIDER_GAP: f32 = SPACE_3;
-const WINDOW_CONTROLS_WIDTH: f32 =
-    CAPTION_BUTTON_WIDTH * 3. + 1. + CAPTION_DIVIDER_GAP * 2.;
+const WINDOW_CONTROLS_WIDTH: f32 = CAPTION_BUTTON_WIDTH * 3. + 1. + CAPTION_DIVIDER_GAP * 2.;
 /// Submenus of the document menu are the roomy 288pt popovers; the short
 /// copy/export lists keep the 224pt row-menu width.
 const DOC_SUBMENU_WIDTH: f32 = 288.;
@@ -1164,20 +1212,45 @@ fn selection_range<T: Copy + Eq + std::hash::Hash>(
 /// The Mubu-like outline is a presentation of the same directed graph:
 /// incoming edges become indentation, roots come first in their canvas order,
 /// and cycles/unreachable nodes follow as top-level rows instead of vanishing.
+#[cfg_attr(not(test), allow(dead_code))]
 fn board_outline_rows(board: &Board) -> Vec<(usize, u32)> {
+    board_outline_rows_ordered(board, &[])
+}
+
+/// The same pre-order walk, with a shell-local list of node UUIDs deciding the
+/// order among siblings. UUIDs not in the list (a new node, or one that arrived
+/// from sync) fall back to the canvas position, after every listed node. This
+/// is what makes Enter insert a sibling *right after* the selected row without
+/// moving any node on the canvas.
+fn board_outline_rows_ordered(board: &Board, order: &[String]) -> Vec<(usize, u32)> {
     let nodes = &board.nodes;
     if nodes.is_empty() {
         return Vec::new();
     }
+    let listed = order
+        .iter()
+        .enumerate()
+        .map(|(position, uuid)| (uuid.as_str(), position))
+        .collect::<HashMap<_, _>>();
     let mut ordered = (0..nodes.len()).collect::<Vec<_>>();
     ordered.sort_by(|left, right| {
         let left = &nodes[*left];
         let right = &nodes[*right];
-        (left.row, left.col, left.uuid.as_str()).cmp(&(
-            right.row,
-            right.col,
-            right.uuid.as_str(),
-        ))
+        let left_rank = listed
+            .get(left.uuid.as_str())
+            .copied()
+            .unwrap_or(usize::MAX);
+        let right_rank = listed
+            .get(right.uuid.as_str())
+            .copied()
+            .unwrap_or(usize::MAX);
+        left_rank.cmp(&right_rank).then_with(|| {
+            (left.row, left.col, left.uuid.as_str()).cmp(&(
+                right.row,
+                right.col,
+                right.uuid.as_str(),
+            ))
+        })
     });
     let index = nodes
         .iter()
@@ -1213,10 +1286,7 @@ fn board_outline_rows(board: &Board) -> Vec<(usize, u32)> {
 
     let mut rows = Vec::with_capacity(nodes.len());
     let mut visited = vec![false; nodes.len()];
-    let walk = |root: usize,
-                    depth: u32,
-                    rows: &mut Vec<(usize, u32)>,
-                    visited: &mut [bool]| {
+    let walk = |root: usize, depth: u32, rows: &mut Vec<(usize, u32)>, visited: &mut [bool]| {
         let mut stack = vec![(root, depth)];
         while let Some((node, depth)) = stack.pop() {
             if visited[node] {
@@ -1249,6 +1319,82 @@ fn board_outline_rows(board: &Board) -> Vec<(usize, u32)> {
         }
     }
     rows
+}
+
+/// The nearest free grid cell to `target`, preferring the same row to the
+/// right, then the cell below, then the left and above. The board grid is
+/// sparse and finite in practice; the bounded window keeps a pathological
+/// coordinate from scanning forever, and the fallback is the same top-down
+/// scan the core uses for an unpositioned node.
+fn nearest_free_slot(board: &Board, target_col: u32, target_row: u32) -> Option<(u32, u32)> {
+    let occupied = |col: u32, row: u32| {
+        board
+            .nodes
+            .iter()
+            .any(|node| node.col == col && node.row == row)
+    };
+    let mut best: Option<(u32, u32, (u32, u8, u32, u32))> = None;
+    for dr in -24i64..=24 {
+        for dc in -24i64..=24 {
+            let col = target_col as i64 + dc;
+            let row = target_row as i64 + dr;
+            if col < 0 || row < 0 || col > u32::MAX as i64 || row > u32::MAX as i64 {
+                continue;
+            }
+            let (col, row) = (col as u32, row as u32);
+            if occupied(col, row) {
+                continue;
+            }
+            let preference = if dr == 0 && dc > 0 {
+                0
+            } else if dc == 0 && dr > 0 {
+                1
+            } else if dr == 0 && dc < 0 {
+                2
+            } else if dc == 0 && dr < 0 {
+                3
+            } else {
+                4
+            };
+            let key = (
+                dc.unsigned_abs() as u32 + dr.unsigned_abs() as u32,
+                preference,
+                dr.unsigned_abs() as u32,
+                dc.unsigned_abs() as u32,
+            );
+            if best.is_none_or(|(_, _, best_key)| key < best_key) {
+                best = Some((col, row, key));
+            }
+        }
+    }
+    if let Some((col, row, _)) = best {
+        return Some((col, row));
+    }
+    for row in 0..=512u32 {
+        for col in 0..=512u32 {
+            if !occupied(col, row) {
+                return Some((col, row));
+            }
+        }
+    }
+    None
+}
+
+/// Shell setting spelling of the flat outline order: comma-separated UUIDs.
+/// Unknown or malformed fragments are ignored, like any other view setting.
+fn parse_board_outline_order(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .filter_map(|part| {
+            let part = part.trim();
+            (!part.is_empty() && part.len() <= 64 && part.chars().all(|ch| ch.is_ascii_hexdigit()))
+                .then(|| part.to_owned())
+        })
+        .collect()
+}
+
+fn encode_board_outline_order(order: &[String]) -> String {
+    order.join(",")
 }
 
 fn menu_hover(palette: &Palette) -> Hsla {
@@ -1441,9 +1587,7 @@ fn page_width_card(
         })
         .bg(elevated_for_page_card(palette))
         .cursor_pointer()
-        .when(!selected, |card| {
-            card.hover(move |card| card.bg(hover))
-        })
+        .when(!selected, |card| card.hover(move |card| card.bg(hover)))
         .child(
             div()
                 .w(px(46.))
@@ -1455,9 +1599,9 @@ fn page_width_card(
                 .gap(px(2.))
                 .rounded(px(2.))
                 .bg(Palette::color(&palette.elevated2))
-                .children((0..4).map(move |_| {
-                    div().w(px(line_width)).h(px(2.)).flex_none().bg(line)
-                })),
+                .children(
+                    (0..4).map(move |_| div().w(px(line_width)).h(px(2.)).flex_none().bg(line)),
+                ),
         )
         .child(
             div()
@@ -1505,6 +1649,33 @@ fn row_menu_button(id: impl Into<SharedString>, visible: bool, palette: &Palette
         .opacity(if visible { 1. } else { 0. })
         .hover(move |button| button.bg(hover))
         .child(crate::icons::icon("more-horizontal", 16., muted))
+}
+
+/// The page-tree rows use the reference sidebar's 28pt density, so their
+/// trailing ellipsis is one step smaller than the organizer's 24pt affordance.
+fn sidebar_row_menu_button(
+    id: impl Into<SharedString>,
+    visible: bool,
+    palette: &Palette,
+) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    let debug_id = id.clone();
+    let muted = Palette::color(&palette.muted);
+    let hover = Palette::color(&palette.fg).opacity(if palette.light { 0.06 } else { 0.08 });
+    div()
+        .id(id)
+        .debug_selector(move || debug_id.to_string())
+        .w(px(20.))
+        .h(px(20.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .cursor_pointer()
+        .opacity(if visible { 1. } else { 0. })
+        .hover(move |button| button.bg(hover))
+        .child(crate::icons::icon("more-horizontal", 14., muted))
 }
 
 fn find_matches_in(text: &str, query: &str) -> Vec<Range<usize>> {
@@ -2299,6 +2470,364 @@ fn settings_matches(query: &str, keywords: &str) -> bool {
     query.is_empty() || keywords.to_lowercase().contains(&query)
 }
 
+fn theme_palettes() -> Vec<(String, String)> {
+    std::iter::once(("system".to_owned(), "跟随系统".to_owned()))
+        .chain(Palette::all().iter().map(|palette| {
+            (
+                palette.id.clone(),
+                format!("{} {}", palette.emoji, palette.name),
+            )
+        }))
+        .collect()
+}
+
+fn theme_display_name(id: &str) -> String {
+    theme_palettes()
+        .into_iter()
+        .find(|(theme_id, _)| theme_id == id)
+        .map(|(_, label)| label)
+        .unwrap_or_else(|| id.to_owned())
+}
+
+#[inline(never)]
+fn settings_group(
+    palette: &Palette,
+    id: &'static str,
+    title: &'static str,
+    rows: Vec<AnyElement>,
+) -> AnyElement {
+    let group_debug = format!("settings-group-{id}");
+    let card_debug = format!("settings-card-{id}");
+    let border = Palette::color(&palette.border);
+    let mut body = Vec::with_capacity(rows.len() * 2);
+    for (index, row) in rows.into_iter().enumerate() {
+        if index > 0 {
+            body.push(
+                div()
+                    .w_full()
+                    .px(px(16.))
+                    .child(div().w_full().h(px(1.)).bg(border.opacity(0.55)))
+                    .into_any_element(),
+            );
+        }
+        body.push(row);
+    }
+    div()
+        .id(SharedString::from(format!("settings-group-{id}")))
+        .debug_selector(move || group_debug)
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .w_full()
+                .px(px(4.))
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(Palette::color(&palette.muted))
+                .child(title),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("settings-card-{id}")))
+                .debug_selector(move || card_debug)
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(border.opacity(0.75))
+                .bg(Palette::color(&palette.elevated).opacity(if palette.light {
+                    0.9
+                } else {
+                    0.68
+                }))
+                .children(body),
+        )
+        .into_any_element()
+}
+
+#[inline(never)]
+fn settings_row(
+    palette: &Palette,
+    id: &'static str,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    control: impl IntoElement,
+) -> AnyElement {
+    let row_debug = format!("settings-row-{id}");
+    div()
+        .id(SharedString::from(format!("settings-row-{id}")))
+        .debug_selector(move || row_debug)
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(24.))
+        .px(px(16.))
+        .py(px(14.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(px(13.))
+                        .line_height(px(20.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(Palette::color(&palette.fg))
+                        .child(title.into()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .line_height(px(16.))
+                        .text_color(Palette::color(&palette.muted))
+                        .child(description.into()),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(8.))
+                .child(control),
+        )
+        .into_any_element()
+}
+
+#[inline(never)]
+fn settings_note(id: &'static str, text: impl Into<SharedString>, color: Hsla) -> AnyElement {
+    let note_debug = format!("settings-note-{id}");
+    div()
+        .id(SharedString::from(format!("settings-note-{id}")))
+        .debug_selector(move || note_debug)
+        .w_full()
+        .min_w_0()
+        .px(px(16.))
+        .py(px(11.))
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .text_size(px(11.))
+                .line_height(px(17.))
+                .text_color(color)
+                .child(text.into()),
+        )
+        .into_any_element()
+}
+
+#[inline(never)]
+fn settings_footer(id: &'static str, children: Vec<AnyElement>) -> AnyElement {
+    let footer_debug = format!("settings-footer-{id}");
+    div()
+        .id(SharedString::from(format!("settings-footer-{id}")))
+        .debug_selector(move || footer_debug)
+        .w_full()
+        .min_w_0()
+        .px(px(16.))
+        .py(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .children(children)
+        .into_any_element()
+}
+
+#[inline(never)]
+fn settings_footer_line(palette: &Palette, text: impl Into<SharedString>) -> AnyElement {
+    div()
+        .w_full()
+        .min_w_0()
+        .text_size(px(11.))
+        .line_height(px(17.))
+        .text_color(Palette::color(&palette.muted))
+        .child(text.into())
+        .into_any_element()
+}
+
+#[inline(never)]
+fn settings_switch(id: &'static str, enabled: bool, palette: &Palette) -> Stateful<Div> {
+    let accent = Palette::color(&palette.accent);
+    let off = Palette::color(&palette.fg).opacity(if palette.light { 0.2 } else { 0.24 });
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .w(px(40.))
+        .h(px(24.))
+        .p(px(3.))
+        .flex()
+        .items_center()
+        .when(enabled, |toggle| toggle.justify_end())
+        .when(!enabled, |toggle| toggle.justify_start())
+        .rounded(px(12.))
+        .bg(if enabled { accent } else { off })
+        .cursor_pointer()
+        .hover(|toggle| toggle.opacity(0.88))
+        .child(
+            div()
+                .size(px(18.))
+                .rounded(px(9.))
+                .bg(rgb(0xffffff))
+                .shadow(vec![BoxShadow {
+                    color: Palette::color("#000000").opacity(0.2),
+                    offset: point(px(0.), px(1.)),
+                    blur_radius: px(2.),
+                    spread_radius: px(0.),
+                }]),
+        )
+}
+
+#[inline(never)]
+fn settings_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    primary: bool,
+    palette: &Palette,
+) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    let debug = id.to_string();
+    let accent = Palette::color(&palette.accent);
+    let border = Palette::color(&palette.border);
+    let fg = Palette::color(&palette.fg);
+    let bg = Palette::color(&palette.bg);
+    div()
+        .id(id)
+        .debug_selector(move || debug)
+        .h(px(30.))
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(7.))
+        .border_1()
+        .border_color(if primary { accent } else { border.opacity(0.9) })
+        .bg(if primary { accent } else { bg.opacity(0.2) })
+        .text_size(px(12.))
+        .line_height(px(18.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if primary { bg } else { fg })
+        .cursor_pointer()
+        .hover(|button| {
+            if primary {
+                button.opacity(0.86)
+            } else {
+                button.bg(fg.opacity(0.07))
+            }
+        })
+        .child(label.into())
+}
+
+#[inline(never)]
+fn settings_select(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    palette: &Palette,
+) -> Stateful<Div> {
+    let accent = Palette::color(&palette.accent);
+    let border = Palette::color(&palette.border);
+    let bg = Palette::color(&palette.bg);
+    let muted = Palette::color(&palette.muted);
+    let hover_bg = Palette::color(&palette.fg).opacity(0.04);
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .w(px(176.))
+        .h(px(32.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(border.opacity(0.9))
+        .bg(bg.opacity(0.28))
+        .cursor_pointer()
+        .hover(|select| select.border_color(accent.opacity(0.8)).bg(hover_bg))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(Palette::color(&palette.fg))
+                .child(label.into()),
+        )
+        .child(crate::icons::icon("caret-down", 12., muted))
+}
+
+#[inline(never)]
+fn settings_input_shell(palette: &Palette, width: f32) -> Div {
+    div()
+        .w(px(width))
+        .h(px(32.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(Palette::color(&palette.border).opacity(0.9))
+        .bg(Palette::color(&palette.bg).opacity(0.28))
+}
+
+#[inline(never)]
+fn settings_keycaps(palette: &Palette, keys: &str) -> impl IntoElement {
+    let border = Palette::color(&palette.border).opacity(0.85);
+    let bg = Palette::color(&palette.bg).opacity(0.35);
+    let fg = Palette::color(&palette.fg);
+    let muted = Palette::color(&palette.muted);
+    let mut children = Vec::new();
+    for (index, key) in keys.split(" / ").enumerate() {
+        if index > 0 {
+            children.push(
+                div()
+                    .text_size(px(10.))
+                    .text_color(muted)
+                    .child("/")
+                    .into_any_element(),
+            );
+        }
+        children.push(
+            div()
+                .h(px(24.))
+                .px(px(7.))
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(border)
+                .bg(bg)
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg.opacity(0.82))
+                .child(key.to_owned())
+                .into_any_element(),
+        );
+    }
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap(px(5.))
+        .children(children)
+}
+
 fn gallery_columns_for_width(width: f32) -> usize {
     (((width.max(0.) + 8.) / 188.).floor() as usize).clamp(1, 4)
 }
@@ -2309,18 +2838,14 @@ fn centered_document_column(width: Pixels, content: impl IntoElement) -> impl In
     // rail lane inside the centred column itself: the text keeps its authored
     // width, while the handle gets a real 44pt gutter that is inside the list
     // for standard, wide, full and windowed layouts alike.
-    div()
-        .w_full()
-        .flex()
-        .justify_center()
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .max_w(width + px(BLOCK_RAIL_LANE))
-                .pl(px(BLOCK_RAIL_LANE))
-                .child(content),
-        )
+    div().w_full().flex().justify_center().child(
+        div()
+            .w_full()
+            .min_w_0()
+            .max_w(width + px(BLOCK_RAIL_LANE))
+            .pl(px(BLOCK_RAIL_LANE))
+            .child(content),
+    )
 }
 
 /// Left edge of the document text inside the reading area: the list's side
@@ -2369,10 +2894,9 @@ fn block_margins(kind: BlockKind) -> (f32, f32) {
         BlockKind::Heading1 | BlockKind::Heading2 | BlockKind::Heading3 => heading_margins(kind),
         BlockKind::Code | BlockKind::Callout => (SPACE_4, SPACE_4),
         BlockKind::Table => (SPACE_4, SPACE_4),
-        BlockKind::Bullet
-        | BlockKind::Numbered
-        | BlockKind::Todo
-        | BlockKind::Toggle => (SPACE_2, SPACE_2),
+        BlockKind::Bullet | BlockKind::Numbered | BlockKind::Todo | BlockKind::Toggle => {
+            (SPACE_2, SPACE_2)
+        }
         _ => (SPACE_2, SPACE_4),
     }
 }
@@ -2548,14 +3072,6 @@ fn periodic_snapshot_failure_notice(error: &dyn std::fmt::Display) -> String {
     format!("数据库更改已保存，但自动恢复点更新失败：{error}。请到 设置 → 存储 → 立即备份 重试。")
 }
 
-fn settings_section_visible(query: &str, selected_tab: usize, tab: usize, keywords: &str) -> bool {
-    if query.trim().is_empty() {
-        selected_tab == tab
-    } else {
-        settings_matches(query, keywords)
-    }
-}
-
 fn block_clipboard_pasteable(blocks: &[Block]) -> bool {
     blocks.iter().any(|block| {
         block.parent.is_none()
@@ -2615,26 +3131,26 @@ mod view_tests {
     use super::{
         MOTION_HOVER_SETTLE, NavigationHistory, NavigationStop, OrganizerTaskDrag, PageForest,
         Palette, QUICK_NOTE_RECEIPT_MS, Session, SidebarSelection, SlashAction, apply_replacements,
-        block_margins,
-        block_menu_actions, capture_tag_replacement, capture_tags, centered_document_column,
-        collapsed_gap_above, columns_layout_item_ids, database_filter_value_from_text,
-        database_group_identity, database_group_label, database_property_kind_choices,
-        document_word_counts, enter_splits_block, evaluate_database_formula,
-        evaluate_database_rollup, find_matches_in, gallery_columns_for_width, heading_margins,
-        interpolated_sidebar_width, keep_unsent_draft, key_bindings, link_ranges_for_removal,
-        link_target_range, mention_date_matches, next_menu_selection, next_palette_selection,
-        next_search_selection, notes_auto_input_enabled, order_database_groups,
-        organizer_notes_copy_payload, organizer_tag_matches_path, organizer_tag_tree_rows,
-        organizer_tags_exclude, organizer_task_drop_accepted, overlay_origin, page_breadcrumb,
-        palette_contrast, palette_matches, parse_mcp_port, parse_organizer_tags,
-        periodic_snapshot_failure_notice, push_history, rail_easing, readable_hint,
-        settings_matches, settings_section_visible, slash_items, slash_query, sort_organizer_notes,
-        sort_organizer_tasks, sync_peer_is_recent, sync_targets, sync_targets_any_address,
-        system_palette_id_for_appearance, toc_headings,
+        block_margins, block_menu_actions, capture_tag_replacement, capture_tags,
+        centered_document_column, collapsed_gap_above, columns_layout_item_ids,
+        database_filter_value_from_text, database_group_identity, database_group_label,
+        database_property_kind_choices, document_word_counts, enter_splits_block,
+        evaluate_database_formula, evaluate_database_rollup, find_matches_in,
+        gallery_columns_for_width, heading_margins, interpolated_sidebar_width, keep_unsent_draft,
+        key_bindings, link_ranges_for_removal, link_target_range, mention_date_matches,
+        next_menu_selection, next_palette_selection, next_search_selection,
+        notes_auto_input_enabled, order_database_groups, organizer_notes_copy_payload,
+        organizer_tag_matches_path, organizer_tag_tree_rows, organizer_tags_exclude,
+        organizer_task_drop_accepted, overlay_origin, page_breadcrumb, palette_contrast,
+        palette_matches, parse_mcp_port, parse_organizer_tags, periodic_snapshot_failure_notice,
+        push_history, rail_easing, readable_hint, settings_matches, slash_items, slash_query,
+        sort_organizer_notes, sort_organizer_tasks, sync_peer_is_recent, sync_targets,
+        sync_targets_any_address, system_palette_id_for_appearance, theme_display_name,
+        theme_palettes, toc_headings,
     };
     use gpui::{
-        AppContext, Bounds, Context, InteractiveElement, IntoElement, Pixels, Point,
-        Render, Styled, TestAppContext, Window, WindowAppearance, div, point, px, size,
+        AppContext, Bounds, Context, InteractiveElement, IntoElement, Pixels, Point, Render,
+        Styled, TestAppContext, Window, WindowAppearance, div, point, px, size,
     };
     use quire_core::core::Repository;
     use quire_core::core::board::BoardShape;
@@ -2994,13 +3510,21 @@ mod view_tests {
         assert_eq!(rent.1, "月底前");
         assert_eq!(rent.2, ["账单"]);
         assert!(state.2, "the successful conversion opens the tasks area");
-        assert!(!state.3, "leaving multi-select clears the note selection mode");
+        assert!(
+            !state.3,
+            "leaving multi-select clears the note selection mode"
+        );
         assert!(state.4, "the first converted task is selected");
     }
 
     #[gpui::test]
     fn a_page_row_more_button_opens_the_page_context_menu(cx: &mut TestAppContext) {
-        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-page-row-more-menu");
+        // No smoke automation: its timed sidebar collapse would move the row
+        // between the bounds read and the click under test.
+        let scratch = quire_core::testing::ScratchDir::new("gpui-page-row-more-menu");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
         let page_id = window.read(|app| workspace.read(app).session.page.id);
         let button = window
             .debug_bounds(static_selector(format!(
@@ -3447,10 +3971,7 @@ mod view_tests {
             steps.push(width(window));
         }
         window.simulate_mouse_up(
-            point(
-                grab.x + px(offsets.last().copied().unwrap_or(0.)),
-                grab.y,
-            ),
+            point(grab.x + px(offsets.last().copied().unwrap_or(0.)), grab.y),
             gpui::MouseButton::Left,
             gpui::Modifiers::none(),
         );
@@ -3459,8 +3980,11 @@ mod view_tests {
 
     #[gpui::test]
     fn sidebar_resize_handle_keeps_tracking_the_cursor(cx: &mut TestAppContext) {
-        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-sidebar-drag");
-        // Start from the bottom of the 200–244 range so there is room to
+        let scratch = quire_core::testing::ScratchDir::new("gpui-sidebar-drag");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        // Start from the minimum of the 240–328 range so there is room to
         // widen in three visible steps.
         window.update(|_, app| {
             workspace.update(app, |this, _| this.sidebar_width = super::SIDEBAR_MIN_WIDTH)
@@ -3501,7 +4025,10 @@ mod view_tests {
 
     #[gpui::test]
     fn sidebar_resize_handle_tracks_on_the_task_page(cx: &mut TestAppContext) {
-        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-sidebar-drag-tasks");
+        let scratch = quire_core::testing::ScratchDir::new("gpui-sidebar-drag-tasks");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
         window.update(|_, app| {
             workspace.update(app, |this, _| this.sidebar_width = super::SIDEBAR_MIN_WIDTH)
         });
@@ -3605,17 +4132,15 @@ mod view_tests {
             nodes: Vec::new(),
             edges: Vec::new(),
         };
-        let node = |uuid: &str, page: u64, col: u32, row: u32| {
-            quire_core::core::board::BoardNode {
-                uuid: uuid.into(),
-                board: "board".into(),
-                page: PageId(page),
-                label: String::new(),
-                shape: BoardShape::Rectangle,
-                col,
-                row,
-                rev: "2-desk".into(),
-            }
+        let node = |uuid: &str, page: u64, col: u32, row: u32| quire_core::core::board::BoardNode {
+            uuid: uuid.into(),
+            board: "board".into(),
+            page: PageId(page),
+            label: String::new(),
+            shape: BoardShape::Rectangle,
+            col,
+            row,
+            rev: "2-desk".into(),
         };
         let edge = |from: &str, to: &str| quire_core::core::board::BoardEdge {
             uuid: format!("{from}-{to}"),
@@ -3633,11 +4158,7 @@ mod view_tests {
             node("c", 4, 0, 1),
             node("isolated", 6, 0, 3),
         ];
-        board.edges = vec![
-            edge("a", "b"),
-            edge("a", "c"),
-            edge("c", "d"),
-        ];
+        board.edges = vec![edge("a", "b"), edge("a", "c"), edge("c", "d")];
         assert_eq!(
             super::board_outline_rows(&board),
             vec![(2, 0), (1, 1), (3, 1), (0, 2), (4, 0)],
@@ -3683,7 +4204,10 @@ mod view_tests {
         );
         window.run_until_parked();
         assert_eq!(
-            window.read(|app| workspace.read(app).fixed_context_menu.map(|(target, ..)| target)),
+            window.read(|app| workspace
+                .read(app)
+                .fixed_context_menu
+                .map(|(target, ..)| target)),
             Some(5),
             "the plus button opens the page/board creation menu"
         );
@@ -3716,10 +4240,7 @@ mod view_tests {
         assert!(window.debug_bounds("board-view").is_some());
         assert!(
             window
-                .debug_bounds(static_selector(format!(
-                    "page-board-badge-{}",
-                    state.0.0
-                )))
+                .debug_bounds(static_selector(format!("page-board-badge-{}", state.0.0)))
                 .is_none(),
             "a board page row carries no board badge; it is just a page"
         );
@@ -3729,7 +4250,12 @@ mod view_tests {
     fn a_board_picker_creates_a_node_page_and_rebinds_without_losing_edges(
         cx: &mut TestAppContext,
     ) {
-        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-board-node-picker");
+        // Keep smoke's timed sidebar animation out of this geometry-driven
+        // board interaction test.
+        let scratch = quire_core::testing::ScratchDir::new("gpui-board-node-picker");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
         window.update(|window, app| {
             workspace.update(app, |this, cx| {
                 this.add_board_page(None, window, cx);
@@ -3850,15 +4376,13 @@ mod view_tests {
                     .find(|node| node.page == second)
                     .cloned()
                     .unwrap();
-                assert!(
-                    this.session.board_set_edge(
-                        &board.uuid,
-                        &first_node.uuid,
-                        &second_node.uuid,
-                        true,
-                        true,
-                    )
-                );
+                assert!(this.session.board_set_edge(
+                    &board.uuid,
+                    &first_node.uuid,
+                    &second_node.uuid,
+                    true,
+                    true,
+                ));
                 (first_node, board)
             })
         });
@@ -3913,7 +4437,10 @@ mod view_tests {
     /// creates nothing, and picking a page adds a node without a new page.
     #[gpui::test]
     fn binding_an_existing_page_as_a_node_creates_no_page(cx: &mut TestAppContext) {
-        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-board-existing-node");
+        let scratch = quire_core::testing::ScratchDir::new("gpui-board-existing-node");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
         let (spare, owner) = window.update(|window, app| {
             workspace.update(app, |this, cx| {
                 let spare = this.session.create_page(None);
@@ -3979,7 +4506,12 @@ mod view_tests {
     /// card must not navigate anywhere.
     #[gpui::test]
     fn a_board_node_is_created_without_a_page(cx: &mut TestAppContext) {
-        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-board-free-node");
+        // Keep smoke's timed sidebar animation from moving the board toolbar
+        // between the bounds read and the submit click.
+        let scratch = quire_core::testing::ScratchDir::new("gpui-board-free-node");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
         window.update(|window, app| {
             workspace.update(app, |this, cx| this.add_board_page(None, window, cx));
         });
@@ -4018,17 +4550,16 @@ mod view_tests {
         let submit = required_bounds(window, "board-create-node-submit");
         window.simulate_click(center(submit), gpui::Modifiers::none());
         window.run_until_parked();
-        let (pages_after, nodes, picker_open, selection, current_page) =
-            window.read(|app| {
-                let this = workspace.read(app);
-                (
-                    this.session.pages.len(),
-                    this.session.boards.board(&board).unwrap().nodes.clone(),
-                    this.board_picker_open,
-                    this.board_selection.clone(),
-                    this.session.page.id,
-                )
-            });
+        let (pages_after, nodes, picker_open, selection, current_page) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.session.pages.len(),
+                this.session.boards.board(&board).unwrap().nodes.clone(),
+                this.board_picker_open,
+                this.board_selection.clone(),
+                this.session.page.id,
+            )
+        });
         assert_eq!(
             pages_after, pages_before,
             "creating a node must not create a page"
@@ -4050,7 +4581,10 @@ mod view_tests {
         );
         assert_eq!(selection, Some(super::BoardSelection::Node(node.page.0)));
         assert!(!picker_open);
-        assert_eq!(current_page, owner, "creating a node must stay on the board");
+        assert_eq!(
+            current_page, owner,
+            "creating a node must stay on the board"
+        );
         let opened = window.update(|window, app| {
             workspace.update(app, |this, cx| {
                 (
@@ -4080,13 +4614,7 @@ mod view_tests {
         assert!(session.board_add_node(&board, first, BoardShape::Rectangle));
         assert!(session.board_add_node(&board, second, BoardShape::Circle));
         let nodes = session.boards.board(&board).unwrap().nodes.clone();
-        assert!(session.board_set_edge(
-            &board,
-            &nodes[0].uuid,
-            &nodes[1].uuid,
-            false,
-            true,
-        ));
+        assert!(session.board_set_edge(&board, &nodes[0].uuid, &nodes[1].uuid, false, true,));
         assert!(session.select_page(owner));
         session.persistence.force_flush().expect("board fixture");
         drop(session);
@@ -4120,7 +4648,9 @@ mod view_tests {
                 .len();
             (
                 this.board_layout,
-                this.session.setting(&board_layout_key(owner.0)).map(str::to_owned),
+                this.session
+                    .setting(&board_layout_key(owner.0))
+                    .map(str::to_owned),
                 nodes,
                 edges,
             )
@@ -4132,10 +4662,7 @@ mod view_tests {
         for page in [first, second] {
             assert!(
                 window
-                    .debug_bounds(static_selector(format!(
-                        "board-outline-node-{}",
-                        page.0
-                    )))
+                    .debug_bounds(static_selector(format!("board-outline-node-{}", page.0)))
                     .is_some(),
                 "every board node must remain visible in the outline"
             );
@@ -4158,6 +4685,496 @@ mod view_tests {
                     .map(str::to_owned)
             }),
             Some("canvas".to_owned())
+        );
+    }
+
+    #[gpui::test]
+    fn canvas_shortcuts_create_and_reparent_board_nodes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-board-shortcuts");
+        let db = scratch.path().join("quire.db");
+        let mut session = Session::open(&db).expect("isolated session");
+        let owner = session.create_board_page(None);
+        let board = session
+            .boards
+            .board_for_page(owner)
+            .expect("board")
+            .uuid
+            .clone();
+        let a = session
+            .board_add_free_node(&board, "A".into(), BoardShape::Rectangle)
+            .expect("first node");
+        let b = session
+            .board_add_free_node(&board, "B".into(), BoardShape::Rectangle)
+            .expect("second node");
+        assert!(session.select_page(owner));
+        session
+            .persistence
+            .force_flush()
+            .expect("board fixture must reach the isolated database");
+        drop(session);
+
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.activate_page(owner, window, cx))
+        });
+        window.run_until_parked();
+        let b_bounds = window
+            .debug_bounds(static_selector(format!("board-node-{}", b.0)))
+            .expect("the second node must be laid out");
+        window.simulate_click(center(b_bounds), gpui::Modifiers::none());
+        window.run_until_parked();
+        window
+            .update(|window, app| workspace.update(app, |this, _| window.focus(&this.board_focus)));
+        window.run_until_parked();
+
+        let edges = |window: &mut gpui::VisualTestContext| {
+            window.read(|app| {
+                let board = workspace
+                    .read(app)
+                    .session
+                    .boards
+                    .board_for_page(owner)
+                    .expect("board")
+                    .clone();
+                let uuid = |page: PageId| {
+                    board
+                        .nodes
+                        .iter()
+                        .find(|node| node.page == page)
+                        .map(|node| node.uuid.clone())
+                        .expect("node")
+                };
+                (
+                    uuid(a),
+                    uuid(b),
+                    board
+                        .edges
+                        .iter()
+                        .map(|edge| (edge.from.clone(), edge.to.clone()))
+                        .collect::<Vec<_>>(),
+                )
+            })
+        };
+
+        // Tab makes B a child of the previous sibling A.
+        window.simulate_keystrokes("tab");
+        window.run_until_parked();
+        let (a_uuid, b_uuid, edges_after_tab) = edges(window);
+        assert_eq!(
+            edges_after_tab,
+            vec![(a_uuid.clone(), b_uuid.clone())],
+            "Tab must draw the parent edge from the previous sibling"
+        );
+        let order_after_tab = window.read(|app| workspace.read(app).board_outline_order.clone());
+        assert_eq!(
+            order_after_tab,
+            vec![a_uuid.clone(), b_uuid.clone()],
+            "Tab must not move the node out of its visual place"
+        );
+
+        // Shift+Tab takes it back to the root level.
+        window.simulate_keystrokes("shift-tab");
+        window.run_until_parked();
+        let (_, _, edges_after_outdent) = edges(window);
+        assert!(
+            edges_after_outdent.is_empty(),
+            "Shift+Tab on a child of a root makes it a root again"
+        );
+
+        // Enter creates a sibling after the selected node and opens it for typing.
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        let after_enter = window.read(|app| {
+            let this = workspace.read(app);
+            let board = this.session.boards.board_for_page(owner).expect("board");
+            let selected = this
+                .board_selected_node()
+                .expect("the new node is selected");
+            let node = board
+                .nodes
+                .iter()
+                .find(|node| node.page.0 == selected)
+                .expect("selected node");
+            (
+                board.nodes.len(),
+                node.uuid.clone(),
+                node.label.clone(),
+                this.board_outline_order.clone(),
+                this.board_text_edit.as_ref().map(|edit| edit.page),
+                selected,
+            )
+        });
+        assert_eq!(after_enter.0, 3, "Enter adds exactly one sibling");
+        assert_eq!(after_enter.2, "新节点");
+        assert_eq!(
+            after_enter.3.last(),
+            Some(&after_enter.1),
+            "the new sibling is inserted right after the selected node"
+        );
+        assert_eq!(
+            after_enter.4,
+            Some(after_enter.5),
+            "the new node must be editable immediately"
+        );
+        let first_new_page = after_enter.4.expect("editing page");
+        window.simulate_input("hello");
+        window.run_until_parked();
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        let after_typing = window.read(|app| {
+            let this = workspace.read(app);
+            let board = this.session.boards.board_for_page(owner).expect("board");
+            (
+                board.nodes.len(),
+                board
+                    .nodes
+                    .iter()
+                    .find(|node| node.page.0 == first_new_page)
+                    .map(|node| node.label.clone()),
+                this.board_text_edit.as_ref().map(|edit| edit.page),
+                this.board_outline_order.clone(),
+            )
+        });
+        assert_eq!(
+            after_typing.0, 4,
+            "Enter while editing makes the next sibling"
+        );
+        assert_eq!(after_typing.1.as_deref(), Some("hello"));
+        assert!(
+            after_typing.2.is_some_and(|page| page != first_new_page),
+            "the caret moves to the freshly created sibling"
+        );
+        let selection = window.read(|app| workspace.read(app).board_selected_node());
+        let selected_uuid = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .boards
+                .board_for_page(owner)
+                .and_then(|board| {
+                    board
+                        .nodes
+                        .iter()
+                        .find(|node| Some(node.page.0) == selection)
+                })
+                .map(|node| node.uuid.clone())
+                .expect("selected node")
+        });
+        assert_eq!(
+            after_typing.3.last(),
+            Some(&selected_uuid),
+            "the second Enter inserts after the first new sibling's subtree"
+        );
+    }
+
+    #[gpui::test]
+    fn board_outline_rows_edit_labels_titles_and_insert_siblings(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-board-outline-edit");
+        let db = scratch.path().join("quire.db");
+        let mut session = Session::open(&db).expect("isolated session");
+        let target = session.create_page(None);
+        session.set_page_title("Old Target".into());
+        let owner = session.create_board_page(None);
+        let board = session
+            .boards
+            .board_for_page(owner)
+            .expect("board")
+            .uuid
+            .clone();
+        let free = session
+            .board_add_free_node(&board, "Seed".into(), BoardShape::Rectangle)
+            .expect("free node");
+        assert!(session.board_add_node(&board, target, BoardShape::Circle));
+        assert!(session.select_page(owner));
+        session
+            .persistence
+            .force_flush()
+            .expect("board fixture must reach the isolated database");
+        drop(session);
+
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.activate_page(owner, window, cx))
+        });
+        window.run_until_parked();
+        let outline = required_bounds(window, "board-layout-outline");
+        window.simulate_click(center(outline), gpui::Modifiers::none());
+        window.run_until_parked();
+
+        // One click on a free node edits its own label; it never says the node
+        // is unbound and never leaves the board.
+        let free_row = required_bounds(
+            window,
+            static_selector(format!("board-outline-node-{}", free.0)),
+        );
+        window.simulate_click(center(free_row), gpui::Modifiers::none());
+        window.run_until_parked();
+        let editing = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.board_text_edit.as_ref().map(|edit| edit.page),
+                this.session.page.id,
+                this.toast_message.clone(),
+            )
+        });
+        assert_eq!(editing.0, Some(free.0));
+        assert_eq!(editing.1, owner, "editing a node stays on the board page");
+        assert!(
+            editing.2.is_none(),
+            "editing a free node must not claim it has no bound page"
+        );
+        window.simulate_keystrokes("ctrl-a");
+        window.simulate_input("Alpha");
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        let after_enter = window.read(|app| {
+            let this = workspace.read(app);
+            let board = this.session.boards.board_for_page(owner).expect("board");
+            let uuid_of = |page: PageId| {
+                board
+                    .nodes
+                    .iter()
+                    .find(|node| node.page == page)
+                    .map(|node| node.uuid.clone())
+            };
+            let renamed = board
+                .nodes
+                .iter()
+                .find(|node| node.page == free)
+                .map(|node| node.label.clone());
+            let selected = this.board_selected_node().expect("new sibling selected");
+            let selected_uuid = board
+                .nodes
+                .iter()
+                .find(|node| node.page.0 == selected)
+                .map(|node| node.uuid.clone());
+            (
+                board.nodes.len(),
+                renamed,
+                selected,
+                this.board_outline_order.clone(),
+                this.session.page.id,
+                this.toast_message.clone(),
+                uuid_of(free),
+                uuid_of(target),
+                selected_uuid,
+            )
+        });
+        assert_eq!(
+            (after_enter.0, after_enter.1.as_deref()),
+            (3, Some("Alpha")),
+            "Enter commits the typed label before creating the sibling"
+        );
+        assert_eq!(after_enter.4, owner);
+        assert_eq!(
+            after_enter.3,
+            vec![
+                after_enter.6.clone().expect("free uuid"),
+                after_enter.8.clone().expect("new uuid"),
+                after_enter.7.clone().expect("target uuid"),
+            ],
+            "the new sibling sits between its source node and the next root"
+        );
+        assert!(
+            after_enter.2 != free.0,
+            "Enter created a new sibling selected for editing"
+        );
+        assert!(after_enter.5.is_none());
+
+        // Type into the new sibling, then click the page-bound row: the blur
+        // commits the label and the click edits the bound page's title.
+        window.simulate_input("Beta");
+        window.run_until_parked();
+        let target_row = required_bounds(
+            window,
+            static_selector(format!("board-outline-node-{}", target.0)),
+        );
+        window.simulate_click(center(target_row), gpui::Modifiers::none());
+        window.run_until_parked();
+        let after_click = window.read(|app| {
+            let this = workspace.read(app);
+            let board = this.session.boards.board_for_page(owner).expect("board");
+            (
+                board
+                    .nodes
+                    .iter()
+                    .find(|node| node.page.0 == after_enter.2)
+                    .map(|node| node.label.clone()),
+                this.board_text_edit
+                    .as_ref()
+                    .map(|edit| (edit.page, edit.is_free)),
+                this.session.page.id,
+            )
+        });
+        assert_eq!(after_click.0.as_deref(), Some("Beta"));
+        assert_eq!(
+            after_click.1,
+            Some((target.0, false)),
+            "clicking a page node edits the bound page title in place"
+        );
+        assert_eq!(after_click.2, owner);
+
+        // Escape keeps the old title and leaves edit mode.
+        window.simulate_keystrokes("ctrl-a");
+        window.simulate_input("Discarded");
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        let after_escape = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.session
+                    .pages
+                    .iter()
+                    .find(|page| page.id == target)
+                    .map(|page| page.title.clone()),
+                this.board_text_edit.is_some(),
+            )
+        });
+        assert_eq!(after_escape.0.as_deref(), Some("Old Target"));
+        assert!(!after_escape.1, "Escape cancels the inline edit");
+
+        // Editing the bound page title writes the real page title.
+        let target_row = required_bounds(
+            window,
+            static_selector(format!("board-outline-node-{}", target.0)),
+        );
+        window.simulate_click(center(target_row), gpui::Modifiers::none());
+        window.run_until_parked();
+        window.simulate_keystrokes("ctrl-a");
+        window.simulate_input("TargetRenamed");
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        let committed = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.session
+                    .pages
+                    .iter()
+                    .find(|page| page.id == target)
+                    .map(|page| page.title.clone()),
+                this.session.page.id,
+            )
+        });
+        assert_eq!(
+            committed.0.as_deref(),
+            Some("TargetRenamed"),
+            "Enter commits the page title before making the next sibling"
+        );
+        assert_eq!(committed.1, owner);
+    }
+
+    #[gpui::test]
+    fn double_clicking_blank_canvas_creates_a_node_at_that_cell(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-board-double-click-blank");
+        let db = scratch.path().join("quire.db");
+        let mut session = Session::open(&db).expect("isolated session");
+        let owner = session.create_board_page(None);
+        assert!(session.select_page(owner));
+        session
+            .persistence
+            .force_flush()
+            .expect("board fixture must reach the isolated database");
+        drop(session);
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.activate_page(owner, window, cx))
+        });
+        window.run_until_parked();
+        assert!(window.debug_bounds("board-hint").is_none());
+        let add = required_bounds(window, "board-add-node");
+        assert!(
+            (f32::from(add.size.width) - 28.).abs() < 0.01
+                && (f32::from(add.size.height) - 28.).abs() < 0.01,
+            "board toolbar controls are 28pt icon buttons, not labeled text buttons"
+        );
+        let canvas = window.read(|app| workspace.read(app).board_canvas_bounds.borrow().clone());
+        let blank = point(
+            canvas.origin.x + px(super::BOARD_MARGIN + super::NODE_CELL_WIDTH / 2.),
+            canvas.origin.y + px(super::BOARD_MARGIN + super::NODE_CELL_HEIGHT / 2.),
+        );
+        window.simulate_event(gpui::MouseDownEvent {
+            position: blank,
+            modifiers: gpui::Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        window.simulate_event(gpui::MouseUpEvent {
+            position: blank,
+            modifiers: gpui::Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+        });
+        window.run_until_parked();
+        let created = window.read(|app| {
+            let this = workspace.read(app);
+            let board = this.session.boards.board_for_page(owner).expect("board");
+            (
+                board.nodes.len(),
+                board
+                    .nodes
+                    .first()
+                    .map(|node| (node.col, node.row, node.label.clone())),
+                this.board_selected_node(),
+                this.board_text_edit.as_ref().map(|edit| edit.page),
+            )
+        });
+        assert_eq!(
+            created.0, 1,
+            "double-clicking blank canvas creates one node"
+        );
+        assert_eq!(
+            created.1,
+            Some((0, 0, "新节点".to_owned())),
+            "the node lands on the grid cell that was double-clicked"
+        );
+        assert_eq!(created.2, created.3, "the new node is selected for typing");
+    }
+
+    #[gpui::test]
+    fn the_delete_toast_offers_a_clickable_undo_button(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-page-delete-undo-button");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        window.run_until_parked();
+        let victim = window.update(|_, app| {
+            workspace.update(app, |this, cx| {
+                let id = this.session.create_page(None);
+                cx.notify();
+                id
+            })
+        });
+        window.run_until_parked();
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.request_delete_page(victim, window, cx))
+        });
+        window.run_until_parked();
+        let undo = required_bounds(window, "toast-undo");
+        window.simulate_click(center(undo), gpui::Modifiers::none());
+        window.run_until_parked();
+        let state = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.pending_page_delete.is_none(),
+                !this.hidden_pages().contains(&victim),
+                this.session.page.id == victim,
+                this.toast_message.clone(),
+            )
+        });
+        assert_eq!(
+            state,
+            (true, true, true, None),
+            "clicking the toast's 撤销 button takes the waiting delete back"
         );
     }
 
@@ -4298,7 +5315,9 @@ mod view_tests {
             Some(node_a.0),
             "连接 arms the selected node as the edge source"
         );
-        let target = window.debug_bounds(selector_b).expect("node B after the drag");
+        let target = window
+            .debug_bounds(selector_b)
+            .expect("node B after the drag");
         window.simulate_click(center(target), gpui::Modifiers::none());
         window.run_until_parked();
         let edge = window.read(|app| {
@@ -4646,9 +5665,8 @@ mod view_tests {
         let scratch = quire_core::testing::ScratchDir::new("gpui-sidebar-layout-width");
         let db = scratch.path().join("quire.db");
         let mut session = Session::open(&db).expect("isolated session");
-        // 232 is inside the expanded shell's 200–244 range (340 used to be
-        // allowed before the wide breakpoint narrowed the range).
-        session.set_setting("gpui.sidebar-width", "232");
+        // 280 is inside the partitioned sidebar's 240–328 drag range.
+        session.set_setting("gpui.sidebar-width", "280");
         session
             .persistence
             .force_flush()
@@ -4661,7 +5679,7 @@ mod view_tests {
             .expect("the sidebar panel must be laid out");
         let width = f32::from(panel.size.width);
         assert!(
-            (width - 232.).abs() < 0.5,
+            (width - 280.).abs() < 0.5,
             "the stored width must reach the frame, not only the field: laid out {width}"
         );
         let handle = window
@@ -4677,8 +5695,10 @@ mod view_tests {
 
     #[gpui::test]
     fn collapsing_a_sidebar_group_takes_its_rows_out_of_the_layout(cx: &mut TestAppContext) {
-        let (_scratch, workspace, window) =
-            mounted_workspace(cx, "gpui-favorites-collapse-geometry");
+        let scratch = quire_core::testing::ScratchDir::new("gpui-favorites-collapse-geometry");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
         let (favorite_id, recent_id) = window.update(|window, app| {
             workspace.update(app, |this, cx| {
                 this.add_page(window, cx);
@@ -4695,8 +5715,8 @@ mod view_tests {
             .debug_bounds(static_selector(format!("favorite-nav-{}", favorite_id.0)))
             .expect("an expanded favourites group must lay its row out");
         assert!(
-            (f32::from(favorite.size.height) - 32.).abs() < 0.5,
-            "the favourite row must keep its 32pt row height: {}",
+            (f32::from(favorite.size.height) - 28.).abs() < 0.5,
+            "the favourite row must keep the new 28pt content-tree height: {}",
             f32::from(favorite.size.height)
         );
         let header = window
@@ -4815,8 +5835,10 @@ mod view_tests {
 
     #[gpui::test]
     fn the_two_sidebar_groups_collapse_independently(cx: &mut TestAppContext) {
-        let (_scratch, workspace, window) =
-            mounted_workspace(cx, "gpui-sidebar-groups-independent");
+        let scratch = quire_core::testing::ScratchDir::new("gpui-sidebar-groups-independent");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
         let (favorites_on, recents_on) = window.update(|window, app| {
             workspace.update(app, |this, cx| {
                 this.add_page(window, cx);
@@ -4889,8 +5911,10 @@ mod view_tests {
 
     #[gpui::test]
     fn the_sidebar_selection_follows_the_visible_area_not_focus(cx: &mut TestAppContext) {
-        let (_scratch, workspace, window) =
-            mounted_workspace(cx, "gpui-sidebar-area-selection");
+        let scratch = quire_core::testing::ScratchDir::new("gpui-sidebar-area-selection");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
         let page_id = window.read(|app| workspace.read(app).session.page.id);
         assert_eq!(
             window.read(|app| workspace.read(app).sidebar_selection()),
@@ -4958,8 +5982,176 @@ mod view_tests {
     }
 
     #[gpui::test]
-    fn the_search_row_lays_out_under_the_recents_group(cx: &mut TestAppContext) {
-        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-sidebar-search-order");
+    fn the_sidebar_partitions_modes_from_content_and_keeps_destinations_in_its_footer(
+        cx: &mut TestAppContext,
+    ) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-sidebar-partitioned-layout");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        let page_id = window.read(|app| workspace.read(app).session.page.id);
+        window.run_until_parked();
+        let sidebar = required_bounds(window, "sidebar-panel");
+        assert_eq!(f32::from(sidebar.size.width), 268.);
+
+        let search = required_bounds(window, "sidebar-search");
+        let notes = required_bounds(window, "sidebar-organizer-notes");
+        let tasks = required_bounds(window, "sidebar-organizer-tasks");
+        let divider = required_bounds(window, "sidebar-mode-divider");
+        let content_header = required_bounds(window, "workspace-root-drop-target");
+        let page = required_bounds(
+            window,
+            static_selector(format!("sidebar-page-{}", page_id.0)),
+        );
+        let new_page = required_bounds(window, "sidebar-new-page");
+        let footer = required_bounds(window, "sidebar-footer");
+        let trash = required_bounds(window, "sidebar-trash");
+        let settings = required_bounds(window, "sidebar-settings");
+        let avatar = required_bounds(window, "sidebar-avatar");
+
+        assert_eq!(f32::from(notes.size.height), 32., "work modes are 32pt");
+        assert_eq!(f32::from(page.size.height), 28., "content rows are 28pt");
+        assert_eq!(
+            search.origin.y,
+            sidebar.origin.y + px(super::SIDEBAR_HEADER_HEIGHT),
+            "the top search sits directly below the 52pt brand row"
+        );
+        assert!(
+            search.origin.y < notes.origin.y
+                && notes.origin.y < tasks.origin.y
+                && tasks.origin.y < divider.origin.y
+                && divider.origin.y < content_header.origin.y
+                && content_header.origin.y < page.origin.y
+                && page.origin.y < new_page.origin.y,
+            "the sidebar keeps the reference order: search, modes, divider, content tree, create row"
+        );
+        assert_eq!(
+            footer.origin.y + footer.size.height,
+            sidebar.origin.y + sidebar.size.height,
+            "the footer is pinned to the bottom instead of scrolling with the tree"
+        );
+        assert!(
+            footer.origin.y > new_page.origin.y,
+            "the footer follows the scrollable content"
+        );
+        assert!(
+            trash.origin.x >= footer.origin.x
+                && settings.origin.x >= trash.origin.x + trash.size.width
+                && avatar.origin.x >= settings.origin.x + settings.size.width,
+            "回收站, 设置 and the workspace monogram share the footer strip"
+        );
+
+        // Both add affordances now exist: the compact group-heading plus sits
+        // above the tree and the reference's 新建页面 row closes it.
+        window.simulate_mouse_down(
+            center(new_page),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| {
+                workspace
+                    .read(app)
+                    .fixed_context_menu
+                    .map(|(target, ..)| target)
+            }),
+            Some(5),
+            "新建页面 opens the existing page/board menu"
+        );
+        window.simulate_mouse_up(
+            point(px(1.), px(1.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        window.run_until_parked();
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+
+        // The footer's 回收站 is a destination: it opens the existing
+        // organizer bin, keeps it open on a second click, and gives up the
+        // single active wash when a work mode is chosen.
+        window.simulate_click(center(trash), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| {
+                let this = workspace.read(app);
+                (
+                    this.organizer_open,
+                    this.organizer_trash,
+                    this.sidebar_selection(),
+                )
+            }),
+            (true, true, super::SidebarSelection::Trash),
+            "the footer trash opens the existing organizer bin"
+        );
+        window.simulate_click(center(trash), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(
+            window.read(|app| {
+                let this = workspace.read(app);
+                this.organizer_trash && this.sidebar_selection() == super::SidebarSelection::Trash
+            }),
+            "the trash entry is a destination, not a toggle"
+        );
+        window.simulate_click(center(notes), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| {
+                let this = workspace.read(app);
+                (
+                    this.organizer_open,
+                    this.organizer_trash,
+                    this.sidebar_selection(),
+                )
+            }),
+            (true, false, super::SidebarSelection::Notes),
+            "choosing 笔记 leaves the bin and owns the work-mode wash"
+        );
+        window.simulate_click(center(tasks), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| {
+                let this = workspace.read(app);
+                (this.organizer_tasks, this.sidebar_selection())
+            }),
+            (true, super::SidebarSelection::Tasks)
+        );
+    }
+
+    #[gpui::test]
+    fn the_sidebar_content_tree_uses_neutral_page_glyphs(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-sidebar-board-glyph");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.add_board_page(None, window, cx);
+            })
+        });
+        window.run_until_parked();
+        let board = window.read(|app| workspace.read(app).session.page.id);
+        let row = required_bounds(window, static_selector(format!("sidebar-page-{}", board.0)));
+        assert_eq!(f32::from(row.size.height), 28.);
+        let glyph = required_bounds(window, static_selector(format!("page-icon-{}", board.0)));
+        assert_eq!(glyph.size, size(px(14.), px(14.)));
+        assert!(
+            window.debug_bounds("sidebar-new-page").is_some(),
+            "the scrollable tree keeps its create row"
+        );
+        assert!(
+            window
+                .debug_bounds(static_selector(format!("page-board-badge-{}", board.0)))
+                .is_none(),
+            "board pages keep the same doc glyph as ordinary pages, with no type badge"
+        );
+    }
+
+    #[gpui::test]
+    fn the_search_field_leads_the_sidebar_above_the_work_modes(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-sidebar-search-order");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
         window.update(|window, app| {
             workspace.update(app, |this, cx| {
                 this.add_page(window, cx);
@@ -4968,7 +6160,7 @@ mod view_tests {
             });
         });
         window.run_until_parked();
-        let (notes, tasks, recents, search, header) = {
+        let (search, mode_heading, notes, tasks, divider, header) = {
             let mut row_y = |selector: &'static str| {
                 f32::from(
                     window
@@ -4979,23 +6171,24 @@ mod view_tests {
                 )
             };
             (
+                row_y("sidebar-search"),
+                row_y("sidebar-mode-heading"),
                 row_y("sidebar-organizer-notes"),
                 row_y("sidebar-organizer-tasks"),
-                row_y("sidebar-recents-toggle"),
-                row_y("sidebar-search"),
+                row_y("sidebar-mode-divider"),
                 row_y("workspace-root-drop-target"),
             )
         };
         assert!(
-            notes < tasks && tasks < recents,
-            "the two organizer entries and the recents group keep their order: notes {notes}, tasks {tasks}, recents {recents}"
+            search < mode_heading && mode_heading < notes && notes < tasks && tasks < divider,
+            "search leads the fixed work-mode block: search {search}, heading {mode_heading}, notes {notes}, tasks {tasks}, divider {divider}"
         );
         assert!(
-            recents < search && search < header,
-            "the search row belongs under the recents group and above the workspace header: recents {recents}, search {search}, header {header}"
+            divider < header,
+            "the scrollable content tree follows the mode divider: divider {divider}, header {header}"
         );
-        // Moved into the scroll list it must still open the same overlay that
-        // Ctrl+P opens, at the geometry the layout reports.
+        // The top search field must still open the same overlay that Ctrl+P
+        // opens, at the geometry the layout reports.
         let bounds = window
             .debug_bounds("sidebar-search")
             .expect("the search row must be laid out");
@@ -5443,6 +6636,178 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn settings_uses_grouped_cards_with_right_aligned_controls(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-settings-groups");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.update(|_, cx| cx.refresh_windows());
+        window.run_until_parked();
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.toggle_theme_picker(window, cx));
+        });
+        window.run_until_parked();
+
+        for removed in [
+            "settings-tabs",
+            "settings-tab-0",
+            "settings-sidebar",
+            "settings-theme-grid",
+            "theme-option-midnight",
+        ] {
+            assert!(
+                window.debug_bounds(removed).is_none(),
+                "{removed} must not exist in the grouped settings page"
+            );
+        }
+        for card in [
+            "settings-card-appearance",
+            "settings-card-startup",
+            "settings-card-sync",
+            "settings-card-mcp",
+            "settings-card-shortcuts",
+            "settings-card-about",
+        ] {
+            assert!(
+                window.debug_bounds(card).is_some(),
+                "{card} must be present as a grouped container"
+            );
+        }
+        let content = required_bounds(window, "settings-page-content");
+        assert!(
+            content.size.width <= px(760.) + px(0.5),
+            "the grouped column keeps a readable maximum width, got {:?}",
+            content.size
+        );
+        let appearance = required_bounds(window, "settings-card-appearance");
+        let startup = required_bounds(window, "settings-card-startup");
+        let sync = required_bounds(window, "settings-card-sync");
+        let mcp = required_bounds(window, "settings-card-mcp");
+        assert!(
+            (f32::from(appearance.size.width) - f32::from(startup.size.width)).abs() <= 0.5
+                && (f32::from(sync.size.width) - f32::from(mcp.size.width)).abs() <= 0.5,
+            "group cards share one column width"
+        );
+        assert!(
+            appearance.origin.y < startup.origin.y
+                && startup.origin.y < sync.origin.y
+                && sync.origin.y < mcp.origin.y,
+            "groups stack vertically instead of switching through tabs"
+        );
+
+        let row = required_bounds(window, "settings-row-startup-quick-note");
+        let toggle = required_bounds(window, "quick-note-on-start");
+        assert!(
+            toggle.origin.x > row.origin.x + row.size.width / 2.,
+            "a setting control sits on the right side of its row: row {row:?}, toggle {toggle:?}"
+        );
+        assert!(
+            toggle.origin.x + toggle.size.width <= row.origin.x + row.size.width + px(1.),
+            "the control stays inside its row"
+        );
+        let theme_row = required_bounds(window, "settings-row-appearance-theme");
+        let theme_select = required_bounds(window, "settings-theme-select");
+        assert!(
+            theme_select.origin.x > theme_row.origin.x + theme_row.size.width / 2.,
+            "the theme picker is a right-aligned dropdown control"
+        );
+
+        // Search narrows the same grouped page; it never switches to a tab.
+        window.update(|_, app| {
+            workspace.update(app, |this, cx| {
+                this.search_query = "mcp".into();
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        assert!(window.debug_bounds("settings-card-mcp").is_some());
+        window.update(|_, app| {
+            workspace.update(app, |this, cx| {
+                this.search_query = "不存在的设置".into();
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        assert!(
+            window.debug_bounds("settings-no-results").is_some(),
+            "an unmatched search shows an explicit empty state"
+        );
+    }
+
+    #[gpui::test]
+    fn theme_dropdown_stays_open_long_enough_to_pick_a_palette(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-settings-theme-menu");
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.update(|_, cx| cx.refresh_windows());
+        window.run_until_parked();
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.toggle_theme_picker(window, cx));
+        });
+        window.run_until_parked();
+
+        let trigger = required_bounds(window, "settings-theme-select");
+        window.simulate_click(center(trigger), gpui::Modifiers::none());
+        window.run_until_parked();
+        let menu = required_bounds(window, "settings-theme-menu");
+        let trigger = required_bounds(window, "settings-theme-select");
+        let trigger_right = trigger.origin.x + trigger.size.width;
+        let menu_right = menu.origin.x + menu.size.width;
+        assert!(
+            (f32::from(menu_right) - f32::from(trigger_right)).abs() <= 2.,
+            "the dropdown menu aligns to the right edge of its trigger: trigger {trigger:?}, menu {menu:?}"
+        );
+        assert!(
+            menu.origin.y >= trigger.origin.y + trigger.size.height,
+            "the dropdown opens below the trigger: trigger {trigger:?}, menu {menu:?}"
+        );
+
+        let option = required_bounds(window, "settings-theme-option-light");
+        window.simulate_click(center(option), gpui::Modifiers::none());
+        window.run_until_parked();
+        let (theme_choice, picker_open, menu_open, stored_theme) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.theme_choice.clone(),
+                this.theme_picker_open,
+                this.settings_theme_open,
+                this.session.setting("gpui.theme").map(str::to_owned),
+            )
+        });
+        assert!(!menu_open, "choosing a palette closes the dropdown");
+        assert_eq!(theme_choice, "light");
+        assert_eq!(stored_theme.as_deref(), Some("light"));
+        assert!(
+            picker_open,
+            "selecting a theme from the dropdown keeps the settings page open"
+        );
+        assert!(window.debug_bounds("settings-page").is_some());
+
+        // Clicking the trigger again closes the menu instead of instantly reopening it.
+        let trigger = required_bounds(window, "settings-theme-select");
+        window.simulate_click(center(trigger), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(
+            window.read(|app| workspace.read(app).settings_theme_open),
+            "clicking the trigger opens the dropdown"
+        );
+        let trigger = required_bounds(window, "settings-theme-select");
+        window.simulate_click(center(trigger), gpui::Modifiers::none());
+        window.run_until_parked();
+        let (menu_open, picker_open) = window.read(|app| {
+            let this = workspace.read(app);
+            (this.settings_theme_open, this.theme_picker_open)
+        });
+        assert!(
+            !menu_open,
+            "a second click on the trigger closes the dropdown"
+        );
+        assert!(
+            picker_open,
+            "dismissing the dropdown does not leave settings"
+        );
+    }
+
+    #[gpui::test]
     fn the_note_selection_verbs_and_their_toggle_share_one_row(cx: &mut TestAppContext) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-note-toolbar-selection");
         let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
@@ -5490,11 +6855,7 @@ mod view_tests {
     #[gpui::test]
     fn the_organizer_toolbars_fit_on_their_title_rows(cx: &mut TestAppContext) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-organizer-title-row");
-        let (workspace, window) = mounted_workspace_at(
-            cx,
-            &scratch.path().join("quire.db"),
-            false,
-        );
+        let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
         window.simulate_resize(size(px(1200.), px(800.)));
         window.update(|_, cx| cx.refresh_windows());
         let note = window.update(|window, app| {
@@ -5522,7 +6883,10 @@ mod view_tests {
                 (f32::from(bounds.origin.y) - note_row).abs() < 1.,
                 "{selector} must share the note title row"
             );
-            assert!(f32::from(bounds.size.width) == 28., "{selector} stays square");
+            assert!(
+                f32::from(bounds.size.width) == 28.,
+                "{selector} stays square"
+            );
         }
         assert!(
             window.debug_bounds("organizer-note-toolbar").is_none(),
@@ -5642,7 +7006,11 @@ mod view_tests {
         assert_eq!(super::MENU_RULE_HEIGHT, 16.5);
         assert_eq!(super::menu_height(4, 1), 160.5);
         let dark = super::popover_shadow(&super::Palette::load("midnight"));
-        assert_eq!(dark.len(), 2, "the dark popover gets a drop plus a contact shadow");
+        assert_eq!(
+            dark.len(),
+            2,
+            "the dark popover gets a drop plus a contact shadow"
+        );
         assert!(
             dark[0].color.a > 0.5 && dark[0].blur_radius == px(32.),
             "Quiet's dark popover drop is 60% black, 32pt blur, not the vague 10% Tailwind lg"
@@ -5655,15 +7023,16 @@ mod view_tests {
         );
     }
 
-    /// The shell's shared tokens and the geometry they produce: a 240pt
-    /// sidebar (200–244 range) with 12pt insets, 32pt rows 8pt apart under a
-    /// 40pt header, and a 720pt reading column whose title and first block
-    /// open on one edge.
+    /// The shell's shared tokens and the geometry they produce: a 268pt
+    /// sidebar (240–328 range) with a 52pt brand row, a 32pt search field,
+    /// 32pt work-mode rows, and a 720pt reading column whose title and first
+    /// block open on one edge.
     #[gpui::test]
     fn the_shell_follows_the_spacing_scale(cx: &mut TestAppContext) {
-        assert_eq!(super::SIDEBAR_DEFAULT_WIDTH, 240.);
-        assert_eq!(super::SIDEBAR_MIN_WIDTH, 200.);
-        assert_eq!(super::SIDEBAR_MAX_WIDTH, 244.);
+        assert_eq!(super::SIDEBAR_DEFAULT_WIDTH, 268.);
+        assert_eq!(super::SIDEBAR_MIN_WIDTH, 240.);
+        assert_eq!(super::SIDEBAR_MAX_WIDTH, 328.);
+        assert_eq!(super::SIDEBAR_HEADER_HEIGHT, 52.);
         assert_eq!(super::DOC_WIDTH_STANDARD, 720.);
         assert_eq!(super::HEADER_HEIGHT, 40.);
         assert_eq!(super::HEADER_ACTION_SIZE, 32.);
@@ -5698,7 +7067,10 @@ mod view_tests {
         }
         // document_text_left matches the 720pt column: 48 inset + 44 lane +
         // centring slack (1200 content − 96 − (720 + 44)) / 2.
-        assert_eq!(super::document_text_left(1200., 720., super::SPACE_12), 262.);
+        assert_eq!(
+            super::document_text_left(1200., 720., super::SPACE_12),
+            262.
+        );
         // Narrower than the column: only the inset and lane remain.
         assert_eq!(super::document_text_left(768., 720., super::SPACE_12), 92.);
         let scratch = quire_core::testing::ScratchDir::new("gpui-shell-scale");
@@ -5708,7 +7080,11 @@ mod view_tests {
         let sidebar = window
             .debug_bounds("sidebar-panel")
             .expect("the sidebar is laid out");
-        assert_eq!(f32::from(sidebar.size.width), 240., "default sidebar is 240pt");
+        assert_eq!(
+            f32::from(sidebar.size.width),
+            268.,
+            "default sidebar is 268pt"
+        );
         let notes = window
             .debug_bounds("sidebar-organizer-notes")
             .expect("the notes row is laid out");
@@ -5721,14 +7097,18 @@ mod view_tests {
         assert_eq!(f32::from(notes.size.height), 32., "sidebar rows are 32pt");
         assert_eq!(
             f32::from(notes.origin.x - sidebar.origin.x),
-            12.,
-            "the sidebar inset is 12pt"
+            8.,
+            "a work-mode row sits 8pt inside the sidebar edge"
         );
-        assert_eq!(f32::from(header.size.height), 40., "the header row is 40pt");
+        assert_eq!(
+            f32::from(header.size.height),
+            52.,
+            "the sidebar brand row follows the 52pt reference"
+        );
         assert_eq!(
             f32::from(tasks.origin.y - notes.origin.y),
-            40.,
-            "items in a group are 32pt tall and 8pt apart"
+            34.,
+            "a work-mode row is 32pt tall with a 2pt gap"
         );
         let bar = window
             .debug_bounds("content-navigation")
@@ -5771,8 +7151,8 @@ mod view_tests {
             let sidebar = required_bounds(window, "sidebar-panel");
             assert_eq!(
                 f32::from(sidebar.size.width),
-                240.,
-                "the labelled sidebar stays 240pt wide at {width}×{height}"
+                268.,
+                "the partitioned sidebar stays 268pt wide at {width}×{height}"
             );
             let bar = required_bounds(window, "content-navigation");
             assert_eq!(
@@ -5782,14 +7162,14 @@ mod view_tests {
             );
             assert_eq!(
                 f32::from(bar.size.width),
-                width - 240.,
+                width - 268.,
                 "the content takes the remaining width at {width}×{height}"
             );
             let notes = required_bounds(window, "sidebar-organizer-notes");
             assert_eq!(
                 f32::from(notes.size.width),
-                240. - 24.,
-                "the labelled rows span the sidebar's inner width"
+                268. - 1. - 16.,
+                "the work-mode rows span the sidebar's borderless inner width"
             );
             assert!(
                 window.debug_bounds("workspace-root-drop-target").is_some(),
@@ -5825,10 +7205,7 @@ mod view_tests {
         );
         let convert = required_bounds(
             window,
-            Box::leak(
-                format!("block-menu-action-{block:?}-0")
-                    .into_boxed_str(),
-            ),
+            Box::leak(format!("block-menu-action-{block:?}-0").into_boxed_str()),
         );
         assert!(
             (f32::from(convert.size.height) - 32.).abs() < 0.5,
@@ -5851,7 +7228,12 @@ mod view_tests {
 
     #[gpui::test]
     fn the_document_menu_hangs_right_and_opens_page_setup_beside_it(cx: &mut TestAppContext) {
-        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-quiet-doc-menu");
+        // Smoke's timed sidebar collapse would swallow the final organizer
+        // click into the collapsed rail.
+        let scratch = quire_core::testing::ScratchDir::new("gpui-quiet-doc-menu");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
         let toggle = required_bounds(window, "page-options-toggle");
         let bar = required_bounds(window, "content-navigation");
         assert!(
@@ -5881,8 +7263,9 @@ mod view_tests {
             "the menu is flush with the bottom of the 40pt header"
         );
         assert!(
-            (f32::from(menu.origin.x + menu.size.width) - f32::from(toggle.origin.x + toggle.size.width))
-                .abs()
+            (f32::from(menu.origin.x + menu.size.width)
+                - f32::from(toggle.origin.x + toggle.size.width))
+            .abs()
                 < 0.5,
             "the menu's right edge lines up with the ellipsis"
         );
@@ -5934,11 +7317,7 @@ mod view_tests {
                 < 0.5,
             "the 288pt flyout opens 4pt to the left of the 256pt main menu"
         );
-        for selector in [
-            "page-width-standard",
-            "page-width-wide",
-            "page-width-full",
-        ] {
+        for selector in ["page-width-standard", "page-width-wide", "page-width-full"] {
             let card = required_bounds(window, selector);
             assert!(
                 (f32::from(card.size.height) - 66.).abs() < 0.5,
@@ -5967,7 +7346,9 @@ mod view_tests {
                 this.page_width_mode(),
                 this.document_column_width(),
                 this.session.page.full_width,
-                this.session.setting(&super::page_wide_key(page.0)).map(str::to_owned),
+                this.session
+                    .setting(&super::page_wide_key(page.0))
+                    .map(str::to_owned),
                 this.page_options_open,
             )
         });
@@ -6037,11 +7418,7 @@ mod view_tests {
                     this.page_options_sub,
                 )
             }),
-            (
-                !before_small,
-                true,
-                Some(super::DocMenuSub::View)
-            ),
+            (!before_small, true, Some(super::DocMenuSub::View)),
             "a switch applies immediately and keeps its flyout open"
         );
         let backlinks = required_bounds(window, "page-backlinks-toggle");
@@ -6641,26 +8018,17 @@ mod view_tests {
         let (paragraph, heading) = (ids[0], ids[1]);
         let sizes = window.read(|app| {
             let workspace = workspace.read(app);
-            [paragraph, heading]
-                .map(|id| {
-                    let input = workspace
-                        .inputs
-                        .get(&id.0)
-                        .expect("the block has an input once it is on screen");
-                    let input = input.read(app);
-                    (input.font_size, input.line_height())
-                })
+            [paragraph, heading].map(|id| {
+                let input = workspace
+                    .inputs
+                    .get(&id.0)
+                    .expect("the block has an input once it is on screen");
+                let input = input.read(app);
+                (input.font_size, input.line_height())
+            })
         });
-        assert_eq!(
-            sizes[0],
-            (16., 24.),
-            "the body is 16pt on a 24pt line"
-        );
-        assert_eq!(
-            sizes[1],
-            (28., 36.),
-            "an H1 is 28pt on a 36pt line"
-        );
+        assert_eq!(sizes[0], (16., 24.), "the body is 16pt on a 24pt line");
+        assert_eq!(sizes[1], (28., 36.), "an H1 is 28pt on a 36pt line");
     }
 
     /// The handle belongs to its text line, not to the row box: a heading's
@@ -6695,9 +8063,7 @@ mod view_tests {
                     .collect::<Vec<_>>()
             })
         });
-        window.update(|window, app| {
-            workspace.update(app, |this, cx| this.sync_inputs(window, cx))
-        });
+        window.update(|window, app| workspace.update(app, |this, cx| this.sync_inputs(window, cx)));
         window.run_until_parked();
         let (_previous, heading, paragraph) = (ids[0], ids[1], ids[2]);
         let small_text = window.read(|app| workspace.read(app).session.page.small_text);
@@ -6715,11 +8081,10 @@ mod view_tests {
             .expect("the heading rail is mounted under the pointer");
         // The H1 row's top padding is the collapsed margin above it minus the
         // row's 4pt click pad; the pill is 28 high including its rim.
-        let heading_gap_above = (super::collapsed_gap_above(
-            Some(BlockKind::Paragraph),
-            BlockKind::Heading1,
-        ) - super::BLOCK_ROW_PAD)
-            .max(0.);
+        let heading_gap_above =
+            (super::collapsed_gap_above(Some(BlockKind::Paragraph), BlockKind::Heading1)
+                - super::BLOCK_ROW_PAD)
+                .max(0.);
         let full_line_center = full_row.origin.y
             + px(heading_gap_above + super::block_line_height(BlockKind::Heading1, small_text) / 2.);
         let full_rail_center = full_handle.origin.y + full_handle.size.height / 2.;
@@ -6752,16 +8117,14 @@ mod view_tests {
             .expect("the paragraph rail is mounted under the pointer");
         // A paragraph after a heading also uses the collapsed margin above
         // it, minus the same 4pt click pad, and its own line box.
-        let paragraph_gap_above = (super::collapsed_gap_above(
-            Some(BlockKind::Heading1),
-            BlockKind::Paragraph,
-        ) - super::BLOCK_ROW_PAD)
-            .max(0.);
+        let paragraph_gap_above =
+            (super::collapsed_gap_above(Some(BlockKind::Heading1), BlockKind::Paragraph)
+                - super::BLOCK_ROW_PAD)
+                .max(0.);
         let paragraph_line_center = paragraph_row.origin.y
             + px(paragraph_gap_above
                 + super::block_line_height(BlockKind::Paragraph, small_text) / 2.);
-        let paragraph_rail_center =
-            paragraph_handle.origin.y + paragraph_handle.size.height / 2.;
+        let paragraph_rail_center = paragraph_handle.origin.y + paragraph_handle.size.height / 2.;
         assert!(
             (f32::from(paragraph_rail_center - paragraph_line_center)).abs() <= 1.,
             "a body handle is centred on its 24pt first line: row {:?}, handle {:?}",
@@ -8069,8 +9432,7 @@ mod view_tests {
             bounds
         });
         assert!(
-            actions[0].origin.x < actions[1].origin.x
-                && actions[1].origin.x < actions[2].origin.x,
+            actions[0].origin.x < actions[1].origin.x && actions[1].origin.x < actions[2].origin.x,
             "the header actions read + · search · … from left to right"
         );
         assert_eq!(
@@ -8124,12 +9486,13 @@ mod view_tests {
         );
     }
 
-    /// The ZCode-shaped rail: a complete full-height column from y=0 whose own
-    /// 40px top row holds the workspace mark and the history arrows, with the
-    /// organizer entries right below it. The content bar starts at the rail's
-    /// right edge, so nothing cuts across the sidebar.
+    /// The partitioned sidebar keeps its own full-height column from y=0. Its
+    /// 52pt brand row holds the collapse toggle on the left, the workspace
+    /// name and menu chevron beside it, and the history/create tools on the
+    /// right; the search and work modes follow below. The content bar starts
+    /// at the rail's right edge, so nothing cuts across the sidebar.
     #[gpui::test]
-    fn the_sidebar_header_is_the_zcode_rail(cx: &mut TestAppContext) {
+    fn the_sidebar_header_is_the_partitioned_brand_row(cx: &mut TestAppContext) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-rail-zcode");
         let db = scratch.path().join("quire.db");
         let (workspace, window) = mounted_workspace_at(cx, &db, false);
@@ -8143,6 +9506,12 @@ mod view_tests {
         let notes = window
             .debug_bounds("sidebar-organizer-notes")
             .expect("the notes row must be laid out");
+        let brand = window
+            .debug_bounds("sidebar-workspace-brand")
+            .expect("the workspace name must be laid out");
+        let search = window
+            .debug_bounds("sidebar-search")
+            .expect("the search field must be laid out");
         assert!(
             window.debug_bounds("add-page").is_none(),
             "the standalone new-page row is gone; Ctrl+N and the context menu create pages"
@@ -8162,12 +9531,20 @@ mod view_tests {
         );
         assert_eq!(bar.origin.y, px(0.), "the content bar is the first row");
         assert!(
-            toggle.origin.x >= sidebar.origin.x + px(20.),
-            "the toggle lives inside the sidebar header, past the workspace mark"
+            toggle.origin.x <= sidebar.origin.x + px(14.),
+            "the collapse toggle leads the brand row on the left"
         );
         assert!(
-            notes.origin.y >= toggle.origin.y,
-            "the organizer rows hang below the header row"
+            brand.origin.x >= toggle.origin.x + toggle.size.width,
+            "the workspace name follows the collapse toggle"
+        );
+        assert!(
+            search.origin.y >= sidebar.origin.y + px(super::SIDEBAR_HEADER_HEIGHT),
+            "the top search field sits below the 52pt brand row"
+        );
+        assert!(
+            notes.origin.y > search.origin.y,
+            "the work-mode rows hang below the top search field"
         );
         assert!(
             toggle.origin.x >= sidebar.origin.x
@@ -8176,7 +9553,7 @@ mod view_tests {
         );
         assert!(
             toggle.origin.y < bar.origin.y + bar.size.height,
-            "the toggle shares the 40px header row with the content bar"
+            "the compact brand controls begin inside the top strip beside the content bar"
         );
         let (back, forward) = (
             window
@@ -10390,9 +11767,10 @@ mod view_tests {
     }
 
     /// The unified bar is sized only through `ui_scale::px`, so at the user's
-    /// 150% it keeps its proportions: 40pt header, 32pt history arrows centered
-    /// beside the sidebar's mark and toggle. This is the geometry the old
-    /// self-drawn title bar buttons got wrong by wrapping bounds in `px` twice.
+    /// 150% it keeps its proportions: the sidebar's 52pt brand row holds
+    /// 28pt controls, and the content bar keeps its own 40pt height. This is
+    /// the geometry the old self-drawn title bar buttons got wrong by wrapping
+    /// bounds in `px` twice.
     #[gpui::test]
     fn the_content_navigation_bar_follows_the_ui_scale(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -10427,14 +11805,23 @@ mod view_tests {
         // The test module's `px` is GPUI's raw pixel unit; the expected
         // geometry has to go through the UI scale the same way the view does.
         let scaled = quire_gpui::ui_scale::px;
-        assert_eq!(back.size, size(scaled(32.), scaled(32.)));
-        assert_eq!(forward.size, size(scaled(32.), scaled(32.)));
-        // The 40pt header centers the 32px arrows in the sidebar's own row.
-        let nav_y = (scaled(40.) - scaled(32.)) / 2.;
-        // Sidebar padding 12 + Q tile 24 + 4pt header gap = 40.
-        assert_eq!(back.origin, point(scaled(40.), nav_y));
-        // The history arrows sit 4pt apart (32 + 4).
-        assert_eq!(forward.origin, point(scaled(76.), nav_y));
+        assert_eq!(back.size, size(scaled(28.), scaled(28.)));
+        assert_eq!(forward.size, size(scaled(28.), scaled(28.)));
+        // The 52pt brand row centers the 28pt controls.
+        let nav_y = (scaled(super::SIDEBAR_HEADER_HEIGHT) - scaled(28.)) / 2.;
+        assert_eq!(back.origin.y, nav_y);
+        assert_eq!(
+            forward.origin,
+            point(back.origin.x + scaled(32.), nav_y),
+            "the 28pt history arrows sit 4pt apart"
+        );
+        let toggle = control(window, "sidebar-toggle");
+        assert_eq!(toggle.origin, point(scaled(12.), nav_y));
+        let brand = control(window, "sidebar-workspace-brand");
+        assert!(
+            brand.origin.x >= toggle.origin.x + toggle.size.width,
+            "the workspace name follows the leading collapse toggle"
+        );
         // The caption strip is system chrome: raw pixels, unaffected by the
         // 150% app zoom, still flush in the top-right corner.
         let strip = control(window, "window-caption-strip");
@@ -10479,7 +11866,11 @@ mod view_tests {
         );
         let strip = control(window, "window-caption-strip");
         assert_eq!(strip.size, size(px(163.), px(32.)));
-        assert_eq!(strip.origin.y, px(4.), "the caption strip is centred in the 40pt header");
+        assert_eq!(
+            strip.origin.y,
+            px(4.),
+            "the caption strip is centred in the 40pt header"
+        );
         let window_width = window.update(|window, _| window.bounds().size.width);
         assert_eq!(
             strip.origin.x + strip.size.width,
@@ -10501,23 +11892,24 @@ mod view_tests {
             window_width,
             "the close hit area reaches the window corner (no outer gap)"
         );
-        // The history arrows share the sidebar's own 48px top row with the
-        // workspace mark and the toggle; the content bar starts right of it.
+        // The history arrows and create button share the sidebar's 52pt brand
+        // row; the content bar starts right of the sidebar.
         let (back, forward) = (
             control(window, "navigate-back"),
             control(window, "navigate-forward"),
         );
         let bar = control(window, "content-navigation");
-        assert_eq!(back.size, size(px(32.), px(32.)));
-        assert_eq!(forward.size, size(px(32.), px(32.)));
-        assert_eq!(back.origin.y, px(4.));
-        assert_eq!(forward.origin, point(back.origin.x + px(36.), px(4.)));
+        assert_eq!(back.size, size(px(28.), px(28.)));
+        assert_eq!(forward.size, size(px(28.), px(28.)));
+        assert_eq!(back.origin.y, px(12.));
+        assert_eq!(forward.origin, point(back.origin.x + px(32.), px(12.)));
         assert!(
             back.origin.x + back.size.width < bar.origin.x,
             "the arrows are inside the sidebar, not the content bar"
         );
         let toggle = control(window, "sidebar-toggle");
-        assert_eq!(toggle.origin.y, px(4.));
+        assert_eq!(toggle.origin.y, px(12.));
+        assert_eq!(toggle.origin.x, px(12.));
         assert!(
             toggle.origin.x < bar.origin.x,
             "the toggle is inside the sidebar header"
@@ -10719,9 +12111,7 @@ mod view_tests {
         });
         window.run_until_parked();
         let convert = window
-            .debug_bounds(static_selector(format!(
-                "block-menu-action-{block:?}-0"
-            )))
+            .debug_bounds(static_selector(format!("block-menu-action-{block:?}-0")))
             .expect("the block menu exposes 转换为…");
         window.simulate_click(center(convert), gpui::Modifiers::none());
         window.run_until_parked();
@@ -10761,15 +12151,12 @@ mod view_tests {
         });
         window.run_until_parked();
         let background = window
-            .debug_bounds(static_selector(format!(
-                "block-menu-action-{block:?}-2"
-            )))
+            .debug_bounds(static_selector(format!("block-menu-action-{block:?}-2")))
             .expect("the block menu exposes 背景颜色");
         window.simulate_click(center(background), gpui::Modifiers::none());
         window.run_until_parked();
         assert!(
-            window
-                .read(|app| workspace.read(app).color_picker.is_some()),
+            window.read(|app| workspace.read(app).color_picker.is_some()),
             "choosing 背景颜色 opens the picker instead of closing silently"
         );
         let yellow = ColorKind::Yellow;
@@ -10823,15 +12210,15 @@ mod view_tests {
     }
 
     #[test]
-    fn settings_search_matches_case_insensitive_substrings_across_tabs() {
-        assert!(settings_section_visible("托盘", 0, 1, "通用 托盘 快捷键"));
+    fn settings_search_matches_case_insensitive_substrings_across_groups() {
         assert!(settings_matches("alt+n", "全局 Alt+N 速记"));
         assert!(settings_matches("ctrl+f", "页面内查找 Ctrl+F find in page"));
         assert!(!settings_matches("ctrl+f", "新建页面 Ctrl+N new page"));
         assert!(settings_matches("", "任意设置"));
         assert!(!settings_matches("不存在", "同步 局域网 设备"));
-        assert!(settings_section_visible("", 4, 4, "快捷键"));
-        assert!(!settings_section_visible("", 4, 1, "通用"));
+        assert_eq!(theme_display_name("system"), "跟随系统");
+        assert_eq!(theme_display_name("midnight"), "🌙 暗夜蓝");
+        assert_eq!(theme_palettes().len(), Palette::all().len() + 1);
     }
 
     #[test]
@@ -11615,6 +13002,8 @@ fn slash_items() -> &'static [(&'static str, &'static str, SlashAction)] {
 #[derive(Clone, serde::Deserialize)]
 struct Palette {
     id: String,
+    name: String,
+    emoji: String,
     bg: String,
     grad2: String,
     fg: String,
@@ -11877,6 +13266,19 @@ struct BoardNodeDrag {
     moved: bool,
 }
 
+/// One board node whose text is being edited inline. The draft lives in
+/// `Workspace::board_text_draft`; this record only says which node the draft
+/// belongs to and how to write it back. `board` keeps the pointer valid even
+/// if the workspace has already moved to another page while the input blurs.
+#[derive(Clone, Debug)]
+struct BoardTextEdit {
+    board: String,
+    node: String,
+    page: u64,
+    is_free: bool,
+    original: String,
+}
+
 pub struct Workspace {
     session: Session,
     navigation_history: NavigationHistory,
@@ -11909,6 +13311,13 @@ pub struct Workspace {
     board_edge_dashed: bool,
     board_edge_arrow: bool,
     board_drag: Option<BoardNodeDrag>,
+    board_text_input: Entity<TextInput>,
+    board_text_subscription: Option<Subscription>,
+    board_text_edit: Option<BoardTextEdit>,
+    board_text_draft: String,
+    /// Flat pre-order of node UUIDs for this board's outline. Empty means the
+    /// canvas position ordering. Stored per board page in shell settings.
+    board_outline_order: Vec<String>,
     /// Last painted canvas bounds. The surface turns a pointer position into
     /// board coordinates for edge selection; pointer deltas for dragging use
     /// design px directly and do not need these bounds.
@@ -12121,7 +13530,8 @@ pub struct Workspace {
     ui_zoom: f32,
     theme_picker_open: bool,
     settings_focus_return: Option<FocusHandle>,
-    settings_tab: usize,
+    settings_theme_open: bool,
+    settings_theme_anchor: Rc<RefCell<Option<Bounds<Pixels>>>>,
     icon_picker_open: bool,
     format_bar_open: bool,
     page_options_open: bool,
@@ -12415,6 +13825,12 @@ impl Workspace {
         board_node_title_input.update(cx, |input, _| {
             input.placeholder = Some("节点名称（不需要页面）".into())
         });
+        let board_text_input =
+            cx.new(|cx| TextInput::new(String::new(), Vec::new(), 14., window, cx));
+        board_text_input.update(cx, |input, _| {
+            input.placeholder = Some("节点名称".into());
+            input.line_height = 20.;
+        });
         let task_list_name_input =
             cx.new(|cx| TextInput::new(String::new(), Vec::new(), 12., window, cx));
         task_list_name_input.update(cx, |input, _| input.placeholder = Some("清单名称".into()));
@@ -12587,6 +14003,10 @@ impl Workspace {
         } else {
             BoardLayout::Canvas
         };
+        let board_outline_order = session
+            .setting(&board_outline_order_key(board_loaded_page.0))
+            .map(parse_board_outline_order)
+            .unwrap_or_default();
         let mut this = Self {
             session,
             version_name_input,
@@ -12613,6 +14033,11 @@ impl Workspace {
             board_edge_arrow: true,
             board_drag: None,
             board_canvas_bounds: Rc::new(RefCell::new(Bounds::default())),
+            board_text_input,
+            board_text_subscription: None,
+            board_text_edit: None,
+            board_text_draft: String::new(),
+            board_outline_order,
             sync_name_input,
             sync_name_subscription: None,
             sync_name_draft,
@@ -12775,7 +14200,8 @@ impl Workspace {
             ui_zoom,
             theme_picker_open: false,
             settings_focus_return: None,
-            settings_tab: 0,
+            settings_theme_open: false,
+            settings_theme_anchor: Rc::new(RefCell::new(None)),
             icon_picker_open: false,
             format_bar_open: false,
             page_options_open: false,
@@ -13123,6 +14549,47 @@ impl Workspace {
                 _ => {}
             },
         ));
+        let board_text_input = this.board_text_input.clone();
+        this.board_text_subscription = Some(cx.subscribe_in(
+            &board_text_input,
+            window,
+            |this, _, event, window, cx| match event {
+                InputEvent::Edited { text, .. } => {
+                    if this.board_text_edit.is_some() {
+                        this.board_text_draft = text.clone();
+                        cx.notify();
+                    }
+                }
+                InputEvent::Split(_) => {
+                    let Some(edit) = this.board_text_edit.clone() else {
+                        return;
+                    };
+                    this.commit_board_text_edit(window, cx);
+                    this.board_create_sibling_after(Some(edit.page), window, cx);
+                }
+                InputEvent::Indent => {
+                    if this.board_text_edit.is_some() {
+                        this.board_indent_selected(window, cx);
+                    }
+                }
+                InputEvent::Outdent => {
+                    if this.board_text_edit.is_some() {
+                        this.board_outdent_selected(window, cx);
+                    }
+                }
+                InputEvent::DismissSlash => {
+                    if this.board_text_edit.is_some() {
+                        this.cancel_board_text_edit(window, cx);
+                    }
+                }
+                InputEvent::Blurred => {
+                    if this.board_text_edit.is_some() {
+                        this.commit_board_text_edit(window, cx);
+                    }
+                }
+                _ => {}
+            },
+        ));
         let task_list_name_input = this.task_list_name_input.clone();
         this.task_list_name_subscription = Some(cx.subscribe_in(
             &task_list_name_input,
@@ -13314,6 +14781,9 @@ impl Workspace {
                     } else {
                         this.search_query = text.clone();
                         this.search_selected = 0;
+                        if this.theme_picker_open {
+                            this.settings_theme_open = false;
+                        }
                     }
                     cx.notify();
                 }
@@ -13347,6 +14817,9 @@ impl Workspace {
                 InputEvent::DismissSlash => {
                     if this.command_palette_open {
                         this.close_command_palette(window, cx);
+                    } else if this.settings_theme_open {
+                        this.settings_theme_open = false;
+                        cx.notify();
                     } else if this.theme_picker_open {
                         this.close_settings(window, cx);
                     } else {
@@ -14247,7 +15720,6 @@ impl Workspace {
                     this.invoke_palette_command(window, cx);
                     assert!(this.theme_picker_open);
                     let settings_return_focus = this.settings_focus_return.clone();
-                    let saved_settings_tab = this.settings_tab;
                     let saved_sync_status = std::mem::replace(
                         &mut this.sync_status,
                         "隔离 smoke：较长的同步状态文本应在固定宽度设置对话框内折行显示，而不是撑宽内容列".into(),
@@ -14255,17 +15727,12 @@ impl Workspace {
                     let saved_sync_warning = this.sync_listener_warning.replace(
                         "隔离 smoke：较长的监听诊断文本需要完整折行，并保持同步设置和右侧操作在对话框范围内".into(),
                     );
-                    this.settings_tab = 2;
-                    let sync_settings_frame = this.render(window, cx);
-                    drop(sync_settings_frame);
-                    this.settings_tab = 3;
                     let saved_mcp_status = std::mem::replace(
                         &mut this.mcp_status,
                         "隔离 smoke：MCP listener has a longer diagnostic message that must wrap inside the settings dialog".into(),
                     );
-                    let mcp_settings_frame = this.render(window, cx);
-                    drop(mcp_settings_frame);
-                    this.settings_tab = saved_settings_tab;
+                    let settings_frame = this.render(window, cx);
+                    drop(settings_frame);
                     this.sync_status = saved_sync_status;
                     this.sync_listener_warning = saved_sync_warning;
                     this.mcp_status = saved_mcp_status;
@@ -14274,7 +15741,7 @@ impl Workspace {
                         assert!(focus.is_focused(window), "closing settings restores its previous focus");
                     }
                     eprintln!("SMOKE: Ctrl+K command palette filtering and settings action passed");
-                    eprintln!("SMOKE: long sync and MCP diagnostics render in constrained settings tabs");
+                    eprintln!("SMOKE: long sync and MCP diagnostics render in the grouped settings page");
                     let search_return_focus = window.focused(cx);
                     this.open_search(&SearchPages, window, cx);
                     assert!(this.search_input.read(cx).focus.is_focused(window));
@@ -17317,11 +18784,7 @@ impl Workspace {
         self.error = false;
         cx.notify();
     }
-    fn save_current_page_as_template(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn save_current_page_as_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing {
             return;
         }
@@ -18030,29 +19493,27 @@ impl Workspace {
             let bounds = window.bounds().size;
             let height = menu_height(ColorKind::ALL.len(), 1) + 24.;
             self.color_picker_at = (
-                self.block_menu_at.0.clamp(
-                    0.,
-                    (f32::from(bounds.width) / scale - MENU_WIDTH).max(0.),
-                ),
-                self.block_menu_at.1.clamp(
-                    0.,
-                    (f32::from(bounds.height) / scale - height).max(0.),
-                ),
+                self.block_menu_at
+                    .0
+                    .clamp(0., (f32::from(bounds.width) / scale - MENU_WIDTH).max(0.)),
+                self.block_menu_at
+                    .1
+                    .clamp(0., (f32::from(bounds.height) / scale - height).max(0.)),
             );
             self.color_picker = Some((id, background));
-            self.block_color_selection = self
-                .session
-                .document
-                .block(id)
-                .map(|block| {
-                    if background {
-                        block.background.slot()
-                    } else {
-                        block.color.slot()
-                    }
-                })
-                .unwrap_or(0)
-                .clamp(0, ColorKind::ALL.len() as i32 - 1) as usize;
+            self.block_color_selection =
+                self.session
+                    .document
+                    .block(id)
+                    .map(|block| {
+                        if background {
+                            block.background.slot()
+                        } else {
+                            block.color.slot()
+                        }
+                    })
+                    .unwrap_or(0)
+                    .clamp(0, ColorKind::ALL.len() as i32 - 1) as usize;
             window.focus(&self.block_color_focus);
         }
         cx.notify();
@@ -18697,12 +20158,7 @@ impl Workspace {
             window,
             cx,
         );
-        self.theme_picker_open = false;
-        self.search_query.clear();
-        self.search_input.update(cx, |input, cx| {
-            input.placeholder = Some("搜索页面…".into());
-            input.reset(String::new(), Vec::new(), 0, cx);
-        });
+        self.settings_theme_open = false;
         self.session
             .set_setting("gpui.theme", self.theme_choice.clone());
         crate::platform::set_theme(&self.theme_choice);
@@ -20863,7 +22319,12 @@ impl Workspace {
             return;
         };
         let title = note.title.trim().chars().take(50).collect::<String>();
-        let Some(task_id) = self.session.convert_notes_to_tasks(&[id]).into_iter().next() else {
+        let Some(task_id) = self
+            .session
+            .convert_notes_to_tasks(&[id])
+            .into_iter()
+            .next()
+        else {
             return;
         };
         self.record_navigation_to(NavigationStop::Organizer { tasks: true });
@@ -21911,8 +23372,8 @@ impl Workspace {
         let bounds = window.bounds().size;
         let height = menu_height(if tasks { 3 } else { 4 }, 0);
         let width = MENU_WIDTH_SM;
-        let x = (pointer.0 / scale - 12.)
-            .clamp(0., (f32::from(bounds.width) / scale - width).max(0.));
+        let x =
+            (pointer.0 / scale - 12.).clamp(0., (f32::from(bounds.width) / scale - width).max(0.));
         let y = (pointer.1 / scale + 18.)
             .clamp(0., (f32::from(bounds.height) / scale - height).max(0.));
         if self.organizer_sort_focus_return.is_none() {
@@ -22665,6 +24126,8 @@ impl Workspace {
     fn sidebar_selection(&self) -> SidebarSelection {
         if self.theme_picker_open {
             SidebarSelection::Settings
+        } else if self.organizer_open && self.organizer_trash {
+            SidebarSelection::Trash
         } else if self.organizer_open {
             if self.organizer_tasks {
                 SidebarSelection::Tasks
@@ -22674,6 +24137,15 @@ impl Workspace {
         } else {
             SidebarSelection::Page
         }
+    }
+    /// The sidebar footer's 回收站 entry is a destination, not a toggle: a
+    /// second click keeps the organizer's bin open.
+    fn open_sidebar_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_organizer_tab(true, true, window, cx);
+        if !self.organizer_trash {
+            self.toggle_organizer_trash(window, cx);
+        }
+        cx.notify();
     }
     fn open_organizer_tab(
         &mut self,
@@ -22727,7 +24199,8 @@ impl Workspace {
         }
         self.settings_focus_return = window.focused(cx);
         self.theme_picker_open = true;
-        self.settings_tab = 0;
+        self.settings_theme_open = false;
+        *self.settings_theme_anchor.borrow_mut() = None;
         self.search_query.clear();
         self.search_input.update(cx, |input, cx| {
             input.placeholder = Some("搜索设置…".into());
@@ -22740,6 +24213,8 @@ impl Workspace {
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.theme_picker_open = false;
+        self.settings_theme_open = false;
+        *self.settings_theme_anchor.borrow_mut() = None;
         self.search_query.clear();
         self.search_selected = 0;
         let placeholder = if self.organizer_open {
@@ -23009,22 +24484,25 @@ impl Workspace {
         }
         self.board_loaded_page = page;
         self.board_mode = self.session.page.kind.is_board();
-        self.board_layout = if self
-            .session
-            .setting(&board_layout_key(page.0))
-            .as_deref()
-            == Some("outline")
-        {
-            BoardLayout::Outline
-        } else {
-            BoardLayout::Canvas
-        };
+        self.board_layout =
+            if self.session.setting(&board_layout_key(page.0)).as_deref() == Some("outline") {
+                BoardLayout::Outline
+            } else {
+                BoardLayout::Canvas
+            };
         self.board_selection = None;
         self.board_connect_from = None;
         self.board_picker_open = false;
         self.board_picker_mode = BoardPickerMode::Add;
         self.board_new_page_form_open = false;
         self.board_drag = None;
+        self.board_text_edit = None;
+        self.board_text_draft.clear();
+        self.board_outline_order = self
+            .session
+            .setting(&board_outline_order_key(page.0))
+            .map(parse_board_outline_order)
+            .unwrap_or_default();
         self.board_edge_dashed = false;
         self.board_edge_arrow = true;
         if let Some(edge_selected) = self
@@ -23042,6 +24520,350 @@ impl Workspace {
     }
     fn current_board_id(&self) -> Option<String> {
         self.current_board().map(|board| board.uuid.clone())
+    }
+    /// Start inline text editing for one node. The node stays selected; the
+    /// shared input is focused so typing goes to the draft, never to a page or
+    /// document block. `fresh` is a node created by Enter/double-click: its
+    /// caret starts on an empty buffer instead of selecting the "新节点" seed.
+    fn begin_board_text_edit(
+        &mut self,
+        page: u64,
+        fresh: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.page.locked {
+            return;
+        }
+        if self.board_text_edit.is_some() {
+            self.commit_board_text_edit(window, cx);
+        }
+        let Some(board) = self.current_board().cloned() else {
+            return;
+        };
+        let Some(node) = board.nodes.iter().find(|node| node.page.0 == page).cloned() else {
+            return;
+        };
+        let is_free = !node.label.is_empty();
+        let original = if is_free {
+            node.label.clone()
+        } else {
+            self.session
+                .pages
+                .iter()
+                .find(|candidate| candidate.id == node.page && !candidate.template)
+                .map(|candidate| candidate.title.clone())
+                .unwrap_or_default()
+        };
+        let initial = if fresh {
+            String::new()
+        } else {
+            original.clone()
+        };
+        let foreground = Palette::color(&self.palette.fg);
+        self.board_selection = Some(BoardSelection::Node(page));
+        self.board_connect_from = None;
+        self.board_drag = None;
+        self.board_text_draft = initial.clone();
+        self.board_text_edit = Some(BoardTextEdit {
+            board: board.uuid.clone(),
+            node: node.uuid.clone(),
+            page,
+            is_free,
+            original,
+        });
+        let len = initial.len();
+        self.board_text_input.update(cx, |input, cx| {
+            input.placeholder = Some(if is_free {
+                "节点名称".into()
+            } else {
+                "页面标题".into()
+            });
+            input.font_size = 14.;
+            input.line_height = 20.;
+            input.font_weight = FontWeight::MEDIUM;
+            input.text_color = Some(foreground);
+            input.reset(initial, Vec::new(), len, cx);
+        });
+        window.focus(&self.board_text_input.read(cx).focus);
+        cx.notify();
+    }
+    /// Write the draft to the board node (free node) or its page (bound node).
+    /// Returns whether something actually changed and was recorded.
+    fn commit_board_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(edit) = self.board_text_edit.take() else {
+            return false;
+        };
+        let draft = self.board_text_draft.trim().to_owned();
+        self.board_text_draft.clear();
+        let changed = if edit.is_free {
+            let label = if draft.is_empty() {
+                "新节点".to_owned()
+            } else {
+                draft
+            };
+            if label != edit.original {
+                self.session
+                    .board_set_free_label(&edit.board, &edit.node, &label)
+            } else {
+                false
+            }
+        } else if draft != edit.original {
+            self.session
+                .set_page_title_by_id(quire_core::core::types::PageId(edit.page), draft)
+        } else {
+            false
+        };
+        if changed {
+            self.persist_board(window, cx);
+        } else {
+            cx.notify();
+        }
+        changed
+    }
+    /// Escape: drop the draft, keep the node's previous text on screen.
+    fn cancel_board_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.board_text_edit = None;
+        self.board_text_draft.clear();
+        window.focus(&self.board_focus);
+        cx.notify();
+    }
+    /// The node UUID order as currently displayed, so an operation can edit it
+    /// without losing rows that were ordered by position before.
+    fn board_outline_uuids(&self, board: &Board, rows: &[(usize, u32)]) -> Vec<String> {
+        rows.iter()
+            .filter_map(|(index, _)| board.nodes.get(*index).map(|node| node.uuid.clone()))
+            .collect()
+    }
+    fn store_board_outline_order(&mut self, order: Vec<String>) {
+        self.session.set_setting(
+            &board_outline_order_key(self.session.page.id.0),
+            encode_board_outline_order(&order),
+        );
+        self.board_outline_order = order;
+    }
+    /// Insert a twin of the selected node into the same parent, right after
+    /// its whole subtree in the outline, and open it for typing. On the canvas
+    /// the new node lands on the nearest empty grid cell instead. Both modes
+    /// share this one graph write.
+    fn board_create_sibling_after(
+        &mut self,
+        after_page: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        if self.session.page.locked {
+            return None;
+        }
+        let board = self.current_board().cloned()?;
+        let board_id = board.uuid.clone();
+        let rows = board_outline_rows_ordered(&board, &self.board_outline_order);
+        let mut order = self.board_outline_uuids(&board, &rows);
+        let mut parent_uuid: Option<String> = None;
+        let mut insert_at = order.len();
+        let mut target_position: Option<(u32, u32)> = None;
+        if let Some(after_page) = after_page {
+            let current_index = board
+                .nodes
+                .iter()
+                .position(|node| node.page.0 == after_page)
+                // The selected node may already be gone (sync/delete in
+                // another window); a stale key must never turn into a root
+                // node on whatever board happens to be open now.
+                ?;
+            if let Some(pos) = rows.iter().position(|(index, _)| *index == current_index) {
+                let depth = rows[pos].1;
+                if depth > 0 {
+                    if let Some((parent_index, _)) =
+                        rows[..pos].iter().rev().find(|(_, d)| *d == depth - 1)
+                    {
+                        parent_uuid = Some(board.nodes[*parent_index].uuid.clone());
+                    }
+                }
+                let mut end = pos + 1;
+                while end < rows.len() && rows[end].1 > depth {
+                    end += 1;
+                }
+                insert_at = end;
+                target_position = Some((
+                    board.nodes[current_index].col,
+                    board.nodes[current_index].row,
+                ));
+            }
+        }
+        let position = target_position.and_then(|(col, row)| nearest_free_slot(&board, col, row));
+        let new_page = self.session.board_add_free_node_at(
+            &board_id,
+            "新节点".into(),
+            self.board_new_shape,
+            position,
+        )?;
+        let new_uuid = self
+            .session
+            .boards
+            .board(&board_id)
+            .and_then(|board| board.nodes.iter().find(|node| node.page == new_page))
+            .map(|node| node.uuid.clone())?;
+        if let Some(parent) = parent_uuid {
+            self.session.board_set_edge(
+                &board_id,
+                &parent,
+                &new_uuid,
+                self.board_edge_dashed,
+                self.board_edge_arrow,
+            );
+        }
+        order.insert(insert_at.min(order.len()), new_uuid);
+        self.store_board_outline_order(order);
+        self.board_selection = Some(BoardSelection::Node(new_page.0));
+        self.board_connect_from = None;
+        self.board_drag = None;
+        self.persist_board(window, cx);
+        self.begin_board_text_edit(new_page.0, true, window, cx);
+        Some(new_page.0)
+    }
+    /// Tab: the selected node becomes the last child of its previous sibling.
+    /// In the graph that is a reparent: incoming edges move to the previous
+    /// sibling, the visual order of every row is left unchanged.
+    fn board_indent_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.session.page.locked {
+            return false;
+        }
+        let Some(page) = self.board_selected_node() else {
+            return false;
+        };
+        let Some(board) = self.current_board().cloned() else {
+            return false;
+        };
+        let Some(node_index) = board.nodes.iter().position(|node| node.page.0 == page) else {
+            return false;
+        };
+        let rows = board_outline_rows_ordered(&board, &self.board_outline_order);
+        let Some(pos) = rows.iter().position(|(index, _)| *index == node_index) else {
+            return false;
+        };
+        if pos == 0 || rows[pos - 1].1 != rows[pos].1 {
+            return false;
+        }
+        let previous = board.nodes[rows[pos - 1].0].clone();
+        let current = board.nodes[node_index].clone();
+        let incoming = board
+            .edges
+            .iter()
+            .filter(|edge| edge.to == current.uuid)
+            .cloned()
+            .collect::<Vec<_>>();
+        let (dashed, arrow) = incoming
+            .first()
+            .map(|edge| (edge.dashed, edge.arrow))
+            .unwrap_or((self.board_edge_dashed, self.board_edge_arrow));
+        for edge in &incoming {
+            self.session.board_remove_edge(&board.uuid, &edge.uuid);
+        }
+        self.session
+            .board_set_edge(&board.uuid, &previous.uuid, &current.uuid, dashed, arrow);
+        let order = self.board_outline_uuids(&board, &rows);
+        self.store_board_outline_order(order);
+        self.persist_board(window, cx);
+        true
+    }
+    /// Shift+Tab: the selected node moves up one level and becomes the next
+    /// sibling of its parent (first sibling when the parent is a root).
+    fn board_outdent_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.session.page.locked {
+            return false;
+        }
+        let Some(page) = self.board_selected_node() else {
+            return false;
+        };
+        let Some(board) = self.current_board().cloned() else {
+            return false;
+        };
+        let Some(node_index) = board.nodes.iter().position(|node| node.page.0 == page) else {
+            return false;
+        };
+        let rows = board_outline_rows_ordered(&board, &self.board_outline_order);
+        let Some(pos) = rows.iter().position(|(index, _)| *index == node_index) else {
+            return false;
+        };
+        let depth = rows[pos].1;
+        if depth == 0 {
+            return false;
+        }
+        let Some(parent_pos) = rows[..pos].iter().rposition(|(_, d)| *d == depth - 1) else {
+            return false;
+        };
+        let mut end = pos + 1;
+        while end < rows.len() && rows[end].1 > depth {
+            end += 1;
+        }
+        let subtree_len = end - pos;
+        let mut parent_end = parent_pos + 1;
+        while parent_end < rows.len() && rows[parent_end].1 > depth - 1 {
+            parent_end += 1;
+        }
+        let grandparent = if depth >= 2 {
+            rows[..parent_pos]
+                .iter()
+                .rposition(|(_, d)| *d == depth - 2)
+                .map(|index| board.nodes[rows[index].0].uuid.clone())
+        } else {
+            None
+        };
+        let current = board.nodes[node_index].clone();
+        let incoming = board
+            .edges
+            .iter()
+            .filter(|edge| edge.to == current.uuid)
+            .cloned()
+            .collect::<Vec<_>>();
+        let (dashed, arrow) = incoming
+            .first()
+            .map(|edge| (edge.dashed, edge.arrow))
+            .unwrap_or((self.board_edge_dashed, self.board_edge_arrow));
+        for edge in &incoming {
+            self.session.board_remove_edge(&board.uuid, &edge.uuid);
+        }
+        if let Some(parent) = grandparent {
+            self.session
+                .board_set_edge(&board.uuid, &parent, &current.uuid, dashed, arrow);
+        }
+        let mut order = self.board_outline_uuids(&board, &rows);
+        let moved = order.drain(pos..end).collect::<Vec<_>>();
+        let insert_at = parent_end - subtree_len;
+        for (offset, uuid) in moved.into_iter().enumerate() {
+            order.insert(insert_at + offset, uuid);
+        }
+        self.store_board_outline_order(order);
+        self.persist_board(window, cx);
+        true
+    }
+    /// Create a free node at a click's grid cell (or the closest free cell)
+    /// and start typing in it. A double-click on empty canvas is the entry.
+    fn board_create_free_node_at_cell(
+        &mut self,
+        col: u32,
+        row: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        if self.session.page.locked {
+            return None;
+        }
+        let board = self.current_board().cloned()?;
+        let position = nearest_free_slot(&board, col, row)?;
+        let page = self.session.board_add_free_node_at(
+            &board.uuid,
+            "新节点".into(),
+            self.board_new_shape,
+            Some(position),
+        )?;
+        self.board_selection = Some(BoardSelection::Node(page.0));
+        self.board_connect_from = None;
+        self.board_drag = None;
+        self.persist_board(window, cx);
+        self.begin_board_text_edit(page.0, true, window, cx);
+        Some(page.0)
     }
     fn persist_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.schedule_save(false, window, cx);
@@ -23090,12 +24912,7 @@ impl Workspace {
         window.focus(&self.board_node_title_input.read(cx).focus);
         cx.notify();
     }
-    fn open_board_rebind(
-        &mut self,
-        node: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_board_rebind(&mut self, node: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.session.page.locked || self.current_board().is_none() {
             return;
         }
@@ -23163,9 +24980,9 @@ impl Workspace {
         let (key, label, also_created_page) = if self.board_new_page_form_open {
             // The user explicitly asked for a page: this is the only path
             // that creates one.
-            let Some(page) = self
-                .session
-                .create_board_node_page(&board, title, self.board_new_shape)
+            let Some(page) =
+                self.session
+                    .create_board_node_page(&board, title, self.board_new_shape)
             else {
                 self.show_toast("无法新建节点", "只能向未锁定的画板添加页面", cx);
                 return;
@@ -23229,12 +25046,7 @@ impl Workspace {
             BoardPickerMode::Rebind(selected_page) => {
                 let selected_node = self
                     .current_board()
-                    .and_then(|board| {
-                        board
-                            .nodes
-                            .iter()
-                            .find(|node| node.page.0 == selected_page)
-                    })
+                    .and_then(|board| board.nodes.iter().find(|node| node.page.0 == selected_page))
                     .map(|node| node.uuid.clone());
                 let Some(node) = selected_node else {
                     self.close_board_picker(window, cx);
@@ -23291,7 +25103,11 @@ impl Workspace {
     ) {
         if self.session.page.locked
             || page == self.session.page.id
-            || !self.session.pages.iter().any(|candidate| candidate.id == page)
+            || !self
+                .session
+                .pages
+                .iter()
+                .any(|candidate| candidate.id == page)
         {
             return;
         }
@@ -23299,7 +25115,10 @@ impl Workspace {
             return;
         };
         self.close_board_picker(window, cx);
-        if self.session.board_add_node(&board, page, self.board_new_shape) {
+        if self
+            .session
+            .board_add_node(&board, page, self.board_new_shape)
+        {
             self.board_selection = Some(BoardSelection::Node(page.0));
             self.board_connect_from = None;
             self.persist_board(window, cx);
@@ -23307,12 +25126,7 @@ impl Workspace {
             self.show_toast("这个页面已经在画板中", "每个页面在画板中只显示一个节点", cx);
         }
     }
-    fn open_board_page(
-        &mut self,
-        page: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn open_board_page(&mut self, page: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_free = self
             .current_board()
             .and_then(|board| board.nodes.iter().find(|node| node.page.0 == page))
@@ -23395,6 +25209,19 @@ impl Workspace {
             return;
         }
         if event.click_count >= 2 {
+            let is_free = self
+                .current_board()
+                .and_then(|board| board.nodes.iter().find(|node| node.page.0 == page))
+                .is_some_and(|node| !node.label.is_empty());
+            if is_free {
+                if self.session.page.locked {
+                    self.show_toast("页面已锁定", "解锁后才能编辑画板", cx);
+                } else {
+                    self.begin_board_text_edit(page, false, window, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
             if self.open_board_page(page, window, cx) {
                 cx.stop_propagation();
             }
@@ -23424,6 +25251,7 @@ impl Workspace {
     fn board_surface_mouse_down(
         &mut self,
         event: &MouseDownEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.board_drag = None;
@@ -23445,9 +25273,20 @@ impl Workspace {
             self.board_selection = Some(BoardSelection::Edge(edge));
             self.board_edge_dashed = dashed;
             self.board_edge_arrow = arrow;
-        } else {
-            self.board_selection = None;
+            cx.notify();
+            return;
         }
+        if event.click_count >= 2 && !self.session.page.locked && self.current_board().is_some() {
+            let col = ((x - BOARD_MARGIN) / NODE_CELL_WIDTH)
+                .floor()
+                .clamp(0., 9999.) as u32;
+            let row = ((y - BOARD_MARGIN) / NODE_CELL_HEIGHT)
+                .floor()
+                .clamp(0., 9999.) as u32;
+            self.board_create_free_node_at_cell(col, row, window, cx);
+            return;
+        }
+        self.board_selection = None;
         cx.notify();
     }
     fn board_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -23478,16 +25317,13 @@ impl Workspace {
         let Some(drag) = self.board_drag.take() else {
             return;
         };
-        if drag.moved
-            && !self.session.page.locked
-            && self.board_loaded_page == self.session.page.id
+        if drag.moved && !self.session.page.locked && self.board_loaded_page == self.session.page.id
         {
             let zoom = quire_gpui::ui_scale::get().max(0.01);
-            let delta_col =
-                ((f32::from(event.position.x) / zoom - drag.start_x) / NODE_CELL_WIDTH).round() as i64;
-            let delta_row =
-                ((f32::from(event.position.y) / zoom - drag.start_y) / NODE_CELL_HEIGHT).round()
-                    as i64;
+            let delta_col = ((f32::from(event.position.x) / zoom - drag.start_x) / NODE_CELL_WIDTH)
+                .round() as i64;
+            let delta_row = ((f32::from(event.position.y) / zoom - drag.start_y) / NODE_CELL_HEIGHT)
+                .round() as i64;
             let col = (drag.origin_col as i64 + delta_col).clamp(0, 9999) as u32;
             let row = (drag.origin_row as i64 + delta_row).clamp(0, 9999) as u32;
             let board = self.current_board_id();
@@ -23586,20 +25422,12 @@ impl Workspace {
         }
         cx.notify();
     }
-    fn open_selected_board_node(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_selected_board_node(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = self.board_selected_node() {
             self.open_board_page(page, window, cx);
         }
     }
-    fn delete_board_selection(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn delete_board_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session.page.locked {
             return;
         }
@@ -23636,26 +25464,59 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.board_mode
-            || self.theme_picker_open
-            || self.organizer_open
-            || event.keystroke.modifiers.modified()
-        {
+        if !self.board_mode || self.theme_picker_open || self.organizer_open {
             return;
         }
-        match event.keystroke.key.as_str() {
-            "escape" if self.board_picker_open => {
+        let modifiers = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        // While a text input owns the keyboard (the picker's name field or an
+        // outline/canvas node being edited), the input itself delivers Enter,
+        // Tab, Escape and text editing as InputEvents. Capturing those here
+        // would starve the input; only the picker's Escape is handled here.
+        if self.board_picker_open {
+            if key == "escape" && !modifiers.modified() {
                 self.close_board_picker(window, cx);
+                cx.stop_propagation();
+                cx.notify();
             }
+            return;
+        }
+        if self.board_text_edit.is_some() {
+            return;
+        }
+        let shift_only = modifiers.shift
+            && !modifiers.control
+            && !modifiers.alt
+            && !modifiers.platform
+            && !modifiers.function;
+        if modifiers.modified() && !(shift_only && key == "tab") {
+            return;
+        }
+        match key {
             "escape" if self.board_connect_from.take().is_some() => {}
             "escape" if self.board_selection.take().is_some() => {}
-            "delete" | "backspace"
-                if self.board_picker_open || self.board_selection.is_none() =>
-            {
+            "delete" | "backspace" if self.board_selection.is_none() => {
                 return;
             }
             "delete" | "backspace" if !self.session.page.locked => {
                 self.delete_board_selection(window, cx);
+            }
+            "enter" if !shift_only => {
+                if matches!(self.board_selection, Some(BoardSelection::Edge(_))) {
+                    return;
+                }
+                let after = self.board_selected_node();
+                self.board_create_sibling_after(after, window, cx);
+            }
+            "tab" if shift_only => {
+                if !self.board_outdent_selected(window, cx) {
+                    return;
+                }
+            }
+            "tab" => {
+                if !self.board_indent_selected(window, cx) {
+                    return;
+                }
             }
             _ => return,
         }
@@ -24346,7 +26207,6 @@ impl Workspace {
                 self.select_theme(next, window, cx);
             }
             PaletteCommand::Settings => {
-                self.settings_tab = 0;
                 self.toggle_theme_picker(window, cx);
             }
             PaletteCommand::OpenNotes | PaletteCommand::OpenTasks => {
@@ -25532,8 +27392,7 @@ impl Workspace {
         self.refresh_find_matches();
         self.active = None;
         self.page_reference_picker = None;
-        self.session
-            .set_setting(&board_layout_key(id.0), "canvas");
+        self.session.set_setting(&board_layout_key(id.0), "canvas");
         self.board_loaded_page = id;
         self.board_mode = true;
         self.board_layout = BoardLayout::Canvas;
@@ -25543,6 +27402,9 @@ impl Workspace {
         self.board_picker_mode = BoardPickerMode::Add;
         self.board_new_page_form_open = false;
         self.board_drag = None;
+        self.board_text_edit = None;
+        self.board_text_draft.clear();
+        self.board_outline_order.clear();
         self.sync_inputs(window, cx);
         window.focus(&self.board_focus);
         self.schedule_save(false, window, cx);
@@ -27221,25 +29083,25 @@ impl Workspace {
                     div()
                         .id("page-backlinks-panel")
                         .w_full()
-                    .max_h(px(220.))
-                    .overflow_y_scroll()
-                    .mb(px(SPACE_4))
-                    .rounded(px(MENU_RADIUS))
-                    .border_1()
-                    .border_color(Palette::color(&p.border))
-                    .bg(Palette::color(&p.elevated))
-                    .px(px(SPACE_2))
-                    .py(px(SPACE_2))
-                    .flex()
-                    .flex_col()
-                    .gap(px(SPACE_1))
-                    .child(
-                        div()
-                            .px(px(SPACE_2))
-                            .py(px(SPACE_1))
-                            .text_size(px(TYPE_XS.0))
-                            .line_height(px(TYPE_XS.1))
-                            .text_color(muted)
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .mb(px(SPACE_4))
+                        .rounded(px(MENU_RADIUS))
+                        .border_1()
+                        .border_color(Palette::color(&p.border))
+                        .bg(Palette::color(&p.elevated))
+                        .px(px(SPACE_2))
+                        .py(px(SPACE_2))
+                        .flex()
+                        .flex_col()
+                        .gap(px(SPACE_1))
+                        .child(
+                            div()
+                                .px(px(SPACE_2))
+                                .py(px(SPACE_1))
+                                .text_size(px(TYPE_XS.0))
+                                .line_height(px(TYPE_XS.1))
+                                .text_color(muted)
                                 .child(format!("引用此页面的内容 · {backlinks_count}")),
                         )
                         .when(backlinks_empty, |panel| {
@@ -27657,8 +29519,7 @@ impl Workspace {
         // text so a click there still finds the block, and that room is
         // part of the space the next block starts at, so the margin above
         // carries the rest.
-        let previous_kind =
-            self.previous_visible_sibling_kind(block, block_index);
+        let previous_kind = self.previous_visible_sibling_kind(block, block_index);
         let gap = match previous_kind {
             Some(previous) => collapsed_gap_above(Some(previous), kind),
             // The first child of a block opens the theme's block gap below
@@ -28046,7 +29907,13 @@ impl Workspace {
                                     .text_ellipsis()
                                     .child(label),
                             )
-                            .child(div().flex_none().text_size(px(12.)).text_color(muted).child(hint))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(12.))
+                                    .text_color(muted)
+                                    .child(hint),
+                            )
                     })
                     .collect::<Vec<_>>()
             }
@@ -32467,8 +34334,16 @@ impl Workspace {
                     .h(px(270.))
                     .overflow_hidden()
             })
-            .px(px(if self.organizer_note_board_mode { 24. } else { 12. }))
-            .py(px(if self.organizer_note_board_mode { 15. } else { 14. }))
+            .px(px(if self.organizer_note_board_mode {
+                24.
+            } else {
+                12.
+            }))
+            .py(px(if self.organizer_note_board_mode {
+                15.
+            } else {
+                14.
+            }))
             .border_b_1()
             .border_color(if selected || picked {
                 accent.opacity(0.7)
@@ -32481,7 +34356,7 @@ impl Workspace {
                 Hsla::transparent_black()
             })
             .cursor_pointer()
-                    .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.42)))
+            .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.42)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.click_note(id, event, window, cx)
             }))
@@ -32517,7 +34392,11 @@ impl Workspace {
             })
             .flex()
             .items_start()
-            .gap(px(if self.organizer_note_board_mode { 16. } else { 12. }))
+            .gap(px(if self.organizer_note_board_mode {
+                16.
+            } else {
+                12.
+            }))
             .when(self.note_multi_select, |row| {
                 row.child(
                     div()
@@ -32534,15 +34413,23 @@ impl Workspace {
                         .child(if picked { "✓" } else { "" }),
                 )
             })
-                    .child(
-                        div()
-                            .w(px(if self.organizer_note_board_mode { 74. } else { 64. }))
-                            .flex_shrink_0()
-                            .pt(px(3.))
-                            .text_size(px(11.))
-                            .text_color(muted)
-                            .child(if show_when { when.clone() } else { String::new() }),
-                    )
+            .child(
+                div()
+                    .w(px(if self.organizer_note_board_mode {
+                        74.
+                    } else {
+                        64.
+                    }))
+                    .flex_shrink_0()
+                    .pt(px(3.))
+                    .text_size(px(11.))
+                    .text_color(muted)
+                    .child(if show_when {
+                        when.clone()
+                    } else {
+                        String::new()
+                    }),
+            )
             .child(
                 div()
                     .flex_1()
@@ -32656,17 +34543,15 @@ impl Workspace {
             .unwrap_or(self.board_new_shape);
         let locked = self.session.page.locked;
         let connecting = self.board_connect_from.is_some();
-        let dragging = self
-            .board_drag
-            .as_ref()
-            .is_some_and(|drag| drag.moved);
         let has_selection = self.board_selection.is_some();
         let outline = self.board_layout == BoardLayout::Outline;
 
-        let add_button = board_tool_button("board-add-node", "＋ 新建节点", false, !locked, &p)
-            .on_click(cx.listener(|this, _, window, cx| this.open_board_picker(window, cx)));
-        let bind_button = board_tool_button(
+        let add_button =
+            board_icon_button("board-add-node", "plus", "新建节点", false, !locked, &p)
+                .on_click(cx.listener(|this, _, window, cx| this.open_board_picker(window, cx)));
+        let bind_button = board_icon_button(
             "board-bind-page",
+            "bind",
             "绑定页面",
             false,
             !locked && selected_node.is_some(),
@@ -32677,34 +34562,30 @@ impl Workspace {
                 this.open_board_rebind(node, window, cx);
             }
         }));
-        let canvas_button = board_tool_button(
-            "board-layout-canvas",
-            "画布",
-            !outline,
-            true,
-            &p,
-        )
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.set_board_layout(BoardLayout::Canvas, window, cx)
-        }));
-        let outline_button = board_tool_button(
-            "board-layout-outline",
-            "大纲",
-            outline,
-            true,
-            &p,
-        )
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.set_board_layout(BoardLayout::Outline, window, cx)
-        }));
+        let canvas_button =
+            board_icon_button("board-layout-canvas", "board", "画布", !outline, true, &p).on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.set_board_layout(BoardLayout::Canvas, window, cx)
+                }),
+            );
+        let outline_button =
+            board_icon_button("board-layout-outline", "outline", "大纲", outline, true, &p)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.set_board_layout(BoardLayout::Outline, window, cx)
+                }));
         let shape_buttons = BoardShape::ALL
             .into_iter()
             .map(|shape| {
-                board_tool_button(
+                board_icon_button(
                     match shape {
                         BoardShape::Rectangle => "board-shape-rectangle",
                         BoardShape::Circle => "board-shape-circle",
                         BoardShape::Diamond => "board-shape-diamond",
+                    },
+                    match shape {
+                        BoardShape::Rectangle => "square",
+                        BoardShape::Circle => "circle",
+                        BoardShape::Diamond => "diamond",
                     },
                     board_shape_label(shape),
                     selected_shape == shape,
@@ -32716,16 +34597,18 @@ impl Workspace {
                 }))
             })
             .collect::<Vec<_>>();
-        let connect_button = board_tool_button(
+        let connect_button = board_icon_button(
             "board-connect",
+            "connect",
             if connecting { "取消连线" } else { "连线" },
             connecting,
             !locked && selected_node.is_some(),
             &p,
         )
         .on_click(cx.listener(|this, _, _, cx| this.toggle_board_connection(cx)));
-        let dashed_button = board_tool_button(
+        let dashed_button = board_icon_button(
             "board-edge-dashed",
+            "line-dashed",
             "虚线",
             self.board_edge_flag_active(true),
             !locked,
@@ -32734,8 +34617,9 @@ impl Workspace {
         .on_click(
             cx.listener(|this, _, window, cx| this.toggle_board_edge_style(true, window, cx)),
         );
-        let arrow_button = board_tool_button(
+        let arrow_button = board_icon_button(
             "board-edge-arrow",
+            "arrow-right",
             "箭头",
             self.board_edge_flag_active(false),
             !locked,
@@ -32744,9 +34628,10 @@ impl Workspace {
         .on_click(
             cx.listener(|this, _, window, cx| this.toggle_board_edge_style(false, window, cx)),
         );
-        let open_button = board_tool_button(
+        let open_button = board_icon_button(
             "board-open-node",
-            "打开页面 ↗",
+            "external-link",
+            "打开页面",
             false,
             selected_node.is_some_and(|page| page_titles.contains_key(&page)),
             &p,
@@ -32758,17 +34643,6 @@ impl Workspace {
             None => "",
         };
 
-        let hint = if locked {
-            "页面已锁定 · 仅可查看与跳转"
-        } else if outline {
-            "大纲视图：选择节点查看详情，双击打开绑定页面，工具栏“绑定页面”可更换关联"
-        } else if connecting {
-            "正在连线：点击目标节点，Esc 取消"
-        } else if dragging {
-            "松开鼠标 · 节点吸附到最近网格"
-        } else {
-            "点击选择节点或连线 · 拖动节点吸附网格 · 双击节点打开页面"
-        };
         let toolbar = div()
             .id("board-toolbar")
             .flex()
@@ -32785,11 +34659,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(text)
-                    .child(crate::icons::icon("board", 15., accent))
-                    .child("画板"),
+                    .child(crate::icons::icon("board", 15., accent)),
             )
             .child(canvas_button)
             .child(outline_button)
@@ -32810,9 +34680,10 @@ impl Workspace {
             })
             .when(has_selection, |bar| {
                 bar.child(
-                    board_tool_button("board-delete", delete_label, false, !locked, &p).on_click(
-                        cx.listener(|this, _, window, cx| this.delete_board_selection(window, cx)),
-                    ),
+                    board_icon_button("board-delete", "trash", delete_label, false, !locked, &p)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.delete_board_selection(window, cx)
+                        })),
                 )
             });
 
@@ -32869,10 +34740,7 @@ impl Workspace {
                             let mut head = PathBuilder::fill();
                             head.add_polygon(
                                 &[
-                                    point(
-                                        bounds.origin.x + px(ex),
-                                        bounds.origin.y + px(ey),
-                                    ),
+                                    point(bounds.origin.x + px(ex), bounds.origin.y + px(ey)),
                                     point(
                                         bounds.origin.x + px(bx - uy * 4.5),
                                         bounds.origin.y + px(by + ux * 4.5),
@@ -32923,11 +34791,7 @@ impl Workspace {
                         .unwrap_or_else(|| "页面已删除".to_owned())
                 };
                 let missing = !is_free && !page_titles.contains_key(&page);
-                let label_color = if missing {
-                    muted.opacity(0.76)
-                } else {
-                    text
-                };
+                let label_color = if missing { muted.opacity(0.76) } else { text };
                 let fill = if is_selected {
                     accent.opacity(0.13)
                 } else {
@@ -32941,30 +34805,120 @@ impl Workspace {
                     text.opacity(0.20)
                 };
                 let border_width = if is_selected { 2. } else { 1.4 };
+                let is_editing = self
+                    .board_text_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.node == node.uuid);
+                let shadow = board_node_shadow(&p);
+                let shadow_ink = Palette::color("#000000");
                 let surface = match node.shape {
-                    BoardShape::Rectangle => div()
+                    BoardShape::Rectangle => {
+                        let squircle_fill = fill;
+                        let squircle_border = node_border;
+                        let radius = SQUIRCLE_RADIUS.min(rect.width / 2.).min(rect.height / 2.);
+                        canvas(
+                            move |bounds, _, _| {
+                                let width = f32::from(bounds.size.width);
+                                let height = f32::from(bounds.size.height);
+                                let origin = bounds.origin;
+                                let points = quire_gpui::board::squircle_points(
+                                    width,
+                                    height,
+                                    radius,
+                                    SQUIRCLE_EXPONENT,
+                                    SQUIRCLE_SEGMENTS,
+                                )
+                                .into_iter()
+                                .map(|(x, y)| point(origin.x + px(x), origin.y + px(y)))
+                                .collect::<Vec<_>>();
+                                let mut fill_path = PathBuilder::fill();
+                                fill_path.add_polygon(&points, true);
+                                let inset = border_width / 2.;
+                                let border_origin = origin + point(px(inset), px(inset));
+                                let border_points = quire_gpui::board::squircle_points(
+                                    (width - inset * 2.).max(0.1),
+                                    (height - inset * 2.).max(0.1),
+                                    (radius - inset).max(0.),
+                                    SQUIRCLE_EXPONENT,
+                                    SQUIRCLE_SEGMENTS,
+                                )
+                                .into_iter()
+                                .map(|(x, y)| {
+                                    point(border_origin.x + px(x), border_origin.y + px(y))
+                                })
+                                .collect::<Vec<_>>();
+                                let mut stroke_path = PathBuilder::stroke(px(border_width));
+                                stroke_path.add_polygon(&border_points, true);
+                                (fill_path.build().ok(), stroke_path.build().ok())
+                            },
+                            move |_, (fill_path, stroke_path), window, _| {
+                                if let Some(path) = fill_path {
+                                    window.paint_path(path, squircle_fill);
+                                }
+                                if let Some(path) = stroke_path {
+                                    window.paint_path(path, squircle_border);
+                                }
+                            },
+                        )
                         .absolute()
                         .inset_0()
-                        .rounded(px(13.))
-                        .border_1()
-                        .when(is_selected, |shape| shape.border_2())
-                        .border_color(node_border)
-                        .bg(fill)
-                        .into_any_element(),
-                    BoardShape::Circle => div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(px(rect.width / 2.))
-                        .border_1()
-                        .when(is_selected, |shape| shape.border_2())
-                        .border_color(node_border)
-                        .bg(fill)
-                        .into_any_element(),
+                        .size_full()
+                        .into_any_element()
+                    }
+                    BoardShape::Circle => {
+                        let circle_shadow = board_node_shadow(&p);
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(rect.width / 2.))
+                            .border_1()
+                            .when(is_selected, |shape| shape.border_2())
+                            .border_color(node_border)
+                            .bg(fill)
+                            .shadow(circle_shadow)
+                            .into_any_element()
+                    }
                     BoardShape::Diamond => {
                         let diamond_fill = fill;
                         let diamond_border = node_border;
+                        let diamond_shadow = shadow_ink;
+                        let light = p.light;
                         canvas(
                             move |bounds, _, _| {
+                                // A diamond cannot be a rounded-rect box shadow,
+                                // so build its drop from a stack of translucent
+                                // diamonds that fade toward the outer rim.
+                                let center_x = bounds.origin.x + bounds.size.width / 2.;
+                                let center_y = bounds.origin.y
+                                    + bounds.size.height / 2.
+                                    + px(if light { 3. } else { 5. });
+                                let mut shadows = Vec::new();
+                                for layer in 0..12u32 {
+                                    let t = layer as f32 / 11.;
+                                    let grow = 2. + 16. * (1. - t);
+                                    let half_width = bounds.size.width / 2. + px(grow);
+                                    let half_height = bounds.size.height / 2. + px(grow);
+                                    let mut path = PathBuilder::fill();
+                                    path.add_polygon(
+                                        &[
+                                            point(center_x, center_y - half_height),
+                                            point(center_x + half_width, center_y),
+                                            point(center_x, center_y + half_height),
+                                            point(center_x - half_width, center_y),
+                                        ],
+                                        true,
+                                    );
+                                    if let Ok(path) = path.build() {
+                                        shadows.push((
+                                            path,
+                                            diamond_shadow.opacity(if light {
+                                                0.035
+                                            } else {
+                                                0.05
+                                            }),
+                                        ));
+                                    }
+                                }
                                 let pad = px(border_width);
                                 let left = bounds.origin.x + pad;
                                 let top = bounds.origin.y + pad;
@@ -32980,9 +34934,12 @@ impl Workspace {
                                 fill_path.add_polygon(&polygon, true);
                                 let mut stroke_path = PathBuilder::stroke(px(border_width));
                                 stroke_path.add_polygon(&polygon, true);
-                                (fill_path.build().ok(), stroke_path.build().ok())
+                                (shadows, fill_path.build().ok(), stroke_path.build().ok())
                             },
-                            move |_, (fill_path, stroke_path), window, _| {
+                            move |_, (shadows, fill_path, stroke_path), window, _| {
+                                for (path, color) in shadows {
+                                    window.paint_path(path, color);
+                                }
                                 if let Some(path) = fill_path {
                                     window.paint_path(path, diamond_fill);
                                 }
@@ -33015,13 +34972,24 @@ impl Workspace {
                     .top(px(rect.y))
                     .w(px(rect.width))
                     .h(px(rect.height))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event, window, cx| {
-                            this.board_node_mouse_down(page, event, window, cx)
-                        }),
-                    )
+                    .when(!is_editing, |node_div| {
+                        node_div.cursor_pointer().on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event, window, cx| {
+                                this.board_node_mouse_down(page, event, window, cx)
+                            }),
+                        )
+                    })
+                    .when(node.shape == BoardShape::Rectangle, |node_div| {
+                        let radius = SQUIRCLE_RADIUS.min(rect.width / 2.).min(rect.height / 2.);
+                        node_div.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(px(radius))
+                                .shadow(shadow.clone()),
+                        )
+                    })
                     .child(surface)
                     .child(
                         div()
@@ -33032,7 +35000,13 @@ impl Workspace {
                             .justify_center()
                             .px(px(horizontal_padding))
                             .py(px(vertical_padding))
-                            .child(
+                            .child(if is_editing {
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .child(self.board_text_input.clone())
+                                    .into_any_element()
+                            } else {
                                 div()
                                     .w_full()
                                     .text_size(px(if node.shape == BoardShape::Rectangle {
@@ -33048,8 +35022,9 @@ impl Workspace {
                                     .text_color(label_color)
                                     .text_center()
                                     .line_clamp(2)
-                                    .child(title),
-                            ),
+                                    .child(title)
+                                    .into_any_element()
+                            }),
                     )
             })
             .collect::<Vec<_>>();
@@ -33075,15 +35050,22 @@ impl Workspace {
                     )
                     .child(
                         div()
-                                    .text_size(px(12.))
-                                    .text_color(muted)
-                                    .child("新建节点只是画板卡片，不会创建页面；也可以绑定已有页面。"),
+                            .text_size(px(12.))
+                            .text_color(muted)
+                            .child("新建节点只是画板卡片，不会创建页面；也可以绑定已有页面。"),
                     )
                     .child(
-                        board_tool_button("board-empty-add", "＋ 新建节点", false, !locked, &p)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_board_picker(window, cx)
-                            })),
+                        board_icon_button(
+                            "board-empty-add",
+                            "plus",
+                            "新建节点",
+                            false,
+                            !locked,
+                            &p,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_board_picker(window, cx)),
+                        ),
                     )
                     .into_any_element(),
             )
@@ -33102,7 +35084,9 @@ impl Workspace {
             .bg(Palette::color(&p.bg).opacity(if p.light { 0.84 } else { 0.66 }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event, _, cx| this.board_surface_mouse_down(event, cx)),
+                cx.listener(|this, event, window, cx| {
+                    this.board_surface_mouse_down(event, window, cx)
+                }),
             )
             .child(plot)
             .children(node_elements)
@@ -33346,7 +35330,7 @@ impl Workspace {
         let outline_body = outline.then(|| {
             let rows = board_snapshot
                 .as_ref()
-                .map(board_outline_rows)
+                .map(|board| board_outline_rows_ordered(board, &self.board_outline_order))
                 .unwrap_or_default();
             let elements = rows
                 .into_iter()
@@ -33365,6 +35349,10 @@ impl Workspace {
                             .cloned()
                             .unwrap_or_else(|| "页面已删除".to_owned())
                     };
+                    let editing = self
+                        .board_text_edit
+                        .as_ref()
+                        .is_some_and(|edit| edit.node == node.uuid);
                     let has_board = self
                         .session
                         .pages
@@ -33398,20 +35386,22 @@ impl Workspace {
                             .pr(px(12.))
                             .py(px(8.))
                             .rounded(px(8.))
-                            .cursor_pointer()
                             .when(selected, |row| row.bg(accent.opacity(0.10)))
                             .hover(|row| row.bg(Palette::color(&p.fg).opacity(0.045)))
-                            .on_click(cx.listener(
-                                move |this, event: &ClickEvent, window, cx| {
+                            .when(!editing, |row| {
+                                row.cursor_pointer().on_click(cx.listener(
+                                    move |this, _: &ClickEvent, window, cx| {
                                     this.board_selection =
                                         Some(BoardSelection::Node(page_number));
-                                    if event.click_count() >= 2 {
-                                        this.open_board_page(page_number, window, cx);
-                                    } else {
-                                        cx.notify();
-                                    }
+                                        this.begin_board_text_edit(
+                                            page_number,
+                                            false,
+                                            window,
+                                            cx,
+                                        );
                                 },
                             ))
+                            })
                             .flex()
                             .items_start()
                             .gap(px(9.))
@@ -33432,7 +35422,13 @@ impl Workspace {
                                     .flex()
                                     .flex_col()
                                     .gap(px(3.))
-                                    .child(
+                                    .child(if editing {
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .child(self.board_text_input.clone())
+                                            .into_any_element()
+                                    } else {
                                         div()
                                             .w_full()
                                             .min_w_0()
@@ -33449,8 +35445,9 @@ impl Workspace {
                                                 text
                                             })
                                             .whitespace_normal()
-                                            .child(title),
-                                    )
+                                            .child(title)
+                                            .into_any_element()
+                                    })
                                     .when_some(snippet, |content, text| {
                                         content.child(
                                             div()
@@ -33552,36 +35549,1144 @@ impl Workspace {
             .min_h_0()
             .flex_col()
             .child(toolbar)
-            .child(
+            .child(if outline {
+                outline_body.unwrap_or_else(|| div().into_any_element())
+            } else {
                 div()
-                    .id("board-hint")
-                    .h(px(28.))
-                    .flex_none()
+                    .id("board-scroll")
+                    .debug_selector(|| "board-scroll".to_owned())
                     .flex()
-                    .items_center()
-                    .px(px(18.))
-                    .text_size(px(11.))
-                    .text_color(muted)
-                    .child(hint),
-            )
-            .child(
-                if outline {
-                    outline_body.unwrap_or_else(|| div().into_any_element())
-                } else {
-                    div()
-                        .id("board-scroll")
-                        .debug_selector(|| "board-scroll".to_owned())
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .overflow_scroll()
-                        .child(surface)
-                        .into_any_element()
-                },
-            )
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_scroll()
+                    .child(surface)
+                    .into_any_element()
+            })
             .when_some(picker_overlay, |root, overlay| root.child(overlay))
             .into_any_element()
+    }
+}
+
+impl Workspace {
+    #[inline(never)]
+    fn settings_appearance_group(
+        &self,
+        palette: &Palette,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let p = palette.clone();
+        let visible = |keywords: &str| settings_matches(query, keywords);
+        let text = Palette::color(&p.fg);
+        let muted = Palette::color(&p.muted);
+        let hover_wash = Palette::color(&p.fg).opacity(0.06);
+        let theme_label = theme_display_name(&self.theme_choice);
+        let theme_keywords =
+            std::iter::once("主题 渐变 配色 theme palette 外观 跟随系统 系统 system".to_owned())
+                .chain(
+                    theme_palettes()
+                        .into_iter()
+                        .map(|(id, label)| format!("{id} {label}")),
+                )
+                .collect::<Vec<_>>()
+                .join(" ");
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if visible(&theme_keywords) {
+            let theme_select = settings_select("settings-theme-select", theme_label.clone(), &p)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings_theme_open = !this.settings_theme_open;
+                    cx.notify();
+                }));
+            let anchor = self.settings_theme_anchor.clone();
+            let control = div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .on_children_prepainted(move |bounds, _, _| {
+                    if let Some(trigger) = bounds.first() {
+                        *anchor.borrow_mut() = Some(trigger.clone());
+                    }
+                })
+                .child(theme_select);
+            rows.push(settings_row(
+                &p,
+                "appearance-theme",
+                "主题",
+                "界面配色与明暗",
+                control,
+            ));
+        }
+        if visible("缩放 zoom 放大 缩小 复位 比例") {
+            let border = Palette::color(&p.border);
+            let zoom_button = |id: &'static str, label: &'static str, enabled: bool| {
+                div()
+                    .id(id)
+                    .debug_selector(move || id.to_owned())
+                    .size(px(30.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(13.))
+                    .text_color(if enabled { text } else { muted.opacity(0.4) })
+                    .when(enabled, |button| {
+                        button.hover(|button| button.bg(hover_wash))
+                    })
+                    .child(label)
+            };
+            let zoom_control = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .h(px(32.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(border.opacity(0.9))
+                        .bg(Palette::color(&p.bg).opacity(0.28))
+                        .child(
+                            zoom_button("settings-zoom-out", "−", self.ui_zoom > 0.5).when(
+                                self.ui_zoom > 0.5,
+                                |button| {
+                                    button.on_click(cx.listener(|this, _, window, cx| {
+                                        this.set_ui_zoom(
+                                            quire_gpui::ui_scale::step(this.ui_zoom, -1),
+                                            window,
+                                            cx,
+                                        )
+                                    }))
+                                },
+                            ),
+                        )
+                        .child(
+                            div()
+                                .w(px(52.))
+                                .text_center()
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(format!("{:.0}%", self.ui_zoom * 100.)),
+                        )
+                        .child(
+                            zoom_button("settings-zoom-in", "＋", self.ui_zoom < 3.0).when(
+                                self.ui_zoom < 3.0,
+                                |button| {
+                                    button.on_click(cx.listener(|this, _, window, cx| {
+                                        this.set_ui_zoom(
+                                            quire_gpui::ui_scale::step(this.ui_zoom, 1),
+                                            window,
+                                            cx,
+                                        )
+                                    }))
+                                },
+                            ),
+                        ),
+                )
+                .child(
+                    settings_button("settings-zoom-reset", "复位", false, &p).on_click(
+                        cx.listener(|this, _, window, cx| this.set_ui_zoom(1., window, cx)),
+                    ),
+                );
+            rows.push(settings_row(
+                &p,
+                "appearance-zoom",
+                "界面缩放",
+                "调整整个界面的显示比例",
+                zoom_control,
+            ));
+        }
+        (!rows.is_empty()).then(|| settings_group(&p, "appearance", "外观", rows))
+    }
+
+    #[inline(never)]
+    fn settings_startup_group(
+        &self,
+        palette: &Palette,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let p = palette.clone();
+        let visible = |keywords: &str| settings_matches(query, keywords);
+        let muted = Palette::color(&p.muted);
+        let warning = Hsla::from(rgb(0xd9a441));
+        let quick_note_on_start = self
+            .session
+            .setting("gpui.quick-note-on-start")
+            .unwrap_or("false")
+            == "true";
+        let notes_auto_input = notes_auto_input_enabled(self.session.setting("notes.auto_input"));
+        let hotkey_alt_n = self.session.setting("gpui.hotkey.alt-n").unwrap_or("true") == "true";
+        let hotkey_alt_m = self.session.setting("gpui.hotkey.alt-m").unwrap_or("false") == "true";
+        let hotkey_notice = self.hotkey_notice.clone();
+        let tray_available = self.tray_available;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if visible("启动 startup 自动弹出 新建笔记 笔记 notes 速记 capture 小窗") {
+            rows.push(settings_row(
+                &p,
+                "startup-quick-note",
+                "启动时打开速记",
+                "启动应用后直接进入独立速记小窗",
+                settings_switch("quick-note-on-start", quick_note_on_start, &p).on_click(
+                    cx.listener(|this, _, window, cx| this.toggle_quick_note_on_start(window, cx)),
+                ),
+            ));
+        }
+        if visible("笔记 notes 启动 startup 自动弹出输入框 organizer 新建笔记") {
+            rows.push(settings_row(
+                &p,
+                "startup-notes-auto-input",
+                "启动时新建笔记",
+                "上次停留在笔记区时，启动后直接打开新建笔记",
+                settings_switch("notes-auto-input", notes_auto_input, &p).on_click(
+                    cx.listener(|this, _, window, cx| this.toggle_notes_auto_input(window, cx)),
+                ),
+            ));
+        }
+        if visible("全局 alt+n 速记 快捷键 hotkey startup") {
+            rows.push(settings_row(
+                &p,
+                "startup-hotkey-quick-note",
+                "全局速记快捷键",
+                "按 Alt+N 唤起速记，无需打开主界面",
+                settings_switch("hotkey-alt-n", hotkey_alt_n, &p).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.toggle_global_hotkey(
+                            crate::platform::HOTKEY_ALT_N,
+                            "gpui.hotkey.alt-n",
+                            true,
+                            "Alt+N",
+                            window,
+                            cx,
+                        )
+                    },
+                )),
+            ));
+        }
+        if visible("全局 alt+m 主界面 快捷键 hotkey startup") {
+            rows.push(settings_row(
+                &p,
+                "startup-hotkey-main-window",
+                "全局主界面快捷键",
+                "按 Alt+M 将 Quire 主窗口带到前台",
+                settings_switch("hotkey-alt-m", hotkey_alt_m, &p).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.toggle_global_hotkey(
+                            crate::platform::HOTKEY_ALT_M,
+                            "gpui.hotkey.alt-m",
+                            false,
+                            "Alt+M",
+                            window,
+                            cx,
+                        )
+                    },
+                )),
+            ));
+        }
+        if !rows.is_empty() {
+            if visible("快捷键 hotkey alt+n alt+m 设置失败") {
+                rows.push(settings_note("hotkey-notice", hotkey_notice.clone(), muted));
+            }
+            if !tray_available && visible("托盘 tray 系统图标 关闭 窗口 退出") {
+                rows.push(settings_note(
+                    "tray-notice",
+                    "系统托盘当前不可用；关闭窗口会保存并退出 Quire。",
+                    warning,
+                ));
+            }
+            Some(settings_group(&p, "startup", "启动与快捷操作", rows))
+        } else {
+            None
+        }
+    }
+
+    #[inline(never)]
+    fn settings_sync_group(
+        &self,
+        palette: &Palette,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let p = palette.clone();
+        let visible = |keywords: &str| settings_matches(query, keywords);
+        let muted = Palette::color(&p.muted);
+        let warning = Hsla::from(rgb(0xd9a441));
+        let lan_share_enabled = self.session.setting("lan.share") == Some("1");
+        let lan_share_active = self.lan_share_active;
+        let lan_share_notice = self.lan_share_notice.clone();
+        let sync_peers = self.session.sync_peers();
+        let sync_offline_count = sync_peers
+            .iter()
+            .filter(|peer| {
+                quire_core::services::sync::engine::now_unix().saturating_sub(peer.last_seen) > 15
+            })
+            .count();
+        let sync_logs = self.session.sync_log();
+        let sync_auto = self.session.sync_auto();
+        let sync_status = self.sync_status.clone();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if visible("局域网 lan 只读 共享 端口 5877") {
+            rows.push(settings_row(
+                &p,
+                "sync-lan-share",
+                "局域网只读共享",
+                "允许同一网络的其他设备只读浏览当前库（重启后生效）",
+                settings_switch("lan-sharing", lan_share_enabled, &p).on_click(
+                    cx.listener(|this, _, window, cx| this.toggle_lan_sharing(window, cx)),
+                ),
+            ));
+            rows.push(settings_note(
+                "lan-status",
+                if lan_share_active {
+                    "当前进程正在端口 5877 提供只读共享。"
+                } else {
+                    "当前进程未启动分享；更改设置或使用 --share 后重启生效。"
+                },
+                muted,
+            ));
+            if let Some(notice) = lan_share_notice.clone() {
+                rows.push(settings_note("lan-notice", notice, warning));
+            }
+        }
+        if visible("同步 局域网 设备 名称 名称 广播 重启 本机") {
+            let control = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(settings_input_shell(&p, 156.).child(self.sync_name_input.clone()))
+                .child(
+                    settings_button("sync-name-apply", "保存并重启", false, &p).on_click(
+                        cx.listener(|this, _, window, cx| this.apply_sync_name(window, cx)),
+                    ),
+                );
+            rows.push(settings_row(
+                &p,
+                "sync-device-name",
+                "设备名称",
+                "用于在局域网中识别本机，应用后需要重启",
+                control,
+            ));
+        }
+        if visible("同步 自动同步 实时推送 手动 后台 对账") {
+            rows.push(settings_row(
+                &p,
+                "sync-auto",
+                "自动同步",
+                if sync_auto {
+                    "改动后即时推送，并在后台每分钟对账"
+                } else {
+                    "仅手动同步；可随时点击「立即同步」"
+                },
+                settings_switch("sync-auto-toggle", sync_auto, &p).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        let enabled = this.session.sync_auto();
+                        this.session.sync_set_auto(!enabled);
+                        this.sync_last_auto = std::time::Instant::now();
+                        this.sync_status = if enabled {
+                            "已切换为仅手动 — 请按「立即同步」".into()
+                        } else {
+                            "实时推送已开启 — 改动后即时同步".into()
+                        };
+                        this.schedule_save(true, window, cx);
+                        cx.notify();
+                    },
+                )),
+            ));
+        }
+        if visible("同步 立即同步 立即同步 端口 5878 连接") {
+            rows.push(settings_row(
+                &p,
+                "sync-now",
+                "立即同步",
+                "与已发现的设备交换一次最新改动",
+                settings_button("sync-now-all", "立即同步", false, &p)
+                    .on_click(cx.listener(|this, _, window, cx| this.sync_now_all(window, cx))),
+            ));
+            rows.push(settings_note("sync-status", sync_status.clone(), muted));
+            if let Some(warning_text) = self.sync_listener_warning.clone() {
+                rows.push(settings_note("sync-warning", warning_text, warning));
+            }
+        }
+        if visible("设备 局域网 清理 陈旧 离线 发现") {
+            let control = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    settings_button("sync-prune-stale", "清理陈旧设备", false, &p).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            const STALE_AFTER: u64 = 30 * 24 * 60 * 60;
+                            let stale = this.session.sync_prune_stale_peers(STALE_AFTER);
+                            if stale.is_empty() {
+                                this.sync_status =
+                                    "没有超过 30 天未广播的设备；局域网发现持续运行".into();
+                            } else {
+                                let names = stale
+                                    .iter()
+                                    .map(|peer| peer.name.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("、");
+                                let message = format!(
+                                    "已清理 {} 台超过 30 天未广播的设备：{}",
+                                    stale.len(),
+                                    names
+                                );
+                                this.session.sync_log_push("本机", true, &message);
+                                this.sync_status = message;
+                                this.schedule_save(true, window, cx);
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    settings_button(
+                        "sync-forget-offline",
+                        format!("清理离线 · {sync_offline_count}"),
+                        false,
+                        &p,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let retired = this.session.sync_retire_offline_peers(15);
+                        if retired.is_empty() {
+                            this.sync_status = "没有离线设备需要清理".into();
+                        } else {
+                            let names = retired
+                                .iter()
+                                .map(|peer| peer.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join("、");
+                            let message = format!("已移除 {} 台离线设备：{}", retired.len(), names);
+                            this.session.sync_log_push("本机", true, &message);
+                            this.sync_status = message;
+                            this.schedule_save(true, window, cx);
+                        }
+                        cx.notify();
+                    })),
+                );
+            rows.push(settings_row(
+                &p,
+                "sync-devices",
+                "已发现的设备",
+                format!(
+                    "{} 台设备 · {} 台离线",
+                    sync_peers.len(),
+                    sync_offline_count
+                ),
+                control,
+            ));
+        }
+        if visible("设备 同步 立即同步 清理 离线 忘记 局域网 配对") {
+            for peer in &sync_peers {
+                let peer_for_sync = peer.clone();
+                let peer_key = peer.id.clone();
+                let peer_id_for_sync = peer.id.clone();
+                let peer_id_for_forget = peer.id.clone();
+                let peer_name = peer.name.clone();
+                let peer_last_seen = peer.last_seen;
+                let now = quire_core::services::sync::engine::now_unix();
+                let sync_available = sync_peer_is_recent(peer_last_seen, now);
+                let last_sync = if peer.last_sync.is_empty() {
+                    "尚未同步".to_owned()
+                } else {
+                    peer.last_sync.clone()
+                };
+                let online = now.saturating_sub(peer.last_seen) <= 15;
+                let control = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        settings_button(
+                            format!("sync-peer-{peer_id_for_sync}"),
+                            if sync_available { "同步" } else { "离线" },
+                            false,
+                            &p,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !sync_peer_is_recent(
+                                peer_last_seen,
+                                quire_core::services::sync::engine::now_unix(),
+                            ) {
+                                this.sync_status = format!(
+                                    "{peer_name} 已离线超过 60 秒，发现设备重新上线后才能同步"
+                                );
+                                cx.notify();
+                                return;
+                            }
+                            if !this.sync_pending.insert(peer_key.clone()) {
+                                this.sync_status = "该设备的同步仍在进行中".into();
+                                cx.notify();
+                                return;
+                            }
+                            if this
+                                .sync_cmd_tx
+                                .send(crate::sync_client::Cmd::SyncWith(peer_for_sync.clone()))
+                                .is_ok()
+                            {
+                                this.sync_status = format!("正在与 {peer_name} 同步…");
+                            } else {
+                                this.sync_pending.remove(&peer_key);
+                                this.sync_status = "同步引擎已停止，请重启 Quire 后重试".into();
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        settings_button(
+                            format!("forget-peer-{peer_id_for_forget}"),
+                            "忘记",
+                            false,
+                            &p,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.session.sync_forget_peer(&peer_id_for_forget);
+                                this.schedule_save(true, window, cx);
+                                cx.notify();
+                            },
+                        )),
+                    );
+                rows.push(settings_row(
+                    &p,
+                    "sync-peer-row",
+                    format!("{}  {}", if online { "●" } else { "○" }, peer.name),
+                    format!("{}:{} · {}", peer.ip, peer.port, last_sync),
+                    control,
+                ));
+            }
+            if sync_peers.is_empty() {
+                rows.push(settings_footer(
+                    "sync-no-peers",
+                    vec![settings_footer_line(
+                        &p,
+                        "正在搜索设备；请确认设备位于同一局域网并已启动 Quire。",
+                    )],
+                ));
+            }
+        }
+        if visible("同步日志 日志 log 清空") {
+            rows.push(settings_row(
+                &p,
+                "sync-logs",
+                "同步日志",
+                format!(
+                    "最近 {} 条 · 共 {} 条",
+                    sync_logs.len().min(3),
+                    sync_logs.len()
+                ),
+                settings_button("sync-clear-log", "清空", false, &p).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.session.sync_log_clear();
+                        this.schedule_save(true, window, cx);
+                        cx.notify();
+                    },
+                )),
+            ));
+            if sync_logs.is_empty() {
+                rows.push(settings_footer(
+                    "sync-log-empty",
+                    vec![settings_footer_line(&p, "暂无同步记录")],
+                ));
+            } else {
+                rows.push(settings_footer(
+                    "sync-log-lines",
+                    sync_logs
+                        .iter()
+                        .rev()
+                        .take(3)
+                        .map(|line| {
+                            settings_footer_line(
+                                &p,
+                                format!("{} · {} · {}", line.at, line.peer, line.message),
+                            )
+                        })
+                        .collect(),
+                ));
+            }
+        }
+        (!rows.is_empty()).then(|| settings_group(&p, "sync", "局域网同步", rows))
+    }
+
+    #[inline(never)]
+    fn settings_mcp_group(
+        &self,
+        palette: &Palette,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let p = palette.clone();
+        let visible = |keywords: &str| settings_matches(query, keywords);
+        let muted = Palette::color(&p.muted);
+        let mcp_enabled = self.mcp_server.is_some();
+        let mcp_status = self.mcp_status.clone();
+        let mcp_endpoint = format!("http://127.0.0.1:{}/mcp", self.mcp_port);
+        let mcp_token = self.mcp_token.clone();
+        let mcp_token_display = mcp_token
+            .chars()
+            .collect::<Vec<_>>()
+            .chunks(12)
+            .map(String::from_iter)
+            .collect::<Vec<_>>()
+            .join("\u{200b}");
+        let mcp_logs: Vec<serde_json::Value> = self
+            .session
+            .setting("gpui.mcp.log")
+            .and_then(|value| serde_json::from_str(value).ok())
+            .unwrap_or_default();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if visible("mcp ai agent 人工智能 接口 服务 启用 关闭 重启") {
+            let mut control = div().flex().items_center().gap(px(8.));
+            if mcp_enabled {
+                control = control.child(
+                    settings_button("mcp-restart", "重启", false, &p)
+                        .on_click(cx.listener(|this, _, window, cx| this.restart_mcp(window, cx))),
+                );
+            }
+            control = control.child(
+                settings_switch("mcp-toggle", mcp_enabled, &p)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_mcp(window, cx))),
+            );
+            rows.push(settings_row(
+                &p,
+                "mcp-service",
+                "MCP 服务",
+                if mcp_enabled {
+                    "正在本机提供 MCP 服务，可供 AI 客户端连接"
+                } else {
+                    "已关闭；打开后可供 AI 客户端连接"
+                },
+                control,
+            ));
+            rows.push(settings_note("mcp-status", mcp_status.clone(), muted));
+        }
+        if visible("mcp ai agent 端口 5880 本机 应用 重启") {
+            let control = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(settings_input_shell(&p, 88.).child(self.mcp_port_input.clone()))
+                .child(
+                    settings_button(
+                        "mcp-port-apply",
+                        if mcp_enabled {
+                            "应用并重启"
+                        } else {
+                            "应用端口"
+                        },
+                        false,
+                        &p,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.apply_mcp_port(window, cx))),
+                );
+            rows.push(settings_row(
+                &p,
+                "mcp-port",
+                "本机端口",
+                "服务仅监听 127.0.0.1；默认端口为 5880",
+                control,
+            ));
+        }
+        if visible("mcp 客户端 连接 endpoint token 令牌 配置 stdio agent 提示词 http") {
+            let control = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    settings_button("mcp-copy-config", "HTTP 配置", false, &p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            let config = serde_json::json!({
+                                "url": format!("http://127.0.0.1:{}/mcp", this.mcp_port),
+                                "headers": {"Authorization": format!("Bearer {}", this.mcp_token)}
+                            })
+                            .to_string();
+                            cx.write_to_clipboard(ClipboardItem::new_string(config));
+                            this.status = "MCP 连接配置已复制".into();
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    settings_button("mcp-copy-stdio-config", "stdio 配置", false, &p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            let executable = std::env::current_exe()
+                                .unwrap_or_else(|_| PathBuf::from("quire-gpui"));
+                            let config = serde_json::json!({
+                                "mcpServers": {
+                                    "quire": {
+                                        "command": executable,
+                                        "args": ["--stdio", "--db", this.session.path]
+                                    }
+                                }
+                            })
+                            .to_string();
+                            cx.write_to_clipboard(ClipboardItem::new_string(config));
+                            this.status = "MCP stdio 客户端配置已复制".into();
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    settings_button("mcp-copy-prompt", "Agent 提示词", false, &p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                crate::mcp_tools::agent_prompt(this.mcp_port),
+                            ));
+                            this.status = "MCP Agent 提示词已复制".into();
+                            cx.notify();
+                        }),
+                    ),
+                );
+            rows.push(settings_row(
+                &p,
+                "mcp-client-config",
+                "客户端连接",
+                "复制 HTTP、stdio 配置或 Agent 提示词",
+                control,
+            ));
+            rows.push(settings_footer(
+                "mcp-connection-details",
+                vec![
+                    settings_footer_line(&p, format!("Endpoint  {mcp_endpoint}")),
+                    settings_footer_line(&p, format!("Authorization: Bearer {mcp_token_display}")),
+                ],
+            ));
+        }
+        if visible("mcp 日志 调用 工具 清空") {
+            rows.push(settings_row(
+                &p,
+                "mcp-logs",
+                "调用日志",
+                format!(
+                    "最近 {} 条 · 共 {} 条",
+                    mcp_logs.len().min(6),
+                    mcp_logs.len()
+                ),
+                settings_button("mcp-clear-log", "清空", false, &p).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.session.set_setting("gpui.mcp.log", "[]");
+                        this.schedule_save(true, window, cx);
+                        cx.notify();
+                    },
+                )),
+            ));
+            if mcp_logs.is_empty() {
+                rows.push(settings_footer(
+                    "mcp-log-empty",
+                    vec![settings_footer_line(&p, "尚无调用记录")],
+                ));
+            } else {
+                rows.push(settings_footer(
+                    "mcp-log-lines",
+                    mcp_logs
+                        .iter()
+                        .rev()
+                        .take(6)
+                        .map(|entry| {
+                            let ok = entry
+                                .get("ok")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            let tool = entry
+                                .get("tool")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("tool");
+                            let message = entry
+                                .get("message")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            settings_footer_line(
+                                &p,
+                                format!(
+                                    "{}  {} · {}",
+                                    if ok { "✓" } else { "!" },
+                                    tool,
+                                    message.chars().take(72).collect::<String>()
+                                ),
+                            )
+                        })
+                        .collect(),
+                ));
+            }
+            rows.push(settings_note(
+                    "mcp-safety",
+                    "服务仅监听本机 127.0.0.1；工具可搜索和读取页面、创建与改名页面、编辑简单正文块，并管理笔记与任务。删除进入回收站；复杂块编辑会被安全拒绝。令牌保存在当前库目录的 mcp.json。",
+                    muted,
+                ));
+        }
+        (!rows.is_empty()).then(|| settings_group(&p, "mcp", "MCP", rows))
+    }
+
+    #[inline(never)]
+    fn settings_shortcuts_group(&self, palette: &Palette, query: &str) -> Option<AnyElement> {
+        let p = palette.clone();
+        let visible = |keywords: &str| settings_matches(query, keywords);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (index, (title, description, keys, keywords)) in [
+            (
+                "保存页面",
+                "保存当前页面的全部更改",
+                "Ctrl+S",
+                "保存页面 save",
+            ),
+            (
+                "新建页面",
+                "在当前工作区创建一张空白页面",
+                "Ctrl+N",
+                "新建页面 new page",
+            ),
+            (
+                "撤销 / 重做",
+                "回退或恢复最近一次编辑",
+                "Ctrl+Z / Ctrl+Shift+Z",
+                "撤销 重做 undo redo",
+            ),
+            (
+                "查找页面",
+                "快速搜索并打开页面",
+                "Ctrl+P",
+                "查找页面 搜索 search find page",
+            ),
+            (
+                "页面内查找",
+                "在当前页面内查找文字",
+                "Ctrl+F",
+                "页面内查找 块 查找 find in page",
+            ),
+            (
+                "页内替换",
+                "查找并替换当前页面内的文字",
+                "Ctrl+H",
+                "替换 页内替换 查找替换 replace find",
+            ),
+            (
+                "界面缩放 / 复位",
+                "放大、缩小或还原整个界面",
+                "Ctrl+= / Ctrl+- / Ctrl+0",
+                "界面缩放 放大 缩小 复位 zoom",
+            ),
+            (
+                "新建块",
+                "在光标位置新建一个正文块",
+                "Enter",
+                "新建块 段落 block",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if visible(&format!("快捷键 {title} {keywords}")) {
+                rows.push(settings_row(
+                    &p,
+                    match index {
+                        0 => "shortcut-save",
+                        1 => "shortcut-new-page",
+                        2 => "shortcut-undo-redo",
+                        3 => "shortcut-find-page",
+                        4 => "shortcut-find-in-page",
+                        5 => "shortcut-replace",
+                        6 => "shortcut-zoom",
+                        _ => "shortcut-new-block",
+                    },
+                    title,
+                    description,
+                    settings_keycaps(&p, keys),
+                ));
+            }
+        }
+        (!rows.is_empty()).then(|| settings_group(&p, "shortcuts", "键盘快捷键", rows))
+    }
+
+    #[inline(never)]
+    fn settings_storage_group(
+        &self,
+        palette: &Palette,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let p = palette.clone();
+        let visible = |keywords: &str| settings_matches(query, keywords);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if visible("数据 目录 存储 路径 打开 文件夹 folder") {
+            rows.push(settings_row(
+                &p,
+                "storage-location",
+                "数据位置",
+                self.session.path.display().to_string(),
+                settings_button("settings-open-data-folder", "打开数据目录", false, &p)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_data_folder(cx))),
+            ));
+        }
+        if visible("备份 快照 恢复 存储 backup") {
+            rows.push(settings_row(
+                &p,
+                "storage-backup",
+                "数据库备份",
+                "立即创建一份新的数据库快照",
+                settings_button("settings-backup-now", "立即备份", false, &p)
+                    .on_click(cx.listener(|this, _, window, cx| this.backup_now(window, cx))),
+            ));
+        }
+        if visible("附件 清理 存储 释放 空间 attachment") {
+            rows.push(settings_row(
+                &p,
+                "storage-cleanup",
+                "附件清理",
+                "删除未被页面、封面、撤销记录或版本引用的附件",
+                settings_button("settings-reclaim-attachments", "清理未使用附件", false, &p)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.reclaim_attachments(window, cx)),
+                    ),
+            ));
+        }
+        (!rows.is_empty()).then(|| settings_group(&p, "storage", "数据与备份", rows))
+    }
+
+    #[inline(never)]
+    fn settings_about_group(&self, palette: &Palette, query: &str) -> Option<AnyElement> {
+        let p = palette.clone();
+        let visible = |keywords: &str| settings_matches(query, keywords);
+        let muted = Palette::color(&p.muted);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if visible("关于 版本 GPUI SQLite 本地 信息 renderer 渲染器") {
+            rows.push(settings_row(
+                &p,
+                "about-version",
+                "Quire GPUI",
+                format!(
+                    "版本 {} · GPUI 界面 · 本地 SQLite",
+                    env!("CARGO_PKG_VERSION")
+                ),
+                div()
+                    .h(px(26.))
+                    .px(px(9.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(7.))
+                    .bg(Palette::color(&p.fg).opacity(0.06))
+                    .text_size(px(11.))
+                    .text_color(muted)
+                    .child("本地运行"),
+            ));
+            Some(settings_group(&p, "about", "关于", rows))
+        } else {
+            None
+        }
+    }
+
+    /// Builds the grouped settings page. Each group lives in its own frame so a
+    /// Windows debug build never exhausts its main-thread stack.
+    #[inline(never)]
+    fn render_settings_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette.clone();
+        let text = Palette::color(&p.fg);
+        let muted = Palette::color(&p.muted);
+        let accent = Palette::color(&p.accent);
+        let elevated = Palette::color(&p.elevated);
+        let hover_wash = Palette::color(&p.fg).opacity(0.06);
+        let settings_query = self.search_query.clone();
+        let theme_anchor = self.settings_theme_anchor.borrow().clone();
+        let mut groups = Vec::new();
+        if let Some(group) = self.settings_appearance_group(&p, &settings_query, cx) {
+            groups.push(group);
+        }
+        if let Some(group) = self.settings_startup_group(&p, &settings_query, cx) {
+            groups.push(group);
+        }
+        if let Some(group) = self.settings_sync_group(&p, &settings_query, cx) {
+            groups.push(group);
+        }
+        if let Some(group) = self.settings_mcp_group(&p, &settings_query, cx) {
+            groups.push(group);
+        }
+        if let Some(group) = self.settings_shortcuts_group(&p, &settings_query) {
+            groups.push(group);
+        }
+        if let Some(group) = self.settings_storage_group(&p, &settings_query, cx) {
+            groups.push(group);
+        }
+        if let Some(group) = self.settings_about_group(&p, &settings_query) {
+            groups.push(group);
+        }
+
+        let has_groups = !groups.is_empty();
+        let groups_column = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(28.))
+            .children(groups);
+        let search = div()
+            .id("settings-search")
+            .debug_selector(|| "settings-search".to_owned())
+            .w_full()
+            .h(px(36.))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(9.))
+            .border_1()
+            .border_color(Palette::color(&p.border).opacity(0.85))
+            .bg(Palette::color(&p.elevated).opacity(if p.light { 0.85 } else { 0.58 }))
+            .child(crate::icons::icon("search", 14., muted))
+            .child(div().flex_1().min_w_0().child(self.search_input.clone()));
+        let no_results = !settings_query.trim().is_empty() && !has_groups;
+
+        let settings_content = div()
+            .id("settings-page-content")
+            .debug_selector(|| "settings-page-content".to_owned())
+            .w_full()
+            .max_w(px(760.))
+            .flex()
+            .flex_col()
+            .gap(px(24.))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(28.))
+                            .line_height(px(36.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text)
+                            .child("设置"),
+                    )
+                    .child(
+                        settings_button("settings-done", "完成", false, &p).on_click(
+                            cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
+                        ),
+                    ),
+            )
+            .child(search)
+            .when(no_results, |column| {
+                column.child(
+                    div()
+                        .id("settings-no-results")
+                        .debug_selector(|| "settings-no-results".to_owned())
+                        .w_full()
+                        .py(px(48.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(text)
+                                .child("没有找到匹配的设置"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(muted)
+                                .child("换一个关键词试试"),
+                        ),
+                )
+            })
+            .when(!no_results, |column| column.child(groups_column));
+
+        let page = div()
+            .id("settings-page")
+            .debug_selector(|| "settings-page".to_owned())
+            .flex()
+            .flex_col()
+            .items_center()
+            .flex_1()
+            .min_w_0()
+            .w_full()
+            .h_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(32.))
+            .py(px(28.))
+            .child(settings_content);
+
+        if self.settings_theme_open {
+            page.when_some(
+                theme_anchor.map(|trigger| {
+                    let menu = div()
+                        .id("settings-theme-menu")
+                        .debug_selector(|| "settings-theme-menu".to_owned())
+                        .w(px(204.))
+                        .max_h(px(340.))
+                        .overflow_y_scroll()
+                        .p(px(4.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(Palette::color(&p.border))
+                        .bg(elevated)
+                        .shadow(popover_shadow(&p))
+                        .on_mouse_down_out({
+                            let anchor = self.settings_theme_anchor.clone();
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                let on_trigger = anchor
+                                    .borrow()
+                                    .as_ref()
+                                    .is_some_and(|bounds| bounds.contains(&event.position));
+                                if !on_trigger && this.settings_theme_open {
+                                    this.settings_theme_open = false;
+                                    cx.notify();
+                                }
+                            })
+                        })
+                        .children(theme_palettes().into_iter().map(|(id, label)| {
+                            let selected = id == self.theme_choice;
+                            let id_for_click = id.clone();
+                            div()
+                                .id(SharedString::from(format!("settings-theme-option-{id}")))
+                                .debug_selector({
+                                    let debug = format!("settings-theme-option-{id}");
+                                    move || debug.clone()
+                                })
+                                .h(px(30.))
+                                .flex_none()
+                                .px(px(8.))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .text_color(text)
+                                .when(selected, |option| option.bg(accent.opacity(0.14)))
+                                .when(!selected, |option| {
+                                    option.hover(|option| option.bg(hover_wash))
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.select_theme(&id_for_click, window, cx)
+                                }))
+                                .child(div().text_size(px(12.)).line_height(px(18.)).child(label))
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(if selected { accent } else { muted })
+                                        .child(if selected { "✓" } else { "" }),
+                                )
+                        }));
+                    anchored()
+                        .position(trigger.origin + point(trigger.size.width, trigger.size.height))
+                        .anchor(Corner::TopRight)
+                        .offset(point(px(0.), px(6.)))
+                        .child(menu)
+                        .into_any_element()
+                }),
+                |page, menu| page.child(menu),
+            )
+        } else {
+            page
+        }
+        .into_any_element()
     }
 }
 
@@ -33629,6 +36734,27 @@ impl Render for Workspace {
         // Breadcrumb path for the top bar
         let sidebar_selection = self.sidebar_selection();
         let page_selection_visible = sidebar_selection == SidebarSelection::Page;
+        // The work-mode rows carry a small today counter, as in the reference
+        // sidebar. Notes use the same UTC day the rest of Quire stamps; tasks
+        // count open items due today rather than every task in the library.
+        let today = quire_core::core::date::today_iso();
+        let now_seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs() as i64)
+            .unwrap_or(0);
+        let today_start = now_seconds - now_seconds.rem_euclid(86_400);
+        let notes_today = self
+            .session
+            .organizer
+            .live_notes()
+            .filter(|note| note.created >= today_start)
+            .count();
+        let tasks_today = self
+            .session
+            .organizer
+            .live_tasks()
+            .filter(|task| !task.done && task.due.as_deref() == Some(today.as_str()))
+            .count();
         let snapshot_notice_top = if self.startup_notice.is_some() {
             px(100.)
         } else {
@@ -33637,64 +36763,6 @@ impl Render for Workspace {
         let database_width = (window.bounds().size.width - px(356.))
             .min(px(760.))
             .max(px(200.));
-        let mcp_enabled = self.mcp_server.is_some();
-        let mcp_status = self.mcp_status.clone();
-        let mcp_endpoint = format!("http://127.0.0.1:{}/mcp", self.mcp_port);
-        let mcp_token = self.mcp_token.clone();
-        let mcp_token_display = mcp_token
-            .chars()
-            .collect::<Vec<_>>()
-            .chunks(12)
-            .map(String::from_iter)
-            .collect::<Vec<_>>()
-            .join("\u{200b}");
-        let hotkey_alt_n = self.session.setting("gpui.hotkey.alt-n").unwrap_or("true") == "true";
-        let hotkey_alt_m = self.session.setting("gpui.hotkey.alt-m").unwrap_or("false") == "true";
-        let quick_note_on_start = self
-            .session
-            .setting("gpui.quick-note-on-start")
-            .unwrap_or("false")
-            == "true";
-        let notes_auto_input = notes_auto_input_enabled(self.session.setting("notes.auto_input"));
-        let hotkey_notice = self.hotkey_notice.clone();
-        let tray_available = self.tray_available;
-        let lan_share_enabled = self.session.setting("lan.share") == Some("1");
-        let lan_share_active = self.lan_share_active;
-        let lan_share_notice = self.lan_share_notice.clone();
-        // These feed only the settings sheet; parsing the logs on every frame
-        // of a closed dialog was pure waste.
-        let (mcp_logs, sync_logs, sync_auto, sync_offline_count, sync_peers) = if self
-            .theme_picker_open
-        {
-            let mcp_logs: Vec<serde_json::Value> = self
-                .session
-                .setting("gpui.mcp.log")
-                .and_then(|value| serde_json::from_str(value).ok())
-                .unwrap_or_default();
-            let sync_peers = self.session.sync_peers();
-            let offline_count = sync_peers
-                .iter()
-                .filter(|peer| {
-                    quire_core::services::sync::engine::now_unix().saturating_sub(peer.last_seen)
-                        > 15
-                })
-                .count();
-            (
-                mcp_logs,
-                self.session.sync_log(),
-                self.session.sync_auto(),
-                offline_count,
-                sync_peers,
-            )
-        } else {
-            (Vec::new(), Vec::new(), false, 0, Vec::new())
-        };
-        let sync_status = self.sync_status.clone();
-        let sync_device_name = self
-            .session
-            .setting("sync.device-name")
-            .unwrap_or("Quire")
-            .to_owned();
         // The count is the last background read's, never a query: see
         // `refresh_backlinks`. A page switch is caught here because the session
         // changes the open page from more paths than the view tracks.
@@ -33751,647 +36819,11 @@ impl Render for Workspace {
         } else {
             Vec::new()
         };
-        let theme_options = if self.theme_picker_open {
-            let mut system_palette = Palette::load("system");
-            system_palette.id = "system".into();
-            let palettes = std::iter::once(system_palette)
-                .chain(Palette::all().iter().cloned())
-                .collect::<Vec<_>>();
-            palettes
-                .into_iter()
-                .filter(|palette| {
-                    let query = self.search_query.trim().to_lowercase();
-                    query.is_empty()
-                        || settings_matches(&query, "主题 渐变 theme palette 外观")
-                        || palette.id.to_lowercase().contains(&query)
-                        || match palette.id.as_str() {
-                            "system" => "跟随系统 系统 system".contains(&query),
-                            "midnight" => "暗夜蓝 深色 midnight".contains(&query),
-                            "graphite" => "石墨灰 graphite".contains(&query),
-                            "violet" => "紫罗兰 violet".contains(&query),
-                            "emerald" => "森林绿 emerald".contains(&query),
-                            "amber" => "琥珀暖 amber".contains(&query),
-                            "ocean" => "海洋青 ocean".contains(&query),
-                            "rose" => "珊瑚红 rose".contains(&query),
-                            "light" => "明亮 浅色 light".contains(&query),
-                            "jade" => "翡翠绿 jade".contains(&query),
-                            "deepblue" => "深空蓝 deepblue".contains(&query),
-                            "twilight" => "暮光紫 twilight".contains(&query),
-                            "crimson" => "荣艳红 crimson".contains(&query),
-                            _ => false,
-                        }
-                })
-                .map(|palette| {
-                    let id = palette.id.clone();
-                    let label = match id.as_str() {
-                        "system" => "跟随系统",
-                        "midnight" => "🌙 暗夜蓝",
-                        "graphite" => "🪨 石墨灰",
-                        "violet" => "💜 紫罗兰",
-                        "emerald" => "🌲 森林绿",
-                        "amber" => "🔥 琥珀暖",
-                        "ocean" => "🌊 海洋青",
-                        "rose" => "🌹 珊瑚红",
-                        "light" => "☀️ 明亮",
-                        "jade" => "💎 翡翠绿",
-                        "deepblue" => "🌌 深空蓝",
-                        "twilight" => "🌆 暮光紫",
-                        "crimson" => "🌺 荣艳红",
-                        _ => id.as_str(),
-                    }
-                    .to_owned();
-                    let selected = id == self.theme_choice;
-                    div()
-                        .id(SharedString::from(format!("theme-option-{id}")))
-                        .w(px(110.))
-                        .h(px(62.))
-                        .p(px(7.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .border_1()
-                        .when(selected, |card| card.border_2())
-                        .border_color(if selected {
-                            accent
-                        } else {
-                            Palette::color(&p.border)
-                        })
-                        .cursor_pointer()
-                        .bg(linear_gradient(
-                            135.,
-                            linear_color_stop(Palette::color(&palette.bg), 0.),
-                            linear_color_stop(Palette::color(&palette.grad2), 1.),
-                        )
-                        .color_space(ColorSpace::Srgb))
-                        .hover(|row| row.border_color(accent))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.select_theme(&id, window, cx)
-                        }))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(Palette::color(&palette.fg))
-                                .child(format!("{}{}", label, if selected { "  ✓" } else { "" })),
-                        )
-                })
-                .collect::<Vec<_>>()
+        let settings_page = if self.theme_picker_open {
+            Some(self.render_settings_page(cx))
         } else {
-            Vec::new()
+            None
         };
-        let settings_page = self.theme_picker_open.then(|| {
-            div()
-                .id("settings-page")
-                .debug_selector(|| "settings-page".to_owned())
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .min_h_0()
-                .overflow_y_scroll()
-                .px(px(32.))
-                .py(px(24.))
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .id("settings-page-content")
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .text_size(px(24.))
-                                .font_weight(FontWeight::BOLD)
-                                .child("设置"),
-                        )
-                        .child(
-                            div()
-                                .id("settings-search")
-                                .debug_selector(|| "settings-search".to_owned())
-                                .w_full()
-                                .h(px(32.))
-                                .px(px(8.))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .rounded(px(5.))
-                                .border_1()
-                                .border_color(Palette::color(&p.border))
-                                .bg(Palette::color(&p.bg).opacity(0.25))
-                                .child(sidebar_glyph(SidebarGlyph::Search, muted, px(14.)))
-                                .child(div().flex_1().min_w_0().child(self.search_input.clone())),
-                        )
-                        .when(self.search_query.trim().is_empty(), |dialog| dialog.child(
-                            div()
-                                .id("settings-tabs")
-                                .w_full()
-                                .h(px(32.))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .rounded(px(5.))
-                                .border_1()
-                                .border_color(Palette::color(&p.border))
-                                .children(
-                                    ["外观", "通用", "同步", "MCP", "快捷键", "关于"]
-                                        .into_iter()
-                                        .enumerate()
-                                        .map(|(index, tab)| {
-                                            div()
-                                                .id(SharedString::from(format!("settings-tab-{index}")))
-                                                .flex_1()
-                                                .py(px(6.))
-                                                .cursor_pointer()
-                                                .text_size(px(12.))
-                                                .text_center()
-                                                .text_color(if self.settings_tab == index {
-                                                    text
-                                                } else {
-                                                    muted
-                                                })
-                                                .when(self.settings_tab == index, |item| {
-                                                    item.bg(Palette::color(&p.bg).opacity(0.4))
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.settings_tab = index;
-                                                    cx.notify();
-                                                }))
-                                                .child(tab)
-                                        }),
-                                ),
-                        ))
-                        .child(div().h(px(1.)).bg(Palette::color(&p.border)))
-                        .when(settings_section_visible(&self.search_query, self.settings_tab, 0, "外观 主题 渐变 配色 system midnight graphite violet emerald amber ocean rose light jade deepblue twilight crimson 缩放 zoom 放大 缩小 复位"), |dialog| dialog.child(
-                            div().flex().flex_col().gap(px(10.))
-                                .when(settings_matches(&self.search_query, "外观 主题 渐变 配色 system midnight graphite violet emerald amber ocean rose light jade deepblue twilight crimson"), |panel| panel.child(
-                                    div().text_size(px(12.)).text_color(muted).child("外观 · 渐变主题"),
-                                ).child(
-                                    div()
-                                        .id("settings-theme-grid")
-                                        .w_full()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap(px(8.))
-                                        .children(theme_options),
-                                ))
-                                .when(settings_matches(&self.search_query, "缩放 zoom 放大 缩小 复位"), |panel| panel.child(
-                                    div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child("界面缩放")
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(12.))
-                                        .child(
-                                            div()
-                                                .id("settings-zoom-out")
-                                                .w(px(22.))
-                                                .h(px(24.))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .text_color(muted)
-                                                .hover(|button| button.text_color(text))
-                                                .when(self.ui_zoom > 0.5, |button| {
-                                                    button.on_click(cx.listener(|this, _, window, cx| {
-                                                        this.set_ui_zoom(quire_gpui::ui_scale::step(this.ui_zoom, -1), window, cx)
-                                                    }))
-                                                })
-                                                .child("−"),
-                                        )
-                                        .child(format!("{:.0}%", self.ui_zoom * 100.))
-                                        .child(
-                                            div()
-                                                .id("settings-zoom-in")
-                                                .w(px(22.))
-                                                .h(px(24.))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .text_color(muted)
-                                                .hover(|button| button.text_color(text))
-                                                .when(self.ui_zoom < 3.0, |button| {
-                                                    button.on_click(cx.listener(|this, _, window, cx| {
-                                                        this.set_ui_zoom(quire_gpui::ui_scale::step(this.ui_zoom, 1), window, cx)
-                                                    }))
-                                                })
-                                                .child("＋"),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("settings-zoom-reset")
-                                                .px(px(10.))
-                                                .py(px(5.))
-                                                .rounded(px(4.))
-                                                .border_1()
-                                                .border_color(Palette::color(&p.border))
-                                                .cursor_pointer()
-                                                .text_color(muted)
-                                                .hover(|button| button.text_color(text))
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.set_ui_zoom(1., window, cx)
-                                                }))
-                                                .child("复位"),
-                                        ),
-                                ),
-                                ).child(
-                                    div()
-                                .text_size(px(10.))
-                                .text_color(muted)
-                                .child("整个界面一起放大或缩小 · Ctrl+= / Ctrl+- 步进，Ctrl+0 复位"),
-                                ))
-                        ))
-                        .when(settings_section_visible(&self.search_query, self.settings_tab, 1, "通用 启动 自动弹出 新建笔记 笔记 notes 速记 全局 Alt+N Alt+M 主界面 局域网 共享 端口 5877 托盘 startup hotkey"), |dialog| dialog.child(
-                            div().flex().flex_col().gap(px(14.))
-                                .when(settings_matches(&self.search_query, "通用 当前工作区"), |panel| panel.child(
-                                    div().text_size(px(12.)).text_color(muted).child("通用 · 当前工作区"),
-                                ))
-                                .when(settings_matches(&self.search_query, "启动 startup 自动弹出 新建笔记 速记 capture"), |panel| panel.child(
-                                    div().flex().justify_between().items_center()
-                                        .child("启动时自动打开独立速记小窗")
-                                        .child(div().id("quick-note-on-start").px(px(8.)).py(px(4.)).rounded(px(4.))
-                                            .border_1().border_color(Palette::color(&p.border)).cursor_pointer()
-                                            .text_color(if quick_note_on_start { accent } else { muted })
-                                            .on_click(cx.listener(|this, _, window, cx| this.toggle_quick_note_on_start(window, cx)))
-                                            .child(if quick_note_on_start { "● 已开启" } else { "○ 已关闭" })),
-                                ))
-                                .when(settings_matches(&self.search_query, "笔记 notes 启动 startup 自动弹出输入框 organizer"), |panel| panel.child(
-                                    div().flex().justify_between().items_center()
-                                        .child("上次停留在笔记区时，启动后自动打开新建笔记")
-                                        .child(div().id("notes-auto-input").px(px(8.)).py(px(4.)).rounded(px(4.))
-                                            .border_1().border_color(Palette::color(&p.border)).cursor_pointer()
-                                            .text_color(if notes_auto_input { accent } else { muted })
-                                            .on_click(cx.listener(|this, _, window, cx| this.toggle_notes_auto_input(window, cx)))
-                                            .child(if notes_auto_input { "● 已开启" } else { "○ 已关闭" })),
-                                ))
-                                .when(settings_matches(&self.search_query, "全局 alt+n 速记 快捷键 hotkey"), |panel| panel.child(
-                                    div().flex().justify_between().items_center()
-                                        .child("全局 Alt+N 速记（不打开主界面）")
-                                        .child(div().id("hotkey-alt-n").px(px(8.)).py(px(4.)).rounded(px(4.))
-                                            .border_1().border_color(Palette::color(&p.border)).cursor_pointer()
-                                            .text_color(if hotkey_alt_n { accent } else { muted })
-                                            .on_click(cx.listener(|this, _, window, cx| this.toggle_global_hotkey(
-                                                crate::platform::HOTKEY_ALT_N, "gpui.hotkey.alt-n", true, "Alt+N", window, cx
-                                            )))
-                                            .child(if hotkey_alt_n { "● 已开启" } else { "○ 已关闭" })),
-                                ))
-                                .when(settings_matches(&self.search_query, "全局 alt+m 主界面 快捷键 hotkey"), |panel| panel.child(
-                                    div().flex().justify_between().items_center()
-                                        .child("全局 Alt+M 显示主界面")
-                                        .child(div().id("hotkey-alt-m").px(px(8.)).py(px(4.)).rounded(px(4.))
-                                            .border_1().border_color(Palette::color(&p.border)).cursor_pointer()
-                                            .text_color(if hotkey_alt_m { accent } else { muted })
-                                            .on_click(cx.listener(|this, _, window, cx| this.toggle_global_hotkey(
-                                                crate::platform::HOTKEY_ALT_M, "gpui.hotkey.alt-m", false, "Alt+M", window, cx
-                                            )))
-                                            .child(if hotkey_alt_m { "● 已开启" } else { "○ 已关闭" })),
-                                ))
-                                .when(settings_matches(&self.search_query, "局域网 lan 只读 共享 端口 5877"), |panel| panel.child(
-                                    div().flex().justify_between().items_center()
-                                        .child("在局域网内只读共享（端口 5877，重启后生效）")
-                                        .child(div().id("lan-sharing").px(px(8.)).py(px(4.)).rounded(px(4.))
-                                            .border_1().border_color(Palette::color(&p.border)).cursor_pointer()
-                                            .text_color(if lan_share_enabled { accent } else { muted })
-                                            .on_click(cx.listener(|this, _, window, cx| this.toggle_lan_sharing(window, cx)))
-                                            .child(if lan_share_enabled { "● 已开启" } else { "○ 已关闭" })),
-                                ))
-                                .when(settings_matches(&self.search_query, "局域网 lan 只读 共享 端口 5877"), |panel| panel.child(
-                                    div().text_size(px(10.)).text_color(muted).child(if lan_share_active {
-                                        "当前进程正在端口 5877 提供只读共享。"
-                                    } else {
-                                        "当前进程未启动分享；更改设置或使用 --share 后重启生效。"
-                                    }),
-                                ))
-                                .when(settings_matches(&self.search_query, "局域网 lan 只读 共享 端口 5877"), |panel| panel.when_some(lan_share_notice, |panel, notice| panel.child(
-                                    div().text_size(px(10.)).text_color(rgb(0xd9a441)).child(notice),
-                                )))
-                                .when(settings_matches(&self.search_query, "快捷键 hotkey alt+n alt+m 设置失败"), |panel| panel.child(
-                                    div().text_size(px(11.)).text_color(muted).child(hotkey_notice),
-                                ))
-                                .when(settings_matches(&self.search_query, "托盘 tray 系统图标 关闭 窗口 退出"), |panel| panel.when(!tray_available, |panel| panel.child(
-                                    div().text_size(px(10.)).text_color(rgb(0xd9a441))
-                                        .child("系统托盘当前不可用；关闭窗口会保存并退出 Quire。"),
-                                ))),
-                        ))
-                        .when(settings_section_visible(&self.search_query, self.settings_tab, 2, "同步 局域网 设备 名称 广播 自动同步 间隔 立即同步 端口 5878 连接 配对 清理 日志"), |dialog| dialog.child(
-                            div().w_full().min_w_0().flex().flex_col().gap(px(8.))
-                                .child(div().flex().items_center().justify_between()
-                                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-                                        .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("局域网同步"))
-                                        .child(div().w_full().min_w_0().text_size(px(10.)).text_color(muted).child(format!("本机：{sync_device_name}"))))
-                                    .child(div().id("sync-now-all").px(px(10.)).py(px(6.)).rounded(px(5.))
-                                        .bg(Palette::color(&p.accent)).text_color(Palette::color(&p.fg)).cursor_pointer().text_size(px(11.))
-                                        .on_click(cx.listener(|this, _, window, cx| this.sync_now_all(window, cx)))
-                                        .child("立即同步")))
-                                .child(div().w_full().min_w_0().text_size(px(10.)).text_color(muted).child(sync_status.clone()))
-                                .child(div().flex().items_center().gap(px(6.))
-                                    .child(div().h(px(27.)).flex_1().min_w_0().px(px(7.)).rounded(px(4.))
-                                        .border_1().border_color(Palette::color(&p.border))
-                                        .child(self.sync_name_input.clone()))
-                                    .child(div().id("sync-name-apply").px(px(8.)).py(px(5.)).rounded(px(4.))
-                                        .bg(Palette::color(&p.accent)).text_color(Palette::color(&p.fg)).cursor_pointer().text_size(px(9.))
-                                        .on_click(cx.listener(|this, _, window, cx| this.apply_sync_name(window, cx)))
-                                        .child("保存并重启")))
-                                .child(div().w_full().min_w_0().text_size(px(9.)).text_color(muted).child("设备名称应用后重启 Quire，新的名称才会广播到局域网。"))
-                                .child(div().flex().items_center().gap(px(5.))
-                                    .child(div().text_size(px(10.)).child(if sync_auto { "实时推送" } else { "仅手动" }))
-                                    .child(div().id("sync-auto-toggle").px(px(7.)).py(px(4.)).rounded(px(4.))
-                                        .border_1().border_color(Palette::color(&p.border)).cursor_pointer().text_size(px(9.))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            let enabled = this.session.sync_auto();
-                                            this.session.sync_set_auto(!enabled);
-                                            this.sync_last_auto = std::time::Instant::now();
-                                            this.sync_status = if enabled {
-                                                "已切换为仅手动 — 请按「立即同步」".into()
-                                            } else {
-                                                "实时推送已开启 — 改动后即时同步".into()
-                                            };
-                                            this.schedule_save(true, window, cx);
-                                            cx.notify();
-                                        }))
-                                        .child(if sync_auto { "关闭" } else { "开启" }))
-                                    .child(div().text_size(px(9.)).text_color(muted).child(
-                                        if sync_auto { "改动后即时同步 · 后台每分钟对账" } else { "" }.to_owned())))
-                                .child(div().h(px(1.)).bg(Palette::color(&p.border)))
-                                .child(div().flex().items_center().justify_between()
-                                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(format!("设备 · {}", sync_peers.len())))
-                                    .child(div().id("sync-prune-stale").px(px(6.)).py(px(3.))
-                                        .border_1().border_color(Palette::color(&p.border)).cursor_pointer().text_size(px(9.))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            const STALE_AFTER: u64 = 30 * 24 * 60 * 60;
-                                            let stale = this.session.sync_prune_stale_peers(STALE_AFTER);
-                                            if stale.is_empty() {
-                                                this.sync_status = "没有超过 30 天未广播的设备；局域网发现持续运行".into();
-                                            } else {
-                                                let names = stale.iter().map(|peer| peer.name.as_str()).collect::<Vec<_>>().join("、");
-                                                let message = format!("已清理 {} 台超过 30 天未广播的设备：{}", stale.len(), names);
-                                                this.session.sync_log_push("本机", true, &message);
-                                                this.sync_status = message;
-                                                this.schedule_save(true, window, cx);
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child("清理陈旧设备"))
-                                    .child(div().id("sync-forget-offline").px(px(6.)).py(px(3.))
-                                        .border_1().border_color(Palette::color(&p.border)).cursor_pointer().text_size(px(9.))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            let retired = this.session.sync_retire_offline_peers(15);
-                                            if retired.is_empty() {
-                                                this.sync_status = "没有离线设备需要清理".into();
-                                            } else {
-                                                let names = retired.iter().map(|peer| peer.name.as_str()).collect::<Vec<_>>().join("、");
-                                                let message = format!("已移除 {} 台离线设备：{}", retired.len(), names);
-                                                this.session.sync_log_push("本机", true, &message);
-                                                this.sync_status = message;
-                                                this.schedule_save(true, window, cx);
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child(format!("清理离线 · {sync_offline_count}"))))
-                                .children(sync_peers.iter().map(|peer| {
-                                    let peer_for_sync = peer.clone();
-                                    let peer_key = peer.id.clone();
-                                    let id_for_forget = peer.id.clone();
-                                    let peer_id = peer.id.clone();
-                                    let peer_name = peer.name.clone();
-                                    let peer_last_seen = peer.last_seen;
-                                    let now = quire_core::services::sync::engine::now_unix();
-                                    let sync_available = sync_peer_is_recent(peer_last_seen, now);
-                                    let last_sync = if peer.last_sync.is_empty() { "尚未同步".to_owned() } else { peer.last_sync.clone() };
-                                    let online = quire_core::services::sync::engine::now_unix().saturating_sub(peer.last_seen) <= 15;
-                                    div().w_full().min_w_0().flex().items_center().justify_between().gap(px(6.)).px(px(7.)).py(px(5.))
-                                        .rounded(px(5.)).border_1().border_color(Palette::color(&p.border))
-                                        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-                                            .child(div().w_full().min_w_0().text_size(px(11.)).child(format!("{}  {}", if online { "●" } else { "○" }, peer.name)))
-                                            .child(div().w_full().min_w_0().text_size(px(9.)).text_color(muted).child(format!("{}:{} · {}", peer.ip, peer.port, last_sync))))
-                                        .child(div().flex().gap(px(5.))
-                                            .child(div().id(SharedString::from(format!("sync-peer-{peer_id}"))).px(px(7.)).py(px(4.)).rounded(px(4.))
-                                                .when(sync_available, |button| button.bg(Palette::color(&p.accent)).text_color(Palette::color(&p.fg)).cursor_pointer())
-                                                .when(!sync_available, |button| button.text_color(muted))
-                                                .text_size(px(9.))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if !sync_peer_is_recent(peer_last_seen, quire_core::services::sync::engine::now_unix()) {
-                                                        this.sync_status = format!("{peer_name} 已离线超过 60 秒，发现设备重新上线后才能同步");
-                                                        cx.notify();
-                                                        return;
-                                                    }
-                                                    if !this.sync_pending.insert(peer_key.clone()) {
-                                                        this.sync_status = "该设备的同步仍在进行中".into();
-                                                        cx.notify();
-                                                        return;
-                                                    }
-                                                    if this.sync_cmd_tx.send(crate::sync_client::Cmd::SyncWith(peer_for_sync.clone())).is_ok() {
-                                                        this.sync_status = format!("正在与 {peer_name} 同步…");
-                                                    } else {
-                                                        this.sync_pending.remove(&peer_key);
-                                                        this.sync_status = "同步引擎已停止，请重启 Quire 后重试".into();
-                                                    }
-                                                    cx.notify();
-                                                }))
-                                                .child(if sync_available { "同步" } else { "离线" }))
-                                            .child(div().id(SharedString::from(format!("forget-peer-{peer_id}"))).px(px(7.)).py(px(4.))
-                                                .border_1().border_color(Palette::color(&p.border)).cursor_pointer().text_size(px(9.))
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.session.sync_forget_peer(&id_for_forget);
-                                                    this.schedule_save(true, window, cx);
-                                                    cx.notify();
-                                                }))
-                                                .child("忘记")))
-                                }))
-                                .when(sync_peers.is_empty(), |panel| panel.child(div().py(px(8.)).text_size(px(10.)).text_color(muted).child("正在搜索设备；请确认设备位于同一局域网并已启动 Quire。")))
-                                .child(div().h(px(1.)).bg(Palette::color(&p.border)))
-                                .child(div().flex().items_center().justify_between()
-                                    .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).child(format!("同步日志 · {} 条", sync_logs.len())))
-                                    .child(div().id("sync-clear-log").px(px(6.)).py(px(3.))
-                                        .border_1().border_color(Palette::color(&p.border)).cursor_pointer().text_size(px(9.))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.session.sync_log_clear();
-                                            this.schedule_save(true, window, cx);
-                                            cx.notify();
-                                        }))
-                                        .child("清空")))
-                                .children(sync_logs.iter().rev().take(3).map(|line| div().w_full().min_w_0().text_size(px(9.)).text_color(muted).child(format!("{} · {} · {}", line.at, line.peer, line.message))))
-                        ))
-                        .when(settings_section_visible(&self.search_query, self.settings_tab, 3, "mcp ai agent 人工智能 接口 端口 5880 客户端 配置 令牌 token 日志 页面 笔记 任务"), |dialog| dialog.child(
-                            div().w_full().min_w_0().flex().flex_col().gap(px(10.))
-                                .child(div().flex().items_center().justify_between()
-                                    .child(div().flex_1().min_w_0().flex().items_center().gap(px(10.))
-                                        .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("MCP"))
-                                        .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(muted).child(mcp_status.clone())))
-                                    .child(div().flex().items_center().gap(px(5.))
-                                        .when(mcp_enabled, |row| row.child(div().id("mcp-restart").px(px(8.)).py(px(5.)).rounded(px(5.))
-                                            .border_1().border_color(Palette::color(&p.border)).cursor_pointer().text_size(px(10.))
-                                            .on_click(cx.listener(|this, _, window, cx| this.restart_mcp(window, cx)))
-                                            .child("重启")))
-                                        .child(div().id("mcp-toggle").px(px(11.)).py(px(6.)).rounded(px(5.))
-                                            .bg(Palette::color(&p.accent)).text_color(Palette::color(&p.fg))
-                                            .cursor_pointer().text_size(px(11.))
-                                            .on_click(cx.listener(|this, _, window, cx| this.toggle_mcp(window, cx)))
-                                            .child(if mcp_enabled { "关闭服务" } else { "启用服务" }))))
-                                .child(div().h(px(1.)).bg(Palette::color(&p.border)))
-                                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(12.)).child("客户端连接信息"))
-                                .child(div().flex().items_center().gap(px(6.))
-                                    .child(div().text_size(px(11.)).text_color(muted).child("本机端口"))
-                                    .child(div().w(px(90.)).h(px(28.)).px(px(7.)).rounded(px(4.))
-                                        .border_1().border_color(Palette::color(&p.border))
-                                        .child(self.mcp_port_input.clone()))
-                                    .child(div().id("mcp-port-apply").px(px(8.)).py(px(5.)).rounded(px(4.))
-                                        .border_1().border_color(Palette::color(&p.border)).cursor_pointer().text_size(px(10.))
-                                        .on_click(cx.listener(|this, _, window, cx| this.apply_mcp_port(window, cx)))
-                                        .child(if mcp_enabled { "应用并重启" } else { "应用端口" })))
-                                .child(div().w_full().min_w_0().text_size(px(11.)).text_color(muted).child(format!("Endpoint  {mcp_endpoint}")))
-                                .child(div().w_full().min_w_0().text_size(px(11.)).text_color(muted).child(format!("Authorization: Bearer {mcp_token_display}")))
-                                .child(div().flex().gap(px(8.))
-                                    .child(div().id("mcp-copy-config").px(px(9.)).py(px(5.)).rounded(px(4.))
-                                        .border_1().border_color(Palette::color(&p.border)).cursor_pointer().text_size(px(10.))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let config = serde_json::json!({
-                                                "url": format!("http://127.0.0.1:{}/mcp", this.mcp_port),
-                                                "headers": {"Authorization": format!("Bearer {}", this.mcp_token)}
-                                            }).to_string();
-                                            cx.write_to_clipboard(ClipboardItem::new_string(config));
-                                            this.status = "MCP 连接配置已复制".into();
-                                            cx.notify();
-                                        }))
-                                        .child("复制连接配置"))
-                                    .child(div().id("mcp-copy-stdio-config").px(px(9.)).py(px(5.)).rounded(px(4.))
-                                        .border_1().border_color(Palette::color(&p.border)).cursor_pointer().text_size(px(10.))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let executable = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("quire-gpui"));
-                                            let config = serde_json::json!({
-                                                "mcpServers": {
-                                                    "quire": {
-                                                        "command": executable,
-                                                        "args": ["--stdio", "--db", this.session.path]
-                                                    }
-                                                }
-                                            }).to_string();
-                                            cx.write_to_clipboard(ClipboardItem::new_string(config));
-                                            this.status = "MCP stdio 客户端配置已复制".into();
-                                            cx.notify();
-                                        }))
-                                        .child("复制 stdio 配置"))
-                                    .child(div().id("mcp-copy-prompt").px(px(9.)).py(px(5.)).rounded(px(4.))
-                                        .border_1().border_color(Palette::color(&p.border)).cursor_pointer().text_size(px(10.))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(crate::mcp_tools::agent_prompt(this.mcp_port)));
-                                            this.status = "MCP Agent 提示词已复制".into();
-                                            cx.notify();
-                                        }))
-                                        .child("复制 Agent 提示词")))
-                                .child(div().text_size(px(10.)).text_color(muted).child("服务仅监听本机 127.0.0.1；工具可搜索/读取页面、创建和改名页面、编辑简单正文块，并管理笔记与任务。删除进入回收站；复杂块编辑会被安全拒绝。令牌保存在当前库目录的 mcp.json。"))
-                                .child(div().h(px(1.)).bg(Palette::color(&p.border)))
-                                .child(div().flex().items_center().justify_between()
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(12.)).child(format!("调用日志 · {} 条记录", mcp_logs.len())))
-                                    .child(div().id("mcp-clear-log").px(px(6.)).py(px(3.))
-                                        .border_1().border_color(Palette::color(&p.border)).cursor_pointer().text_size(px(9.))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.session.set_setting("gpui.mcp.log", "[]");
-                                            this.schedule_save(true, window, cx);
-                                            cx.notify();
-                                        }))
-                                        .child("清空")))
-                                .children(mcp_logs.iter().rev().take(6).map(|entry| {
-                                    let ok = entry.get("ok").and_then(serde_json::Value::as_bool).unwrap_or(false);
-                                    let tool = entry.get("tool").and_then(serde_json::Value::as_str).unwrap_or("tool");
-                                    let message = entry.get("message").and_then(serde_json::Value::as_str).unwrap_or("");
-                                    div().w_full().min_w_0().text_size(px(10.)).text_color(muted)
-                                        .child(format!("{}  {} · {}", if ok { "✓" } else { "!" }, tool, message.chars().take(72).collect::<String>()))
-                                }))
-                                .when(mcp_logs.is_empty(), |panel| panel.child(div().text_size(px(10.)).text_color(muted).child("尚无调用记录"))),
-                        ))
-                        .when(settings_section_visible(&self.search_query, self.settings_tab, 4, "快捷键 命令面板 搜索页面 页内查找 新建页面 侧边栏 主题 深色 浅色 撤销 重做 粗体 斜体 代码 公式 缩进 复制块 保存 放大 缩小 复位 后退 前进"), |dialog| dialog.child(
-                            div().flex().flex_col().gap(px(12.)).children(
-                                std::iter::once(div().text_size(px(12.)).text_color(muted).child("快捷键 · 编辑器"))
-                                    .chain([
-                                        ("保存页面", "Ctrl+S", "保存页面 save"),
-                                        ("新建页面", "Ctrl+N", "新建页面 new page"),
-                                        ("撤销 / 重做", "Ctrl+Z / Ctrl+Shift+Z", "撤销 重做 undo redo"),
-                                        ("查找页面", "Ctrl+P", "查找页面 搜索 search find page"),
-                                        ("页面内查找", "Ctrl+F", "页面内查找 块 查找 find in page"),
-                        ("页内替换", "Ctrl+H", "替换 页内替换 查找替换 replace find"),
-                                        ("界面缩放 / 复位", "Ctrl+= / Ctrl+- / Ctrl+0", "界面缩放 放大 缩小 复位 zoom"),
-                                        ("新建块", "Enter", "新建块 段落 block"),
-                                    ].into_iter().filter(|(label, key, keywords)| {
-                                        settings_matches(&self.search_query, &format!("{label} {key} {keywords}"))
-                                    }).map(|(label, key, _)| div().flex().justify_between().items_center().border_b_1().border_color(Palette::color(&p.border)).py(px(7.)).child(label).child(div().px(px(7.)).py(px(3.)).rounded(px(4.)).bg(Palette::color(&p.bg).opacity(0.3)).text_size(px(11.)).child(key))))
-                            ),
-                        ))
-                        .when(settings_section_visible(&self.search_query, self.settings_tab, 5, "关于 版本 GPUI SQLite 本地 数据目录 renderer 渲染器 信息"), |dialog| dialog.child(
-                            div().flex().flex_col().gap(px(12.)).child(
-                                div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("Quire GPUI"),
-                            ).child(
-                                div().text_size(px(12.)).text_color(muted).child(format!("版本 {}", env!("CARGO_PKG_VERSION"))),
-                            ).child(
-                                div().text_size(px(12.)).text_color(muted).child("界面：GPUI · 数据：本地 SQLite"),
-                            ).child(
-                                div().text_size(px(12.)).text_color(muted).child("使用独立于 Slint 版的 Quire GPUI 数据目录。"),
-                            )
-                            .when(self.session.repo.path().is_some(), |about| {
-                                about
-                                    .child(div().h(px(1.)).bg(Palette::color(&p.border)))
-                                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child("存储与备份"))
-                                    .child(div().text_size(px(10.)).text_color(muted).child(self.session.path.display().to_string()))
-                                    .child(
-                                        div().flex().gap(px(8.)).children([
-                                            div()
-                                                .id("settings-open-data-folder")
-                                                .px(px(10.)).py(px(6.)).rounded(px(5.))
-                                                .border_1().border_color(Palette::color(&p.border))
-                                                .cursor_pointer().text_size(px(11.))
-                                                .hover(|button| button.bg(Palette::color(&p.bg).opacity(0.35)))
-                                                .on_click(cx.listener(|this, _, _, cx| this.open_data_folder(cx)))
-                                                .child("打开数据目录"),
-                                            div()
-                                                .id("settings-backup-now")
-                                                .px(px(10.)).py(px(6.)).rounded(px(5.))
-                                                .border_1().border_color(Palette::color(&p.border))
-                                                .cursor_pointer().text_size(px(11.))
-                                                .hover(|button| button.bg(Palette::color(&p.bg).opacity(0.35)))
-                                                .on_click(cx.listener(|this, _, window, cx| this.backup_now(window, cx)))
-                                                .child("立即备份"),
-                                            div()
-                                                .id("settings-reclaim-attachments")
-                                                .px(px(10.)).py(px(6.)).rounded(px(5.))
-                                                .border_1().border_color(Palette::color(&p.border))
-                                                .cursor_pointer().text_size(px(11.))
-                                                .hover(|button| button.bg(Palette::color(&p.bg).opacity(0.35)))
-                                                .on_click(cx.listener(|this, _, window, cx| this.reclaim_attachments(window, cx)))
-                                                .child("清理未使用附件"),
-                                        ]),
-                                    )
-                                    .child(div().text_size(px(10.)).text_color(muted).child("只删除未被页面、封面、撤销记录、版本或复制块引用的附件。"))
-                            }),
-                        ))
-                        .child(div().flex_1())
-                        .child(
-                            div().flex().justify_end().child(
-                                div()
-                                    .id("settings-done")
-                                    .px(px(14.))
-                                    .py(px(7.))
-                                    .rounded(px(5.))
-                                    .border_1()
-                                    .border_color(Palette::color(&p.border))
-                                    .cursor_pointer()
-                                    .hover(|button| button.bg(Palette::color(&p.bg).opacity(0.35)))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_settings(window, cx);
-                                    }))
-                                    .child("完成"),
-                            ),
-                        ),
-                )
-        });
         let icon_options = if self.icon_picker_open {
             div()
                 .id("page-icon-popover")
@@ -34470,17 +36902,20 @@ impl Render for Workspace {
                     page: page_id,
                     title: page.title.clone(),
                 };
+                let page_icon = page.icon.clone();
                 div()
                     .id(ElementId::named_usize("page", page_id.0 as usize))
-                    .h(px(SPACE_8))
-                    .pl(px(SPACE_3 + depth as f32 * SPACE_3))
-                    .pr(px(SPACE_3))
+                    .debug_selector(move || format!("sidebar-page-{}", page_id.0))
+                    .h(px(28.))
+                    .mx(px(SPACE_2))
+                    .pl(px(SPACE_2 + depth as f32 * 14.))
+                    .pr(px(6.))
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
-                    .rounded(px(SPACE_2))
-                    .text_size(px(TYPE_SM.0))
-                    .line_height(px(TYPE_SM.1))
+                    .gap(px(6.))
+                    .rounded(px(6.))
+                    .text_size(px(12.5))
+                    .line_height(px(18.))
                     .when(selected, |row| row.bg(sidebar_active).text_color(text))
                     .when(!selected, |row| row.text_color(muted))
                     .hover(|row| row.bg(sidebar_hover))
@@ -34513,50 +36948,61 @@ impl Render for Workspace {
                     .on_drop(cx.listener(move |this, drag: &PageTreeDrag, window, cx| {
                         this.drop_page_under(drag.page, Some(page_id), window, cx)
                     }))
+                    .when(has_children, |row| {
+                        row.child(
+                            div()
+                                .id(ElementId::named_usize("expand-page", page_id.0 as usize))
+                                .w(px(14.))
+                                .h(px(16.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.toggle_page_expanded(page_id, window, cx)
+                                }))
+                                .child(sidebar_glyph(
+                                    if page.expanded {
+                                        SidebarGlyph::ChevronDown
+                                    } else {
+                                        SidebarGlyph::ChevronRight
+                                    },
+                                    muted,
+                                    px(12.),
+                                )),
+                        )
+                    })
                     .child(
                         div()
-                            .id(ElementId::named_usize("expand-page", page_id.0 as usize))
-                            .w(px(16.))
-                            .h(px(16.))
-                            .flex_shrink_0()
+                            .id(ElementId::named_usize("page-icon", page_id.0 as usize))
+                            .debug_selector(move || format!("page-icon-{}", page_id.0))
+                            .w(px(14.))
+                            .h(px(14.))
+                            .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(has_children, |button| {
-                                button.cursor_pointer().on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.toggle_page_expanded(page_id, window, cx)
-                                    },
-                                ))
-                            })
-                            .child(
+                            .child(if page_icon.is_empty() {
+                                // Keep the earlier user ruling: board pages get
+                                // no distinguishing marker in the page lists.
+                                crate::icons::icon("doc", 14., muted).into_any_element()
+                            } else {
                                 div()
-                                    .w(px(16.))
-                                    .h(px(16.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(sidebar_glyph(
-                                        if has_children {
-                                            if page.expanded {
-                                                SidebarGlyph::ChevronDown
-                                            } else {
-                                                SidebarGlyph::ChevronRight
-                                            }
-                                        } else {
-                                            SidebarGlyph::Search // placeholder, won't render without has_children
-                                        },
-                                        muted,
-                                        px(12.),
-                                    ))
-                                    .when(!has_children, |d| d.invisible()),
-                            ),
+                                    .text_size(px(12.))
+                                    .line_height(px(14.))
+                                    .child(page_icon)
+                                    .into_any_element()
+                            }),
                     )
                     .child(
                         div()
                             .id(ElementId::named_usize("select-page", page_id.0 as usize))
                             .flex_1()
                             .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.activate_page(page_id, window, cx)
@@ -34564,7 +37010,7 @@ impl Render for Workspace {
                             .child(page.title.clone()),
                     )
                     .child(
-                        row_menu_button(
+                        sidebar_row_menu_button(
                             SharedString::from(format!("page-row-menu-button-{}", page_id.0)),
                             selected || self.hovered_page == Some(page_id),
                             &p,
@@ -34594,21 +37040,21 @@ impl Render for Workspace {
             .filter(|page| page.favorite && !page.template)
             .map(|page| {
                 let page_id = page.id;
+                let page_icon = page.icon.clone();
                 let selected = page_selection_visible && page_id == self.session.page.id;
                 div()
                     .id(SharedString::from(format!("favorite-nav-{}", page_id.0)))
                     .debug_selector(move || format!("favorite-nav-{}", page_id.0))
-                    .h(px(SPACE_8))
-                    // A blank 16pt icon slot keeps the title on the same x as
-                    // a page-tree title (12 pad + 16 slot + 8 gap).
-                    .pl(px(SPACE_3))
-                    .pr(px(SPACE_3))
+                    .h(px(28.))
+                    .mx(px(SPACE_2))
+                    .pl(px(SPACE_2))
+                    .pr(px(6.))
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
-                    .rounded(px(SPACE_2))
-                    .text_size(px(TYPE_SM.0))
-                    .line_height(px(TYPE_SM.1))
+                    .gap(px(6.))
+                    .rounded(px(6.))
+                    .text_size(px(12.5))
+                    .line_height(px(18.))
                     .cursor_pointer()
                     .when(selected, |row| row.bg(sidebar_active).text_color(text))
                     .when(!selected, |row| row.text_color(muted))
@@ -34630,15 +37076,40 @@ impl Render for Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_page(page_id, window, cx)
                     }))
+                    .child(if page_icon.is_empty() {
+                        div()
+                            .w(px(14.))
+                            .h(px(14.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(crate::icons::icon("doc", 14., muted))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .w(px(14.))
+                            .h(px(14.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.))
+                            .line_height(px(14.))
+                            .child(page_icon)
+                            .into_any_element()
+                    })
                     .child(
                         div()
-                            .w(px(SPACE_4))
-                            .h(px(SPACE_4))
-                            .flex_shrink_0(),
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(page.title.clone()),
                     )
-                    .child(div().flex_1().min_w_0().child(page.title.clone()))
                     .child(
-                        row_menu_button(
+                        sidebar_row_menu_button(
                             SharedString::from(format!("favorite-row-menu-button-{}", page_id.0)),
                             selected || self.hovered_page == Some(page_id),
                             &p,
@@ -34671,21 +37142,22 @@ impl Render for Workspace {
                     .pages
                     .iter()
                     .find(|page| page.id == id)
-                    .map(|page| (id, page.title.clone()))
+                    .map(|page| (id, page.title.clone(), page.icon.clone()))
             })
-            .map(|(page_id, title)| {
+            .map(|(page_id, title, page_icon)| {
                 div()
                     .id(SharedString::from(format!("recent-nav-{}", page_id.0)))
                     .debug_selector(move || format!("recent-nav-{}", page_id.0))
-                    .h(px(SPACE_8))
-                    .pl(px(SPACE_3))
-                    .pr(px(SPACE_3))
+                    .h(px(28.))
+                    .mx(px(SPACE_2))
+                    .pl(px(SPACE_2))
+                    .pr(px(6.))
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
-                    .rounded(px(SPACE_2))
-                    .text_size(px(TYPE_SM.0))
-                    .line_height(px(TYPE_SM.1))
+                    .gap(px(6.))
+                    .rounded(px(6.))
+                    .text_size(px(12.5))
+                    .line_height(px(18.))
                     .cursor_pointer()
                     .text_color(muted)
                     .hover(|row| row.bg(sidebar_hover))
@@ -34706,15 +37178,40 @@ impl Render for Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_page(page_id, window, cx)
                     }))
+                    .child(if page_icon.is_empty() {
+                        div()
+                            .w(px(14.))
+                            .h(px(14.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(crate::icons::icon("doc", 14., muted))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .w(px(14.))
+                            .h(px(14.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.))
+                            .line_height(px(14.))
+                            .child(page_icon)
+                            .into_any_element()
+                    })
                     .child(
                         div()
-                            .w(px(SPACE_4))
-                            .h(px(SPACE_4))
-                            .flex_shrink_0(),
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(title),
                     )
-                    .child(div().flex_1().min_w_0().child(title))
                     .child(
-                        row_menu_button(
+                        sidebar_row_menu_button(
                             SharedString::from(format!("recent-row-menu-button-{}", page_id.0)),
                             self.hovered_page == Some(page_id),
                             &p,
@@ -35308,7 +37805,8 @@ impl Render for Workspace {
                     .max_h(px(480.))
                     .overflow_y_scroll()
                     .children(rows),
-                0., 0.,
+                0.,
+                0.,
             )
         });
         let color_picker_overlay = self.color_picker.map(|(picker_id, background)| {
@@ -35390,8 +37888,11 @@ impl Render for Workspace {
                             color_kind_label(color)
                         })
                         .when(current == color, |row| {
-                            row.child(div().flex_1())
-                                .child(crate::icons::icon("todo-check", 14., accent))
+                            row.child(div().flex_1()).child(crate::icons::icon(
+                                "todo-check",
+                                14.,
+                                accent,
+                            ))
                         })
                 }))
         });
@@ -35449,19 +37950,22 @@ impl Render for Workspace {
                                     rows.push(menu_rule(&p).into_any_element());
                                 }
                                 rows.push(
-                                    menu_row(
-                                        self.page_context_selection == index,
-                                        danger,
-                                        &p,
-                                    )
-                                    .id(SharedString::from(format!("page-context-action-{action}")))
-                                    .when(locked && action == 2, |row| row.opacity(0.48))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.run_page_context_action(page_id, usize::from(action), window, cx)
-                                    }))
-                                    .child(menu_glyph(glyph, danger, &p))
-                                    .child(label)
-                                    .into_any_element(),
+                                    menu_row(self.page_context_selection == index, danger, &p)
+                                        .id(SharedString::from(format!(
+                                            "page-context-action-{action}"
+                                        )))
+                                        .when(locked && action == 2, |row| row.opacity(0.48))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.run_page_context_action(
+                                                page_id,
+                                                usize::from(action),
+                                                window,
+                                                cx,
+                                            )
+                                        }))
+                                        .child(menu_glyph(glyph, danger, &p))
+                                        .child(label)
+                                        .into_any_element(),
                                 );
                                 rows
                             },
@@ -35496,18 +38000,23 @@ impl Render for Workspace {
                     });
                 }))
                 .track_focus(&self.fixed_context_focus)
-                .children(actions.iter().enumerate().map(|(index, (label, action, glyph))| {
-                    menu_row(self.fixed_context_selection == index, false, &p)
-                        .id(SharedString::from(format!(
-                            "fixed-context-{target}-{action}"
-                        )))
-                        .debug_selector(move || format!("fixed-context-{target}-{action}"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.run_fixed_context_action(target, *action, window, cx)
-                        }))
-                        .child(menu_glyph(glyph, false, &p))
-                        .child(*label)
-                }))
+                .children(
+                    actions
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (label, action, glyph))| {
+                            menu_row(self.fixed_context_selection == index, false, &p)
+                                .id(SharedString::from(format!(
+                                    "fixed-context-{target}-{action}"
+                                )))
+                                .debug_selector(move || format!("fixed-context-{target}-{action}"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.run_fixed_context_action(target, *action, window, cx)
+                                }))
+                                .child(menu_glyph(glyph, false, &p))
+                                .child(*label)
+                        }),
+                )
         });
         let organizer_command_overlay = self.organizer_commands_open.then(|| {
             div()
@@ -35632,492 +38141,528 @@ impl Render for Workspace {
                 0.,
             )
         });
-        let page_options_overlay = (self.page_options_open && self.page_options_available()).then(|| {
-            let scale = quire_gpui::ui_scale::get();
-            let window_size = window.bounds().size;
-            let window_w = f32::from(window_size.width) / scale;
-            let window_h = f32::from(window_size.height) / scale;
-            let (main_left, main_top) = self.page_options_at;
-            let current_id = self.session.page.id;
-            let has_cover = self.session.page.cover.is_some();
-            let locked = self.session.page.locked;
-            let favorite = self.session.page.favorite;
-            let small_text = self.session.page.small_text;
-            let current_font = self.session.page.font;
-            let width_mode = self.page_width_mode();
-            let mut rows: Vec<AnyElement> = Vec::new();
+        let page_options_overlay =
+            (self.page_options_open && self.page_options_available()).then(|| {
+                let scale = quire_gpui::ui_scale::get();
+                let window_size = window.bounds().size;
+                let window_w = f32::from(window_size.width) / scale;
+                let window_h = f32::from(window_size.height) / scale;
+                let (main_left, main_top) = self.page_options_at;
+                let current_id = self.session.page.id;
+                let has_cover = self.session.page.cover.is_some();
+                let locked = self.session.page.locked;
+                let favorite = self.session.page.favorite;
+                let small_text = self.session.page.small_text;
+                let current_font = self.session.page.font;
+                let width_mode = self.page_width_mode();
+                let mut rows: Vec<AnyElement> = Vec::new();
 
-            // The header menu is deliberately a short, grouped list: setup and
-            // view first, then what can be done to the page. The same array
-            // drives doc_menu_row_offset, so moving a row cannot misalign its
-            // flyout.
-            for slot in DOC_MENU_LAYOUT {
-                match slot {
-                    DocMenuSlot::Rule => rows.push(menu_rule(&p).into_any_element()),
-                    DocMenuSlot::Setup => rows.push(
-                        menu_submenu_row(
-                            "doc-menu-setup",
-                            "page-width",
-                            "页面设置",
-                            self.page_options_sub == Some(DocMenuSub::PageSetup),
-                            &p,
-                        )
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if *hovered {
+                // The header menu is deliberately a short, grouped list: setup and
+                // view first, then what can be done to the page. The same array
+                // drives doc_menu_row_offset, so moving a row cannot misalign its
+                // flyout.
+                for slot in DOC_MENU_LAYOUT {
+                    match slot {
+                        DocMenuSlot::Rule => rows.push(menu_rule(&p).into_any_element()),
+                        DocMenuSlot::Setup => rows.push(
+                            menu_submenu_row(
+                                "doc-menu-setup",
+                                "page-width",
+                                "页面设置",
+                                self.page_options_sub == Some(DocMenuSub::PageSetup),
+                                &p,
+                            )
+                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    this.open_document_submenu(DocMenuSub::PageSetup, cx);
+                                }
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_document_submenu(DocMenuSub::PageSetup, cx);
-                            }
-                        }))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_document_submenu(DocMenuSub::PageSetup, cx);
-                        }))
-                        .into_any_element(),
-                    ),
-                    DocMenuSlot::View => rows.push(
-                        menu_submenu_row(
-                            "doc-menu-view",
-                            "eye",
-                            "视图",
-                            self.page_options_sub == Some(DocMenuSub::View),
-                            &p,
-                        )
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if *hovered {
+                            }))
+                            .into_any_element(),
+                        ),
+                        DocMenuSlot::View => rows.push(
+                            menu_submenu_row(
+                                "doc-menu-view",
+                                "eye",
+                                "视图",
+                                self.page_options_sub == Some(DocMenuSub::View),
+                                &p,
+                            )
+                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    this.open_document_submenu(DocMenuSub::View, cx);
+                                }
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_document_submenu(DocMenuSub::View, cx);
-                            }
-                        }))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_document_submenu(DocMenuSub::View, cx);
-                        }))
-                        .into_any_element(),
-                    ),
-                    DocMenuSlot::Find => rows.push(
-                        menu_shortcut_row("doc-menu-find", "search", "查找和替换", "Ctrl+F", &p)
+                            }))
+                            .into_any_element(),
+                        ),
+                        DocMenuSlot::Find => rows.push(
+                            menu_shortcut_row(
+                                "doc-menu-find",
+                                "search",
+                                "查找和替换",
+                                "Ctrl+F",
+                                &p,
+                            )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.close_page_options(window);
                                 this.open_find(&Find, window, cx);
                             }))
                             .into_any_element(),
-                    ),
-                    DocMenuSlot::Favorite => rows.push(
-                        menu_action_row(
-                            "doc-menu-favorite",
-                            "star",
-                            if favorite {
-                                "从收藏移除"
-                            } else {
-                                "添加到收藏"
-                            },
-                            false,
-                            &p,
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.close_page_options(window);
-                            this.toggle_favorite(current_id, window, cx);
-                        }))
-                        .into_any_element(),
-                    ),
-                    DocMenuSlot::Lock => rows.push(
-                        menu_action_row(
-                            "doc-menu-lock",
-                            "lock",
-                            if locked { "解锁页面" } else { "锁定页面" },
-                            false,
-                            &p,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_page_options(window);
-                            this.toggle_page_lock(window, cx);
-                        }))
-                        .into_any_element(),
-                    ),
-                    DocMenuSlot::NewChild => rows.push(
-                        menu_action_row("doc-menu-child", "file-plus", "新建子页面", false, &p)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.close_page_options(window);
-                                this.add_child_page(current_id, window, cx);
-                            }))
-                            .into_any_element(),
-                    ),
-                    DocMenuSlot::Duplicate => rows.push(
-                        menu_action_row("doc-menu-duplicate", "copy", "创建副本", false, &p)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.close_page_options(window);
-                                this.duplicate_page(current_id, window, cx);
-                            }))
-                            .into_any_element(),
-                    ),
-                    DocMenuSlot::Template => rows.push(
-                        menu_action_row("doc-menu-template", "doc", "存为模板", false, &p)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_page_options(window);
-                                this.save_current_page_as_template(window, cx);
-                            }))
-                            .into_any_element(),
-                    ),
-                    DocMenuSlot::CopyMenu => rows.push(
-                        menu_submenu_row(
-                            "doc-menu-copy",
-                            "copy",
-                            "复制",
-                            self.page_options_sub == Some(DocMenuSub::Copy),
-                            &p,
-                        )
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if *hovered {
-                                this.open_document_submenu(DocMenuSub::Copy, cx);
-                            }
-                        }))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_document_submenu(DocMenuSub::Copy, cx);
-                        }))
-                        .into_any_element(),
-                    ),
-                    DocMenuSlot::ExportMenu => rows.push(
-                        menu_submenu_row(
-                            "doc-menu-export",
-                            "export",
-                            "导出",
-                            self.page_options_sub == Some(DocMenuSub::Export),
-                            &p,
-                        )
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if *hovered {
-                                this.open_document_submenu(DocMenuSub::Export, cx);
-                            }
-                        }))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_document_submenu(DocMenuSub::Export, cx);
-                        }))
-                        .into_any_element(),
-                    ),
-                    DocMenuSlot::Versions => rows.push(
-                        menu_action_row("doc-menu-versions", "clock", "版本历史", false, &p)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_page_options(window);
-                                this.open_page_versions(window, cx);
-                            }))
-                            .into_any_element(),
-                    ),
-                    DocMenuSlot::Settings => rows.push(
-                        menu_action_row("doc-menu-settings", "settings", "设置", false, &p)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_page_options(window);
-                                this.settings_tab = 0;
-                                this.toggle_theme_picker(window, cx);
-                            }))
-                            .into_any_element(),
-                    ),
-                    DocMenuSlot::Delete => rows.push(
-                        menu_row(false, true, &p)
-                            .id("doc-menu-delete")
-                            .debug_selector(|| "doc-menu-delete".to_owned())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.close_page_options(window);
-                                this.request_delete_page(current_id, window, cx);
-                            }))
-                            .child(menu_glyph("trash", true, &p))
-                            .child("删除页面…")
-                            .into_any_element(),
-                    ),
-                }
-            }
-
-            let main_menu = menu_panel(&p)
-                .id("page-options-popover")
-                .debug_selector(|| "page-options-popover".to_owned())
-                .absolute()
-                .left(px(main_left))
-                .top(px(main_top))
-                .w(px(MENU_WIDTH))
-                .max_h(px((window_h - main_top - 8.).max(120.)))
-                .overflow_y_scroll()
-                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                    if this.page_options_sub.is_some() {
-                        return;
-                    }
-                    cx.defer_in(window, |this, window, cx| {
-                        if this.page_options_open && this.page_options_sub.is_none() {
-                            this.close_page_options(window);
-                            cx.notify();
-                        }
-                    });
-                }))
-                .track_focus(&self.page_options_focus)
-                .children(rows);
-
-            let submenu = self.page_options_sub.map(|sub| {
-                let sub_w = doc_submenu_width(sub);
-                let sub_left = if main_left - sub_w - DOC_MENU_SUB_OFFSET >= 5. {
-                    main_left - sub_w - DOC_MENU_SUB_OFFSET
-                } else {
-                    (main_left + MENU_WIDTH + DOC_MENU_SUB_OFFSET)
-                        .min(window_w - sub_w - 5.)
-                        .max(5.)
-                };
-                let opener = match sub {
-                    DocMenuSub::PageSetup => DocMenuSlot::Setup,
-                    DocMenuSub::View => DocMenuSlot::View,
-                    DocMenuSub::Copy => DocMenuSlot::CopyMenu,
-                    DocMenuSub::Export => DocMenuSlot::ExportMenu,
-                };
-                let sub_top =
-                    (main_top + doc_menu_row_offset(opener)).min((window_h - 140.).max(5.));
-                let max_h = (window_h - sub_top - 8.).max(120.);
-                let panel_base = menu_panel(&p)
-                    .id("doc-submenu-scroll")
-                    .absolute()
-                    .left(px(sub_left))
-                    .top(px(sub_top))
-                    .w(px(sub_w))
-                    .max_h(px(max_h))
-                    .overflow_y_scroll()
-                    .on_mouse_down_out(cx.listener(|this, event, window, cx| {
-                        this.dismiss_document_submenu_after_mouse_down(event, window, cx);
-                    }));
-                match sub {
-                    DocMenuSub::PageSetup => {
-                        let mut footer: Vec<AnyElement> = vec![menu_rule(&p).into_any_element()];
-                        footer.push(
-                            menu_action_row("page-icon-picker", "smile", "设置图标", false, &p)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_icon_picker(cx)
-                                }))
-                                .into_any_element(),
-                        );
-                        if self.icon_picker_open {
-                            footer.push(
-                                div()
-                                    .px(px(8.))
-                                    .pb(px(4.))
-                                    .child(icon_options)
-                                    .into_any_element(),
-                            );
-                        }
-                        footer.push(
+                        ),
+                        DocMenuSlot::Favorite => rows.push(
                             menu_action_row(
-                                "page-cover-picker",
-                                "image",
-                                if has_cover { "更换封面" } else { "添加封面" },
+                                "doc-menu-favorite",
+                                "star",
+                                if favorite {
+                                    "从收藏移除"
+                                } else {
+                                    "添加到收藏"
+                                },
+                                false,
+                                &p,
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.close_page_options(window);
+                                this.toggle_favorite(current_id, window, cx);
+                            }))
+                            .into_any_element(),
+                        ),
+                        DocMenuSlot::Lock => rows.push(
+                            menu_action_row(
+                                "doc-menu-lock",
+                                "lock",
+                                if locked {
+                                    "解锁页面"
+                                } else {
+                                    "锁定页面"
+                                },
                                 false,
                                 &p,
                             )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.close_page_options(window);
-                                this.pick_page_cover(window, cx);
+                                this.toggle_page_lock(window, cx);
                             }))
                             .into_any_element(),
-                        );
-                        if has_cover {
+                        ),
+                        DocMenuSlot::NewChild => rows.push(
+                            menu_action_row("doc-menu-child", "file-plus", "新建子页面", false, &p)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.close_page_options(window);
+                                    this.add_child_page(current_id, window, cx);
+                                }))
+                                .into_any_element(),
+                        ),
+                        DocMenuSlot::Duplicate => rows.push(
+                            menu_action_row("doc-menu-duplicate", "copy", "创建副本", false, &p)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.close_page_options(window);
+                                    this.duplicate_page(current_id, window, cx);
+                                }))
+                                .into_any_element(),
+                        ),
+                        DocMenuSlot::Template => rows.push(
+                            menu_action_row("doc-menu-template", "doc", "存为模板", false, &p)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_page_options(window);
+                                    this.save_current_page_as_template(window, cx);
+                                }))
+                                .into_any_element(),
+                        ),
+                        DocMenuSlot::CopyMenu => rows.push(
+                            menu_submenu_row(
+                                "doc-menu-copy",
+                                "copy",
+                                "复制",
+                                self.page_options_sub == Some(DocMenuSub::Copy),
+                                &p,
+                            )
+                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    this.open_document_submenu(DocMenuSub::Copy, cx);
+                                }
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_document_submenu(DocMenuSub::Copy, cx);
+                            }))
+                            .into_any_element(),
+                        ),
+                        DocMenuSlot::ExportMenu => rows.push(
+                            menu_submenu_row(
+                                "doc-menu-export",
+                                "export",
+                                "导出",
+                                self.page_options_sub == Some(DocMenuSub::Export),
+                                &p,
+                            )
+                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    this.open_document_submenu(DocMenuSub::Export, cx);
+                                }
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_document_submenu(DocMenuSub::Export, cx);
+                            }))
+                            .into_any_element(),
+                        ),
+                        DocMenuSlot::Versions => rows.push(
+                            menu_action_row("doc-menu-versions", "clock", "版本历史", false, &p)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_page_options(window);
+                                    this.open_page_versions(window, cx);
+                                }))
+                                .into_any_element(),
+                        ),
+                        DocMenuSlot::Settings => rows.push(
+                            menu_action_row("doc-menu-settings", "settings", "设置", false, &p)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_page_options(window);
+                                    this.toggle_theme_picker(window, cx);
+                                }))
+                                .into_any_element(),
+                        ),
+                        DocMenuSlot::Delete => rows.push(
+                            menu_row(false, true, &p)
+                                .id("doc-menu-delete")
+                                .debug_selector(|| "doc-menu-delete".to_owned())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.close_page_options(window);
+                                    this.request_delete_page(current_id, window, cx);
+                                }))
+                                .child(menu_glyph("trash", true, &p))
+                                .child("删除页面…")
+                                .into_any_element(),
+                        ),
+                    }
+                }
+
+                let main_menu = menu_panel(&p)
+                    .id("page-options-popover")
+                    .debug_selector(|| "page-options-popover".to_owned())
+                    .absolute()
+                    .left(px(main_left))
+                    .top(px(main_top))
+                    .w(px(MENU_WIDTH))
+                    .max_h(px((window_h - main_top - 8.).max(120.)))
+                    .overflow_y_scroll()
+                    .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                        if this.page_options_sub.is_some() {
+                            return;
+                        }
+                        cx.defer_in(window, |this, window, cx| {
+                            if this.page_options_open && this.page_options_sub.is_none() {
+                                this.close_page_options(window);
+                                cx.notify();
+                            }
+                        });
+                    }))
+                    .track_focus(&self.page_options_focus)
+                    .children(rows);
+
+                let submenu = self.page_options_sub.map(|sub| {
+                    let sub_w = doc_submenu_width(sub);
+                    let sub_left = if main_left - sub_w - DOC_MENU_SUB_OFFSET >= 5. {
+                        main_left - sub_w - DOC_MENU_SUB_OFFSET
+                    } else {
+                        (main_left + MENU_WIDTH + DOC_MENU_SUB_OFFSET)
+                            .min(window_w - sub_w - 5.)
+                            .max(5.)
+                    };
+                    let opener = match sub {
+                        DocMenuSub::PageSetup => DocMenuSlot::Setup,
+                        DocMenuSub::View => DocMenuSlot::View,
+                        DocMenuSub::Copy => DocMenuSlot::CopyMenu,
+                        DocMenuSub::Export => DocMenuSlot::ExportMenu,
+                    };
+                    let sub_top =
+                        (main_top + doc_menu_row_offset(opener)).min((window_h - 140.).max(5.));
+                    let max_h = (window_h - sub_top - 8.).max(120.);
+                    let panel_base = menu_panel(&p)
+                        .id("doc-submenu-scroll")
+                        .absolute()
+                        .left(px(sub_left))
+                        .top(px(sub_top))
+                        .w(px(sub_w))
+                        .max_h(px(max_h))
+                        .overflow_y_scroll()
+                        .on_mouse_down_out(cx.listener(|this, event, window, cx| {
+                            this.dismiss_document_submenu_after_mouse_down(event, window, cx);
+                        }));
+                    match sub {
+                        DocMenuSub::PageSetup => {
+                            let mut footer: Vec<AnyElement> =
+                                vec![menu_rule(&p).into_any_element()];
+                            footer.push(
+                                menu_action_row("page-icon-picker", "smile", "设置图标", false, &p)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.toggle_icon_picker(cx)),
+                                    )
+                                    .into_any_element(),
+                            );
+                            if self.icon_picker_open {
+                                footer.push(
+                                    div()
+                                        .px(px(8.))
+                                        .pb(px(4.))
+                                        .child(icon_options)
+                                        .into_any_element(),
+                                );
+                            }
                             footer.push(
                                 menu_action_row(
-                                    "page-cover-clear",
-                                    "trash",
-                                    "移除封面",
+                                    "page-cover-picker",
+                                    "image",
+                                    if has_cover {
+                                        "更换封面"
+                                    } else {
+                                        "添加封面"
+                                    },
                                     false,
                                     &p,
                                 )
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_page_options(window);
-                                    this.clear_page_cover(window, cx);
+                                    this.pick_page_cover(window, cx);
                                 }))
                                 .into_any_element(),
                             );
-                        }
-                        let border = Palette::color(&p.border);
-                        let caption = Palette::color(&p.muted);
-                        let setup = div()
-                            .id("page-settings-popover")
-                            .debug_selector(|| "page-settings-popover".to_owned())
-                            .absolute()
-                            .left(px(sub_left))
-                            .top(px(sub_top))
-                            .w(px(DOC_SUBMENU_WIDTH))
-                            .max_h(px(max_h))
-                            .overflow_y_scroll()
-                            .p(px(16.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(border)
-                            .bg(Palette::color(&p.elevated))
-                            .shadow(popover_shadow(&p))
-                            .on_mouse_down_out(cx.listener(|this, event, window, cx| {
-                                this.dismiss_document_submenu_after_mouse_down(event, window, cx);
-                            }))
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_size(px(12.))
-                                    .line_height(px(18.))
-                                    .text_color(caption)
-                                    .child("为当前窗口选择合适页宽"),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .gap(px(12.))
-                                    .child(
-                                        page_width_card(
-                                            "page-width-standard",
-                                            "标准",
-                                            20.,
-                                            width_mode == PageWidthMode::Standard,
-                                            &p,
-                                        )
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.set_page_width(
-                                                PageWidthMode::Standard,
-                                                window,
-                                                cx,
-                                            );
-                                        })),
+                            if has_cover {
+                                footer.push(
+                                    menu_action_row(
+                                        "page-cover-clear",
+                                        "trash",
+                                        "移除封面",
+                                        false,
+                                        &p,
                                     )
-                                    .child(
-                                        page_width_card(
-                                            "page-width-wide",
-                                            "较宽",
-                                            28.,
-                                            width_mode == PageWidthMode::Wide,
-                                            &p,
-                                        )
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.set_page_width(PageWidthMode::Wide, window, cx);
-                                        })),
-                                    )
-                                    .child(
-                                        page_width_card(
-                                            "page-width-full",
-                                            "全宽",
-                                            38.,
-                                            width_mode == PageWidthMode::Full,
-                                            &p,
-                                        )
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.set_page_width(PageWidthMode::Full, window, cx);
-                                        })),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .mx(px(-12.))
-                                    .mb(px(-12.))
-                                    .flex()
-                                    .flex_col()
-                                    .children(footer),
-                            );
-                        enter_layer("page-options-sub-enter", setup, 0., 0.).into_any_element()
-                    }
-                    DocMenuSub::View => {
-                        let mut view_rows: Vec<AnyElement> = Vec::new();
-                        let fonts = [
-                            (
-                                quire_core::core::types::PageFont::Default,
-                                "默认字体",
-                                "type",
-                                "page-font",
-                            ),
-                            (
-                                quire_core::core::types::PageFont::Serif,
-                                "衬线字体",
-                                "doc",
-                                "page-font-serif",
-                            ),
-                            (
-                                quire_core::core::types::PageFont::Mono,
-                                "等宽字体",
-                                "code",
-                                "page-font-mono",
-                            ),
-                        ];
-                        for (font, label, glyph, id) in fonts {
-                            view_rows.push(
-                                menu_action_row(id, glyph, label, current_font == font, &p)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.set_page_font(font, window, cx);
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_page_options(window);
+                                        this.clear_page_cover(window, cx);
                                     }))
                                     .into_any_element(),
-                            );
+                                );
+                            }
+                            let border = Palette::color(&p.border);
+                            let caption = Palette::color(&p.muted);
+                            let setup =
+                                div()
+                                    .id("page-settings-popover")
+                                    .debug_selector(|| "page-settings-popover".to_owned())
+                                    .absolute()
+                                    .left(px(sub_left))
+                                    .top(px(sub_top))
+                                    .w(px(DOC_SUBMENU_WIDTH))
+                                    .max_h(px(max_h))
+                                    .overflow_y_scroll()
+                                    .p(px(16.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(12.))
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(Palette::color(&p.elevated))
+                                    .shadow(popover_shadow(&p))
+                                    .on_mouse_down_out(cx.listener(|this, event, window, cx| {
+                                        this.dismiss_document_submenu_after_mouse_down(
+                                            event, window, cx,
+                                        );
+                                    }))
+                                    .child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .text_size(px(12.))
+                                            .line_height(px(18.))
+                                            .text_color(caption)
+                                            .child("为当前窗口选择合适页宽"),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .gap(px(12.))
+                                            .child(
+                                                page_width_card(
+                                                    "page-width-standard",
+                                                    "标准",
+                                                    20.,
+                                                    width_mode == PageWidthMode::Standard,
+                                                    &p,
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.set_page_width(
+                                                        PageWidthMode::Standard,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                            .child(
+                                                page_width_card(
+                                                    "page-width-wide",
+                                                    "较宽",
+                                                    28.,
+                                                    width_mode == PageWidthMode::Wide,
+                                                    &p,
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.set_page_width(
+                                                        PageWidthMode::Wide,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                            .child(
+                                                page_width_card(
+                                                    "page-width-full",
+                                                    "全宽",
+                                                    38.,
+                                                    width_mode == PageWidthMode::Full,
+                                                    &p,
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.set_page_width(
+                                                        PageWidthMode::Full,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .mx(px(-12.))
+                                            .mb(px(-12.))
+                                            .flex()
+                                            .flex_col()
+                                            .children(footer),
+                                    );
+                            enter_layer("page-options-sub-enter", setup, 0., 0.).into_any_element()
                         }
-                        view_rows.push(menu_rule(&p).into_any_element());
-                        view_rows.push(
-                            menu_action_row(
-                                "page-small-text",
-                                "type",
-                                "小号文字",
-                                small_text,
-                                &p,
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_small_text(window, cx);
-                            }))
-                            .into_any_element(),
-                        );
-                        view_rows.push(
-                            menu_action_row(
-                                "page-backlinks-toggle",
-                                "link",
-                                format!("显示反向链接 · {backlinks_count}"),
-                                self.backlinks_open,
-                                &p,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.backlinks_open = !this.backlinks_open;
-                                if this.backlinks_open {
-                                    this.refresh_backlinks(cx);
-                                }
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                        );
-                        panel_base
-                            .id("doc-view-popover")
-                            .debug_selector(|| "doc-view-popover".to_owned())
-                            .children(view_rows)
-                            .into_any_element()
-                    }
-                    DocMenuSub::Copy => panel_base
-                        .id("doc-copy-popover")
-                        .debug_selector(|| "doc-copy-popover".to_owned())
-                        .child(
-                            menu_action_row(
-                                "page-copy-markdown",
-                                "doc",
-                                "复制为 Markdown",
-                                false,
-                                &p,
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_page_options(window);
-                                this.copy_current_page_markdown(cx);
-                            })),
-                        )
-                        .into_any_element(),
-                    DocMenuSub::Export => panel_base
-                        .id("doc-export-popover")
-                        .debug_selector(|| "doc-export-popover".to_owned())
-                        .child(
-                            menu_action_row("page-export-markdown", "export", "Markdown…", false, &p)
+                        DocMenuSub::View => {
+                            let mut view_rows: Vec<AnyElement> = Vec::new();
+                            let fonts = [
+                                (
+                                    quire_core::core::types::PageFont::Default,
+                                    "默认字体",
+                                    "type",
+                                    "page-font",
+                                ),
+                                (
+                                    quire_core::core::types::PageFont::Serif,
+                                    "衬线字体",
+                                    "doc",
+                                    "page-font-serif",
+                                ),
+                                (
+                                    quire_core::core::types::PageFont::Mono,
+                                    "等宽字体",
+                                    "code",
+                                    "page-font-mono",
+                                ),
+                            ];
+                            for (font, label, glyph, id) in fonts {
+                                view_rows.push(
+                                    menu_action_row(id, glyph, label, current_font == font, &p)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.set_page_font(font, window, cx);
+                                        }))
+                                        .into_any_element(),
+                                );
+                            }
+                            view_rows.push(menu_rule(&p).into_any_element());
+                            view_rows.push(
+                                menu_action_row(
+                                    "page-small-text",
+                                    "type",
+                                    "小号文字",
+                                    small_text,
+                                    &p,
+                                )
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_page_options(window);
-                                    this.export_markdown(cx);
-                                })),
-                        )
-                        .into_any_element(),
-                }
-            });
+                                    this.toggle_small_text(window, cx);
+                                }))
+                                .into_any_element(),
+                            );
+                            view_rows.push(
+                                menu_action_row(
+                                    "page-backlinks-toggle",
+                                    "link",
+                                    format!("显示反向链接 · {backlinks_count}"),
+                                    self.backlinks_open,
+                                    &p,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.backlinks_open = !this.backlinks_open;
+                                    if this.backlinks_open {
+                                        this.refresh_backlinks(cx);
+                                    }
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                            );
+                            panel_base
+                                .id("doc-view-popover")
+                                .debug_selector(|| "doc-view-popover".to_owned())
+                                .children(view_rows)
+                                .into_any_element()
+                        }
+                        DocMenuSub::Copy => panel_base
+                            .id("doc-copy-popover")
+                            .debug_selector(|| "doc-copy-popover".to_owned())
+                            .child(
+                                menu_action_row(
+                                    "page-copy-markdown",
+                                    "doc",
+                                    "复制为 Markdown",
+                                    false,
+                                    &p,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.close_page_options(window);
+                                        this.copy_current_page_markdown(cx);
+                                    },
+                                )),
+                            )
+                            .into_any_element(),
+                        DocMenuSub::Export => panel_base
+                            .id("doc-export-popover")
+                            .debug_selector(|| "doc-export-popover".to_owned())
+                            .child(
+                                menu_action_row(
+                                    "page-export-markdown",
+                                    "export",
+                                    "Markdown…",
+                                    false,
+                                    &p,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.close_page_options(window);
+                                        this.export_markdown(cx);
+                                    },
+                                )),
+                            )
+                            .into_any_element(),
+                    }
+                });
 
-            div()
-                .id("page-options-layer")
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .child(enter_layer("page-options-enter", main_menu, 0., 0.))
-                .when_some(submenu, |layer, submenu| layer.child(submenu))
-        });
+                div()
+                    .id("page-options-layer")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .child(enter_layer("page-options-enter", main_menu, 0., 0.))
+                    .when_some(submenu, |layer, submenu| layer.child(submenu))
+            });
         let organizer_context_overlay = self.organizer_context_menu.map(|(kind, id, x, y)| {
             let actions = self.organizer_context_actions(kind, id);
             menu_panel(&p)
@@ -36136,27 +38681,27 @@ impl Render for Workspace {
                 }))
                 .track_focus(&self.organizer_context_focus)
                 .children(actions.into_iter().enumerate().flat_map(|(index, row)| {
-                        let mut rows: Vec<AnyElement> = Vec::new();
+                    let mut rows: Vec<AnyElement> = Vec::new();
                     if row.rule_before {
-                            rows.push(menu_rule(&p).into_any_element());
-                        }
-                        rows.push(
+                        rows.push(menu_rule(&p).into_any_element());
+                    }
+                    rows.push(
                         menu_row(self.organizer_context_selection == index, row.danger, &p)
-                                .id(SharedString::from(format!(
+                            .id(SharedString::from(format!(
                                 "organizer-context-{kind}-{id}-{}",
                                 row.action
-                                )))
+                            )))
                             .debug_selector(move || {
                                 format!("organizer-context-{kind}-{id}-{}", row.action)
                             })
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.run_organizer_context_action(kind, id, row.action, window, cx)
-                                }))
+                            }))
                             .child(menu_glyph(row.glyph, row.danger, &p))
                             .child(row.label)
-                                .into_any_element(),
-                        );
-                        rows
+                            .into_any_element(),
+                    );
+                    rows
                 }))
         });
         let kind_buttons =
@@ -36934,10 +39479,12 @@ impl Render for Workspace {
                                             false,
                                             &p,
                                         )
-                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.restore_task(id, window, cx)
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         toolbar_icon_button(
@@ -36950,10 +39497,12 @@ impl Render for Workspace {
                                             false,
                                             &p,
                                         )
-                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.purge_task(id, window, cx)
-                                            })),
+                                            }),
+                                        ),
                                     )
                                 })
                                 .when(!self.organizer_trash, |row| {
@@ -37278,13 +39827,15 @@ impl Render for Workspace {
                                 false,
                                 &p,
                             )
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
                                     let id =
                                         this.session.create_task_in(list_id, "新任务".to_owned());
                                     this.selected_task = Some(id);
                                     this.schedule_save(true, window, cx);
                                     cx.notify();
-                                })),
+                                },
+                            )),
                         )
                 })
                 .collect::<Vec<_>>()
@@ -37628,31 +40179,29 @@ impl Render for Workspace {
                                                         false,
                                                         &p,
                                                     )
-                                                        .id(SharedString::from(format!(
-                                                            "organizer-list-color-{id:?}-{}",
-                                                            color.slot()
-                                                        )))
-                                                        .on_click(cx.listener(
-                                                            move |this, _, window, cx| {
-                                                                this.set_task_list_color(
-                                                                    color_id, color, window, cx,
-                                                                )
-                                                            },
-                                                        ))
-                                                        .child(
-                                                            div()
-                                                                .w(px(10.))
-                                                                .h(px(10.))
-                                                                .rounded(px(5.))
-                                                                .bg(Palette::load(
-                                                                    &self.theme_choice,
-                                                                )
+                                                    .id(SharedString::from(format!(
+                                                        "organizer-list-color-{id:?}-{}",
+                                                        color.slot()
+                                                    )))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.set_task_list_color(
+                                                                color_id, color, window, cx,
+                                                            )
+                                                        },
+                                                    ))
+                                                    .child(
+                                                        div()
+                                                            .w(px(10.))
+                                                            .h(px(10.))
+                                                            .rounded(px(5.))
+                                                            .bg(Palette::load(&self.theme_choice)
                                                                 .block_text(color.slot())),
-                                                        )
-                                                        .child(label)
-                                                        .when(selected, |item| {
-                                                            item.child(div().flex_1()).child("✓")
-                                                        })
+                                                    )
+                                                    .child(label)
+                                                    .when(selected, |item| {
+                                                        item.child(div().flex_1()).child("✓")
+                                                    })
                                                 }),
                                         ),
                                 ),
@@ -39503,7 +42052,7 @@ impl Render for Workspace {
         );
         let page_content: AnyElement = if self.theme_picker_open {
             settings_page
-                .unwrap_or_else(|| div().id("settings-page-inactive"))
+                .unwrap_or_else(|| div().id("settings-page-inactive").into_any_element())
                 .into_any_element()
         } else if self.organizer_open {
             organizer_view.into_any_element()
@@ -39535,6 +42084,11 @@ impl Render for Workspace {
                 )
                 .into_any_element()
         };
+        let toast_can_undo = self.toast_message.is_some()
+            && self
+                .pending_page_delete
+                .as_ref()
+                .is_some_and(|pending| pending.toast_generation == self.toast_generation);
         let root = div()
             .key_context("Quire")
             .size_full()
@@ -39659,8 +42213,7 @@ impl Render for Workspace {
                             |overlay, progress| overlay.opacity(1. - progress),
                         ),
                 )
-            })
-            ;
+            });
         // The header carries the page's path. Ancestors are separate crumbs
         // (root first, excluding the current page); the organizer/settings
         // views use their section name as the single current crumb. Long
@@ -39705,7 +42258,11 @@ impl Render for Workspace {
             content_side_padding,
         );
         let route_base = HEADER_INSET_LEFT
-            + if self.sidebar_open { 0. } else { HEADER_ACTION_SIZE };
+            + if self.sidebar_open {
+                0.
+            } else {
+                HEADER_ACTION_SIZE
+            };
         // The root crumb carries 4pt of its own horizontal padding; put its
         // text, not its hover box, on the reading edge.
         let route_pad = (reading_left - SPACE_1 - route_base).max(0.);
@@ -39745,9 +42302,11 @@ impl Render for Workspace {
                                 &p,
                                 None,
                             )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_sidebar(window, cx);
-                            })),
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.toggle_sidebar(window, cx);
+                                },
+                            )),
                         )
                     })
                     // History arrows live in the sidebar's own top row, and
@@ -39790,88 +42349,86 @@ impl Render for Workspace {
                                             .flex_none()
                                             .child(crate::icons::icon("chevron-right", 12., muted)),
                                     )
-                                    .children(
-                                        ancestor_crumbs
-                                            .iter()
-                                            .enumerate()
-                                            .flat_map(|(index, (id, title))| {
-                                                let mut crumbs: Vec<AnyElement> = Vec::new();
-                                                let folded = ancestor_crumbs.len() > 2
-                                                    && index > 0
-                                                    && index + 1 < ancestor_crumbs.len();
-                                                if folded {
-                                                    if index == 1 {
-                                                        crumbs.push(
-                                                            div()
-                                                                .id("top-bar-crumb-more")
-                                                                .debug_selector(|| {
-                                                                    "top-bar-crumb-more".to_owned()
-                                                                })
-                                                                .flex_none()
-                                                                .px(px(SPACE_1))
-                                                                .text_color(muted)
-                                                                .child("…")
-                                                                .into_any_element(),
-                                                        );
-                                                        crumbs.push(
-                                                            div()
-                                                                .mx(px(SPACE_1))
-                                                                .flex_none()
-                                                                .child(crate::icons::icon(
-                                                                    "chevron-right", 12., muted,
-                                                                ))
-                                                                .into_any_element(),
-                                                        );
-                                                    }
-                                                    return crumbs;
+                                    .children(ancestor_crumbs.iter().enumerate().flat_map(
+                                        |(index, (id, title))| {
+                                            let mut crumbs: Vec<AnyElement> = Vec::new();
+                                            let folded = ancestor_crumbs.len() > 2
+                                                && index > 0
+                                                && index + 1 < ancestor_crumbs.len();
+                                            if folded {
+                                                if index == 1 {
+                                                    crumbs.push(
+                                                        div()
+                                                            .id("top-bar-crumb-more")
+                                                            .debug_selector(|| {
+                                                                "top-bar-crumb-more".to_owned()
+                                                            })
+                                                            .flex_none()
+                                                            .px(px(SPACE_1))
+                                                            .text_color(muted)
+                                                            .child("…")
+                                                            .into_any_element(),
+                                                    );
+                                                    crumbs.push(
+                                                        div()
+                                                            .mx(px(SPACE_1))
+                                                            .flex_none()
+                                                            .child(crate::icons::icon(
+                                                                "chevron-right",
+                                                                12.,
+                                                                muted,
+                                                            ))
+                                                            .into_any_element(),
+                                                    );
                                                 }
-                                                let id = *id;
-                                                let selector =
-                                                    format!("top-bar-crumb-{}", id.0);
-                                                crumbs.push(
-                                                    div()
-                                                        .id(SharedString::from(selector.clone()))
-                                                        .debug_selector(move || selector.clone())
-                                                        .occlude()
-                                                        .flex_none()
-                                                        .min_w(px(28.))
-                                                        .max_w(px(200.))
-                                                        .px(px(SPACE_1))
-                                                        .rounded(px(MENU_RADIUS))
-                                                        .flex()
-                                                        .items_center()
-                                                        .cursor_pointer()
-                                                        .text_color(muted)
-                                                        .hover(move |crumb| {
-                                                            crumb.text_color(text)
-                                                        })
-                                                        .on_click(cx.listener(
-                                                            move |this, _, window, cx| {
-                                                                this.activate_page(id, window, cx);
-                                                            },
-                                                        ))
-                                                        .child(
-                                                            div()
-                                                                .min_w(px(0.))
-                                                                .overflow_hidden()
-                                                                .whitespace_nowrap()
-                                                                .text_ellipsis()
-                                                                .child(title.clone()),
-                                                        )
-                                                        .into_any_element(),
-                                                );
-                                                crumbs.push(
-                                                    div()
-                                                        .mx(px(SPACE_1))
-                                                        .flex_none()
-                                                        .child(crate::icons::icon(
-                                                            "chevron-right", 12., muted,
-                                                        ))
-                                                        .into_any_element(),
-                                                );
-                                                crumbs
-                                            }),
-                                    )
+                                                return crumbs;
+                                            }
+                                            let id = *id;
+                                            let selector = format!("top-bar-crumb-{}", id.0);
+                                            crumbs.push(
+                                                div()
+                                                    .id(SharedString::from(selector.clone()))
+                                                    .debug_selector(move || selector.clone())
+                                                    .occlude()
+                                                    .flex_none()
+                                                    .min_w(px(28.))
+                                                    .max_w(px(200.))
+                                                    .px(px(SPACE_1))
+                                                    .rounded(px(MENU_RADIUS))
+                                                    .flex()
+                                                    .items_center()
+                                                    .cursor_pointer()
+                                                    .text_color(muted)
+                                                    .hover(move |crumb| crumb.text_color(text))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.activate_page(id, window, cx);
+                                                        },
+                                                    ))
+                                                    .child(
+                                                        div()
+                                                            .min_w(px(0.))
+                                                            .overflow_hidden()
+                                                            .whitespace_nowrap()
+                                                            .text_ellipsis()
+                                                            .child(title.clone()),
+                                                    )
+                                                    .into_any_element(),
+                                            );
+                                            crumbs.push(
+                                                div()
+                                                    .mx(px(SPACE_1))
+                                                    .flex_none()
+                                                    .child(crate::icons::icon(
+                                                        "chevron-right",
+                                                        12.,
+                                                        muted,
+                                                    ))
+                                                    .into_any_element(),
+                                            );
+                                            crumbs
+                                        },
+                                    ))
                                     .child(
                                         div()
                                             .id("top-bar-current")
@@ -39920,7 +42477,7 @@ impl Render for Workspace {
                                             this.open_fixed_context_menu_at(
                                                 5,
                                                 (plus_right - MENU_WIDTH_SM).max(5.) * scale,
-                                                 HEADER_HEIGHT * scale,
+                                                HEADER_HEIGHT * scale,
                                                 window,
                                                 cx,
                                             );
@@ -39940,9 +42497,11 @@ impl Render for Workspace {
                                         &p,
                                         None,
                                     )
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_search(&SearchPages, window, cx);
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            this.open_search(&SearchPages, window, cx);
+                                        },
+                                    )),
                                 )
                                 .child(
                                     chrome_button(
@@ -40017,7 +42576,7 @@ impl Render for Workspace {
                                 &p,
                                 WindowControlArea::Close,
                             )),
-                    )
+                    ),
             )
             .when(!self.organizer_open && self.format_bar_open, |root| {
                 root.child(
@@ -40123,9 +42682,11 @@ impl Render for Workspace {
                                 .text_size(px(11.))
                                 .text_color(muted)
                                 .hover(|button| button.bg(Palette::color(&p.elevated)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.select_all_visible_blocks(cx)
-                                }))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.select_all_visible_blocks(cx)
+                                    }),
+                                )
                                 .child("全选"),
                         )
                         .when(selected_count > 0, |bar| {
@@ -40222,537 +42783,758 @@ impl Render for Workspace {
             });
         let workspace_row = div().flex().flex_1().min_h_0();
         let workspace_row = if self.sidebar_open || sidebar_transition.is_some() {
-                        let sidebar = div()
-                            .id("sidebar-panel")
-                            .debug_selector(|| "sidebar-panel".to_owned())
-                            .relative()
-                            .w(px(sidebar_drag_width))
-                            .flex_shrink_0()
-                            .h_full()
-                            .overflow_hidden()
-                            .bg(Palette::color(&p.elevated))
-                            .px(px(SPACE_3))
-                            .py(px(0.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(0.))
-                            .child(
-                                div()
-                                    .id("sidebar-workspace-header")
-                                    .debug_selector(|| "sidebar-workspace-header".to_owned())
-                                    .h(px(HEADER_HEIGHT))
-                                    .mb(px(SPACE_2))
-                                    .flex()
-                                    .items_center()
-                                    // 4pt keeps the 32pt header buttons inside
-                                    // the 200pt minimum sidebar width.
-                                    .gap(px(SPACE_1))
-                                    .window_control_area(WindowControlArea::Drag)
-                                    // ZCode's left rail top row: the app mark,
-                                    // the history arrows, then the sidebar
-                                    // toggle on the right.
-                                        .child(
-                                            div()
-                                                .size(px(SPACE_6))
-                                            .rounded(px(SPACE_2))
-                                            .bg(Palette::color(&p.fg).opacity(0.92))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_color(Palette::color(&p.bg))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_size(px(TYPE_XS.0))
-                                            .line_height(px(TYPE_XS.1))
-                                                    .child("Q"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(SPACE_1))
-                                                    .child(
-                                                        chrome_button(
-                                                            "navigate-back",
-                                                            "chevron-left",
-                                                            "返回 · Alt+←",
-                                                            SPACE_8,
-                                                            16.,
-                                                            muted,
-                                                            SPACE_2,
-                                                            can_go_back,
-                                                            &p,
-                                                            None,
-                                                        )
-                                                        .on_click(cx.listener(|this, _, window, cx| {
-                                                            this.navigate_page_history(false, window, cx);
-                                                        })),
-                                                    )
-                                                    .child(
-                                                        chrome_button(
-                                                            "navigate-forward",
-                                                            "chevron-right",
-                                                            "前进 · Alt+→",
-                                                            SPACE_8,
-                                                            16.,
-                                                            muted,
-                                                            SPACE_2,
-                                                            can_go_forward,
-                                                            &p,
-                                                            None,
-                                                        )
-                                                        .on_click(cx.listener(|this, _, window, cx| {
-                                                            this.navigate_page_history(true, window, cx);
-                                                        })),
-                                                    ),
-                                            )
-                                            .child(div().flex_1())
-                                            .child(
-                                                chrome_button(
-                                                    "new-page-or-board",
-                                                    "plus",
-                                                    "新建页面或画板",
-                                                    SPACE_8,
-                                                    16.,
-                                                    muted,
-                                                    SPACE_2,
-                                                    true,
-                                                    &p,
-                                                    None,
-                                                )
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(
-                                                        |this, event: &MouseDownEvent, window, cx| {
-                                                            let position = event.position;
-                                                            let scale = quire_gpui::ui_scale::get();
-                                                            this.open_fixed_context_menu_at(
-                                                                5,
-                                                                f32::from(position.x) - 12. * scale,
-                                                                f32::from(position.y) + 18. * scale,
-                                                                window,
-                                                                cx,
-                                                            )
-                                                        },
-                                                    ),
-                                                ),
-                                            )
-                                    .child(
-                                        chrome_button(
-                                            "sidebar-toggle",
-                                            "sidebar",
-                                            "收起侧栏",
-                                            SPACE_8,
-                                            16.,
-                                            muted,
-                                            SPACE_2,
-                                            true,
-                                            &p,
-                                            None,
-                                        )
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.toggle_sidebar(window, cx);
-                                        })),
-                                    )
-                                    // The row's right-click menu stays (the old
-                                    // workspace switcher's chevron was dropped by
-                                    // user request); the mark itself is inert.
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                            this.open_fixed_context_menu(0, event, window, cx)
-                                        }),
-                                    ),
+            let sidebar = div()
+                .id("sidebar-panel")
+                .debug_selector(|| "sidebar-panel".to_owned())
+                .relative()
+                .w(px(sidebar_drag_width))
+                .flex_shrink_0()
+                .h_full()
+                .overflow_hidden()
+                .bg(Palette::color(&p.elevated))
+                .border_r_1()
+                .border_color(Palette::color(&p.border))
+                .flex()
+                .flex_col()
+                .gap(px(0.))
+                .child(
+                    div()
+                        .id("sidebar-workspace-header")
+                        .debug_selector(|| "sidebar-workspace-header".to_owned())
+                        .h(px(SIDEBAR_HEADER_HEIGHT))
+                        .px(px(SPACE_3))
+                        .flex()
+                        .items_center()
+                        .gap(px(SPACE_1))
+                        .window_control_area(WindowControlArea::Drag)
+                        .child(
+                            chrome_button(
+                                "sidebar-toggle",
+                                "sidebar",
+                                "收起侧栏",
+                                28.,
+                                15.,
+                                muted,
+                                6.,
+                                true,
+                                &p,
+                                None,
                             )
-                            .child(
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.toggle_sidebar(window, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            div()
+                                .id("sidebar-workspace-brand")
+                                .debug_selector(|| "sidebar-workspace-brand".to_owned())
+                                .h(px(28.))
+                                .px(px(SPACE_1))
+                                .flex()
+                                .items_center()
+                                .gap(px(3.))
+                                .flex_none()
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .text_size(px(TYPE_SM.0))
+                                .line_height(px(TYPE_SM.1))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text)
+                                .hover(|brand| brand.bg(sidebar_hover))
+                                .occlude()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                        this.open_fixed_context_menu(0, event, window, cx)
+                                    }),
+                                )
+                                .child("Quire")
+                                .child(crate::icons::icon("caret-down", 12., muted)),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            chrome_button(
+                                "navigate-back",
+                                "chevron-left",
+                                "返回 · Alt+←",
+                                28.,
+                                16.,
+                                muted,
+                                6.,
+                                can_go_back,
+                                &p,
+                                None,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.navigate_page_history(false, window, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            chrome_button(
+                                "navigate-forward",
+                                "chevron-right",
+                                "前进 · Alt+→",
+                                28.,
+                                16.,
+                                muted,
+                                6.,
+                                can_go_forward,
+                                &p,
+                                None,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.navigate_page_history(true, window, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            chrome_button(
+                                "new-page-or-board",
+                                "plus",
+                                "新建页面或画板",
+                                28.,
+                                16.,
+                                muted,
+                                6.,
+                                true,
+                                &p,
+                                None,
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                    let position = event.position;
+                                    let scale = quire_gpui::ui_scale::get();
+                                    this.open_fixed_context_menu_at(
+                                        5,
+                                        f32::from(position.x) - 12. * scale,
+                                        f32::from(position.y) + 18. * scale,
+                                        window,
+                                        cx,
+                                    )
+                                }),
+                            ),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                this.open_fixed_context_menu(0, event, window, cx)
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("sidebar-search")
+                        .debug_selector(|| "sidebar-search".to_owned())
+                        .mx(px(SPACE_3))
+                        .mb(px(10.))
+                        .h(px(SPACE_8))
+                        .px(px(9.))
+                        .flex()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(Palette::color(&p.border))
+                        .bg(Palette::color(&p.bg).opacity(if p.light { 0.75 } else { 0.62 }))
+                        .cursor_pointer()
+                        .hover(|field| field.border_color(Palette::color(&p.fg).opacity(0.24)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_search(&SearchPages, window, cx);
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                this.open_fixed_context_menu(3, event, window, cx)
+                            }),
+                        )
+                        .child(crate::icons::icon("search", 14., muted))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .text_color(muted)
+                                .child("搜索…"),
+                        )
+                        .child(
+                            div()
+                                .id("sidebar-notes-today")
+                                .debug_selector(|| "sidebar-notes-today".to_owned())
+                                .ml_auto()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(Palette::color(&p.fg).opacity(0.08))
+                                .bg(Palette::color(&p.fg).opacity(0.055))
+                                .text_size(px(10.))
+                                .line_height(px(14.))
+                                .text_color(muted)
+                                .child("Ctrl P"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("sidebar-mode-heading")
+                        .debug_selector(|| "sidebar-mode-heading".to_owned())
+                        .h(px(24.))
+                        .px(px(18.))
+                        .mt(px(SPACE_1))
+                        .flex()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .text_size(px(10.5))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(muted.opacity(0.68))
+                        .child("工作模式")
+                        .child(div().flex_1().h(px(1.)).bg(Palette::color(&p.border))),
+                )
+                .child(
+                    div()
+                        .id("sidebar-organizer-notes")
+                        .debug_selector(|| "sidebar-organizer-notes".to_owned())
+                        .relative()
+                        .h(px(SPACE_8))
+                        .mx(px(SPACE_2))
+                        .px(px(SPACE_3))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_size(px(12.5))
+                        .line_height(px(18.))
+                        .text_color(if sidebar_selection == SidebarSelection::Notes {
+                            text
+                        } else {
+                            Palette::color(&p.fg).opacity(0.78)
+                        })
+                        .when(sidebar_selection == SidebarSelection::Notes, |row| {
+                            row.bg(accent.opacity(0.10))
+                        })
+                        .hover(|row| row.bg(sidebar_hover).text_color(text))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.organizer_trash {
+                                this.toggle_organizer_trash(window, cx);
+                            }
+                            this.open_organizer_tab(false, true, window, cx)
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                this.open_fixed_context_menu(1, event, window, cx)
+                            }),
+                        )
+                        .when(sidebar_selection == SidebarSelection::Notes, |row| {
+                            row.child(
                                 div()
-                                    .id("sidebar-organizer-notes")
-                                    .debug_selector(|| "sidebar-organizer-notes".to_owned())
-                                    .h(px(SPACE_8))
-                                    .px(px(SPACE_3))
-                                    .mb(px(SPACE_2))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(SPACE_2))
-                                    .rounded(px(SPACE_2))
-                                    .cursor_pointer()
-                                    .text_size(px(TYPE_SM.0))
-                                    .line_height(px(TYPE_SM.1))
-                                    .text_color(if sidebar_selection == SidebarSelection::Notes {
-                                        text
+                                    .absolute()
+                                    .left_0()
+                                    .top(px(7.))
+                                    .w(px(3.))
+                                    .h(px(18.))
+                                    .rounded_r(px(2.))
+                                    .bg(accent),
+                            )
+                        })
+                        .child(
+                            div()
+                                .w(px(15.))
+                                .h(px(15.))
+                                .flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .child(crate::icons::icon(
+                                    "note",
+                                    15.,
+                                    if sidebar_selection == SidebarSelection::Notes {
+                                        accent
                                     } else {
-                                        Palette::color(&p.fg).opacity(0.78)
-                                    })
-                                    .when(sidebar_selection == SidebarSelection::Notes, |row| {
-                                        row.bg(sidebar_active)
-                                    })
-                                    .hover(|row| row.bg(sidebar_hover))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_organizer_tab(false, true, window, cx)
-                                }))
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                            this.open_fixed_context_menu(1, event, window, cx)
-                                        }),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(16.))
-                                            .h(px(16.))
-                                            .flex()
-                                            .flex_shrink_0()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(sidebar_glyph(
-                                                SidebarGlyph::Note,
-                                                if sidebar_selection == SidebarSelection::Notes {
-                                                    text
-                                                } else {
-                                                    muted
-                                                },
-                                                px(16.),
-                                            )),
-                                    )
-                                    .child(div().child("笔记")),
-                            )
-                            .child(
+                                        muted
+                                    },
+                                )),
+                        )
+                        .child("笔记")
+                        .child(
+                            div()
+                                .id("sidebar-tasks-today")
+                                .debug_selector(|| "sidebar-tasks-today".to_owned())
+                                .ml_auto()
+                                .px(px(7.))
+                                .py(px(1.))
+                                .rounded(px(9.))
+                                .bg(Palette::color(&p.fg).opacity(0.06))
+                                .text_size(px(10.5))
+                                .line_height(px(16.))
+                                .text_color(muted)
+                                .child(format!("今日 +{notes_today}")),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("sidebar-organizer-tasks")
+                        .debug_selector(|| "sidebar-organizer-tasks".to_owned())
+                        .relative()
+                        .h(px(SPACE_8))
+                        .mx(px(SPACE_2))
+                        .mt(px(2.))
+                        .px(px(SPACE_3))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_size(px(12.5))
+                        .line_height(px(18.))
+                        .text_color(if sidebar_selection == SidebarSelection::Tasks {
+                            text
+                        } else {
+                            Palette::color(&p.fg).opacity(0.78)
+                        })
+                        .when(sidebar_selection == SidebarSelection::Tasks, |row| {
+                            row.bg(accent.opacity(0.10))
+                        })
+                        .hover(|row| row.bg(sidebar_hover).text_color(text))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.organizer_trash {
+                                this.toggle_organizer_trash(window, cx);
+                            }
+                            this.open_organizer_tab(true, true, window, cx)
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                this.open_fixed_context_menu(2, event, window, cx)
+                            }),
+                        )
+                        .when(sidebar_selection == SidebarSelection::Tasks, |row| {
+                            row.child(
                                 div()
-                                    .id("sidebar-organizer-tasks")
-                                    .debug_selector(|| "sidebar-organizer-tasks".to_owned())
-                                    .h(px(SPACE_8))
-                                    .px(px(SPACE_3))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(SPACE_2))
-                                    .rounded(px(SPACE_2))
-                                    .cursor_pointer()
-                                    .text_size(px(TYPE_SM.0))
-                                    .line_height(px(TYPE_SM.1))
-                                    .text_color(if sidebar_selection == SidebarSelection::Tasks {
-                                        text
+                                    .absolute()
+                                    .left_0()
+                                    .top(px(7.))
+                                    .w(px(3.))
+                                    .h(px(18.))
+                                    .rounded_r(px(2.))
+                                    .bg(accent),
+                            )
+                        })
+                        .child(
+                            div()
+                                .w(px(15.))
+                                .h(px(15.))
+                                .flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .child(crate::icons::icon(
+                                    "todo",
+                                    15.,
+                                    if sidebar_selection == SidebarSelection::Tasks {
+                                        accent
                                     } else {
-                                        Palette::color(&p.fg).opacity(0.78)
-                                    })
-                                    .when(sidebar_selection == SidebarSelection::Tasks, |row| {
-                                        row.bg(sidebar_active)
-                                    })
-                                    .hover(|row| row.bg(sidebar_hover))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_organizer_tab(true, true, window, cx)
-                                }))
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                            this.open_fixed_context_menu(2, event, window, cx)
-                                        }),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(16.))
-                                            .h(px(16.))
-                                            .flex()
-                                            .flex_shrink_0()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(sidebar_glyph(
-                                                SidebarGlyph::TodoCheck,
-                                                if sidebar_selection == SidebarSelection::Tasks {
-                                                    text
-                                                } else {
-                                                    muted
-                                                },
-                                                px(16.),
-                                            )),
-                                    )
-                                    .child(div().child("任务")),
-                            )
-                            .child(
+                                        muted
+                                    },
+                                )),
+                        )
+                        .child("任务")
+                        .child(
+                            div()
+                                .ml_auto()
+                                .px(px(7.))
+                                .py(px(1.))
+                                .rounded(px(9.))
+                                .bg(Palette::color(&p.fg).opacity(0.06))
+                                .text_size(px(10.5))
+                                .line_height(px(16.))
+                                .text_color(muted)
+                                .child(format!("今日 {tasks_today}")),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("sidebar-mode-divider")
+                        .debug_selector(|| "sidebar-mode-divider".to_owned())
+                        .h(px(1.))
+                        .mx(px(SPACE_4))
+                        .mt(px(11.))
+                        .mb(px(14.))
+                        .bg(Palette::color(&p.border)),
+                )
+                .child(
+                    div()
+                        .id("page-list-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .overflow_y_scroll()
+                        .pb(px(SPACE_2))
+                        .when(!favorite_rows.is_empty(), |list| {
+                            list.child(
                                 div()
-                                    .id("page-list-scroll")
-                                    .mt(px(0.))
-                                    .flex_1()
-                                    .h_full()
                                     .flex()
                                     .flex_col()
-                                    .overflow_y_scroll()
-                                    .when(!favorite_rows.is_empty(), |list| {
-                                        list.child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(SPACE_2))
-                                                .mt(px(SPACE_6))
-                                                .child(
-                                                    div()
-                                                        .id("sidebar-favorites-toggle")
-                                                        .debug_selector(|| {
-                                                            "sidebar-favorites-toggle".to_owned()
-                                                        })
-                                                        .h(px(SPACE_6))
-                                                        .px(px(SPACE_3))
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(px(SPACE_2))
-                                                        .rounded(px(SPACE_2))
-                                                        .cursor_pointer()
-                                                        .text_size(px(TYPE_XS.0))
-                                                        .line_height(px(TYPE_XS.1))
-                                                        .text_color(muted)
-                                                        .hover(|row| row.bg(sidebar_hover))
-                                                        .on_click(cx.listener(|this, _, window, cx| {
-                                                            this.toggle_favorites_collapsed(window, cx);
-                                                        }))
-                                                        .child(
-                                                            div()
-                                                                .w(px(SPACE_4))
-                                                                .h(px(SPACE_4))
-                                                                .flex()
-                                                                .flex_shrink_0()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .child(sidebar_glyph(
-                                                                    if favorites_collapsed {
-                                                                        SidebarGlyph::ChevronRight
-                                                                    } else {
-                                                                        SidebarGlyph::ChevronDown
-                                                                    },
-                                                                    muted,
-                                                                    px(12.),
-                                                                )),
-                                                        )
-                                                        .child(div().child("收藏")),
-                                                )
-                                                .when(
-                                                    !favorites_collapsed,
-                                                    |group| group.children(favorite_rows),
-                                                ),
-                                        )
-                                    })
-                                    .when(!recent_rows.is_empty(), |list| {
-                                        list.child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(SPACE_2))
-                                                .mt(px(SPACE_6))
-                                                .child(
-                                                    div()
-                                                        .id("sidebar-recents-toggle")
-                                                        .debug_selector(|| "sidebar-recents-toggle".to_owned())
-                                                        .h(px(SPACE_6))
-                                                        .px(px(SPACE_3))
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(px(SPACE_2))
-                                                        .rounded(px(SPACE_2))
-                                                        .cursor_pointer()
-                                                        .text_size(px(TYPE_XS.0))
-                                                        .line_height(px(TYPE_XS.1))
-                                                        .text_color(muted)
-                                                        .hover(|row| row.bg(sidebar_hover))
-                                                        .on_click(cx.listener(|this, _, window, cx| {
-                                                            this.toggle_recents_collapsed(window, cx);
-                                                        }))
-                                                        .child(
-                                                            div()
-                                                                .w(px(SPACE_4))
-                                                                .h(px(SPACE_4))
-                                                                .flex()
-                                                                .flex_shrink_0()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .child(sidebar_glyph(
-                                                                    if recents_collapsed {
-                                                                        SidebarGlyph::ChevronRight
-                                                                    } else {
-                                                                        SidebarGlyph::ChevronDown
-                                                                    },
-                                                                    muted,
-                                                                    px(12.),
-                                                                )),
-                                                        )
-                                                        .child(div().child("最近")),
-                                                )
-                                                .when(!recents_collapsed, |group| {
-                                                    group.children(recent_rows)
-                                                }),
-                                        )
-                                    })
+                                    .gap(px(2.))
                                     .child(
                                         div()
-                                            .id("sidebar-search")
-                                            .debug_selector(|| "sidebar-search".to_owned())
-                                            .mt(px(SPACE_6))
-                                            .h(px(SPACE_8))
-                                            .px(px(SPACE_3))
+                                            .id("sidebar-favorites-toggle")
+                                            .debug_selector(|| {
+                                                "sidebar-favorites-toggle".to_owned()
+                                            })
+                                            .h(px(24.))
+                                            .mx(px(SPACE_2))
+                                            .px(px(10.))
                                             .flex()
                                             .items_center()
-                                            .gap(px(SPACE_2))
-                                            .rounded(px(SPACE_2))
+                                            .gap(px(6.))
+                                            .rounded(px(6.))
                                             .cursor_pointer()
-                                            .text_size(px(TYPE_SM.0))
-                                            .line_height(px(TYPE_SM.1))
-                                            .text_color(muted)
+                                            .text_size(px(10.5))
+                                            .line_height(px(16.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(muted.opacity(0.68))
                                             .hover(|row| row.bg(sidebar_hover))
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_search(&SearchPages, window, cx);
+                                                this.toggle_favorites_collapsed(window, cx);
                                             }))
-                                            .on_mouse_down(
-                                                MouseButton::Right,
-                                                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                                    this.open_fixed_context_menu(3, event, window, cx)
-                                                }),
-                                            )
+                                            .child(crate::icons::icon(
+                                                if favorites_collapsed {
+                                                    "chevron-right"
+                                                } else {
+                                                    "chevron-down"
+                                                },
+                                                12.,
+                                                muted,
+                                            ))
+                                            .child("收藏")
                                             .child(
                                                 div()
-                                                    .w(px(16.))
-                                                    .h(px(16.))
-                                                    .flex()
-                                                    .flex_shrink_0()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .child(sidebar_glyph(
-                                                        SidebarGlyph::Search,
-                                                        muted,
-                                                        px(16.),
-                                                    )),
-                                            )
-                                            .child(div().child("搜索"))
-                                            .child(div().flex_1()),
+                                                    .flex_1()
+                                                    .h(px(1.))
+                                                    .bg(Palette::color(&p.border)),
+                                            ),
                                     )
-                                    // Page tree section header (non-clickable)
+                                    .when(!favorites_collapsed, |group| {
+                                        group.children(favorite_rows)
+                                    }),
+                            )
+                        })
+                        .when(!recent_rows.is_empty(), |list| {
+                            list.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .mt(px(SPACE_2))
                                     .child(
                                         div()
-                                            .id("workspace-root-drop-target")
-                                            .debug_selector(|| "workspace-root-drop-target".to_owned())
-                                            .h(px(SPACE_6))
-                                            .px(px(SPACE_3))
-                                            .mt(px(SPACE_6))
-                                            .mb(px(SPACE_2))
+                                            .id("sidebar-recents-toggle")
+                                            .debug_selector(|| "sidebar-recents-toggle".to_owned())
+                                            .h(px(24.))
+                                            .mx(px(SPACE_2))
+                                            .px(px(10.))
                                             .flex()
                                             .items_center()
-                                            .text_size(px(TYPE_XS.0))
-                                            .line_height(px(TYPE_XS.1))
-                                            .text_color(muted)
-                                            .when(root_accepts_drops, |target| {
-                                                target
-                                                    .can_drop(move |value, _, _| {
-                                                    value
-                                                        .downcast_ref::<PageTreeDrag>()
-                                                        .is_some_and(|drag| {
-                                                            root_forest.as_ref().is_some_and(
-                                                                |forest| {
-                                                                    forest.can_drop(drag.page, None)
-                                                                },
-                                                        )
-                                                    })
-                                                })
-                                                    .on_drop(cx.listener(
-                                                        |this, drag: &PageTreeDrag, window, cx| {
-                                                            this.drop_page_under(drag.page, None, window, cx)
-                                                        },
-                                                    ))
-                                            })
-                                            .child("工作区")
-                                            // `hidden` must come after `.flex()` or it
-                                            // would be overridden by it.
+                                            .gap(px(6.))
+                                            .rounded(px(6.))
+                                            .cursor_pointer()
+                                            .text_size(px(10.5))
+                                            .line_height(px(16.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(muted.opacity(0.68))
+                                            .hover(|row| row.bg(sidebar_hover))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_recents_collapsed(window, cx);
+                                            }))
+                                            .child(crate::icons::icon(
+                                                if recents_collapsed {
+                                                    "chevron-right"
+                                                } else {
+                                                    "chevron-down"
+                                                },
+                                                12.,
+                                                muted,
+                                            ))
+                                            .child("最近")
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .h(px(1.))
+                                                    .bg(Palette::color(&p.border)),
+                                            ),
                                     )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(SPACE_2))
-                                            .children(page_rows),
-                                    ),
+                                    .when(!recents_collapsed, |group| group.children(recent_rows)),
                             )
-                            // Settings sits at the very bottom (Notion /
-                            // FlowUs placement), pinned under the tree scroll.
-                            .child(
-                                div()
-                                    .id("sidebar-settings")
-                                    .h(px(SPACE_8))
-                                    .px(px(SPACE_3))
-                                    .mb(px(SPACE_2))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(SPACE_2))
-                                    .rounded(px(SPACE_2))
-                                    .cursor_pointer()
-                                    .text_size(px(TYPE_SM.0))
-                                    .line_height(px(TYPE_SM.1))
-                                    .text_color(if sidebar_selection == SidebarSelection::Settings {
+                        })
+                        // The content caption is the root drop target
+                        // and carries the reference's trailing plus.
+                        .child(
+                            div()
+                                .id("workspace-root-drop-target")
+                                .debug_selector(|| "workspace-root-drop-target".to_owned())
+                                .h(px(24.))
+                                .mx(px(SPACE_2))
+                                .mt(px(SPACE_2))
+                                .mb(px(2.))
+                                .px(px(10.))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_size(px(10.5))
+                                .line_height(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted.opacity(0.68))
+                                .when(root_accepts_drops, |target| {
+                                    target
+                                        .can_drop(move |value, _, _| {
+                                            value.downcast_ref::<PageTreeDrag>().is_some_and(
+                                                |drag| {
+                                                    root_forest.as_ref().is_some_and(|forest| {
+                                                        forest.can_drop(drag.page, None)
+                                                    })
+                                                },
+                                            )
+                                        })
+                                        .on_drop(cx.listener(
+                                            |this, drag: &PageTreeDrag, window, cx| {
+                                                this.drop_page_under(drag.page, None, window, cx)
+                                            },
+                                        ))
+                                })
+                                .child("内容")
+                                .child(div().flex_1().h(px(1.)).bg(Palette::color(&p.border)))
+                                .child(
+                                    div()
+                                        .id("sidebar-new-page-header")
+                                        .debug_selector(|| "sidebar-new-page-header".to_owned())
+                                        .w(px(20.))
+                                        .h(px(20.))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .hover(|button| button.bg(sidebar_hover))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(
+                                                |this, event: &MouseDownEvent, window, cx| {
+                                                    let position = event.position;
+                                                    let scale = quire_gpui::ui_scale::get();
+                                                    this.open_fixed_context_menu_at(
+                                                        5,
+                                                        f32::from(position.x) - 12. * scale,
+                                                        f32::from(position.y) + 18. * scale,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                },
+                                            ),
+                                        )
+                                        .child(crate::icons::icon("plus", 13., muted)),
+                                ),
+                        )
+                        .child(div().flex().flex_col().gap(px(2.)).children(page_rows))
+                        .child(
+                            div()
+                                .id("sidebar-new-page")
+                                .debug_selector(|| "sidebar-new-page".to_owned())
+                                .h(px(28.))
+                                .mx(px(SPACE_2))
+                                .mt(px(2.))
+                                .px(px(SPACE_3))
+                                .flex()
+                                .items_center()
+                                .gap(px(9.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .text_color(muted.opacity(0.8))
+                                .hover(|row| row.bg(sidebar_hover).text_color(text))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                        let position = event.position;
+                                        let scale = quire_gpui::ui_scale::get();
+                                        this.open_fixed_context_menu_at(
+                                            5,
+                                            f32::from(position.x) - 12. * scale,
+                                            f32::from(position.y) + 18. * scale,
+                                            window,
+                                            cx,
+                                        )
+                                    }),
+                                )
+                                .child(crate::icons::icon("plus", 13., muted))
+                                .child("新建页面"),
+                        ),
+                )
+                // The reference footer is a single bottom strip:
+                // 回收站 and 设置 are destinations, the trailing
+                // monogram keeps the workspace's app mark nearby.
+                .child(
+                    div()
+                        .id("sidebar-footer")
+                        .debug_selector(|| "sidebar-footer".to_owned())
+                        .flex_shrink_0()
+                        .border_t_1()
+                        .border_color(Palette::color(&p.border))
+                        .px(px(SPACE_3))
+                        .pt(px(SPACE_2))
+                        .pb(px(10.))
+                        .flex()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .child(
+                            div()
+                                .id("sidebar-trash")
+                                .debug_selector(|| "sidebar-trash".to_owned())
+                                .px(px(6.))
+                                .py(px(4.))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .line_height(px(18.))
+                                .text_color(if sidebar_selection == SidebarSelection::Trash {
+                                    text
+                                } else {
+                                    muted
+                                })
+                                .when(sidebar_selection == SidebarSelection::Trash, |row| {
+                                    row.bg(sidebar_active)
+                                })
+                                .hover(|row| row.bg(sidebar_hover).text_color(text))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_sidebar_trash(window, cx);
+                                }))
+                                .child(crate::icons::icon(
+                                    "trash",
+                                    13.,
+                                    if sidebar_selection == SidebarSelection::Trash {
                                         text
                                     } else {
                                         muted
-                                    })
-                                    .when(sidebar_selection == SidebarSelection::Settings, |row| {
-                                        row.bg(sidebar_active)
-                                    })
-                                    .hover(|row| row.bg(sidebar_hover))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_theme_picker(window, cx);
-                                    }))
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                            this.open_fixed_context_menu(4, event, window, cx)
-                                        }),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(16.))
-                                            .h(px(16.))
-                                            .flex()
-                                            .flex_shrink_0()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(sidebar_glyph(
-                                                SidebarGlyph::Settings,
-                                                muted,
-                                                px(16.),
-                                            )),
-                                    )
-                                    .child(div().child("设置")),
-                            )
-                            .child(
-                                div()
-                                    .id("sidebar-resize-handle")
-                                    .debug_selector(|| "sidebar-resize-handle".to_owned())
-                                    .absolute()
-                                    .top_0()
-                                    .right_0()
-                                    .bottom_0()
-                                    .w(px(6.))
-                                    .cursor(CursorStyle::ResizeLeftRight)
-                                .hover(|handle| handle.bg(Palette::color(&p.border).opacity(0.8)))
-                                    .when(self.sidebar_resizing, |handle| {
-                                        handle.bg(Palette::color(&p.border).opacity(0.8))
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                                            let zoom = quire_gpui::ui_scale::get();
-                                            this.sidebar_drag_offset = this.sidebar_width
-                                                - f32::from(event.position.x) / zoom;
-                                            this.sidebar_resizing = true;
-                                            cx.notify();
-                                        }),
-                                    ),
-                            );
-                if let Some((key, from, to, _)) = sidebar_transition {
-                    workspace_row
-                        .child(sidebar.with_animation(
-                            ("sidebar-panel", key),
-                            Animation::new(MOTION_DURATION),
-                            move |sidebar, progress| sidebar.w(px(from + (to - from) * progress)),
-                        ))
-                        .child(content_column)
-                } else {
-                    workspace_row.child(sidebar).child(content_column)
-                }
+                                    },
+                                ))
+                                .child("回收站"),
+                        )
+                        .child(
+                            div()
+                                .id("sidebar-settings")
+                                .debug_selector(|| "sidebar-settings".to_owned())
+                                .px(px(6.))
+                                .py(px(4.))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .line_height(px(18.))
+                                .text_color(if sidebar_selection == SidebarSelection::Settings {
+                                    text
+                                } else {
+                                    muted
+                                })
+                                .when(sidebar_selection == SidebarSelection::Settings, |row| {
+                                    row.bg(sidebar_active)
+                                })
+                                .hover(|row| row.bg(sidebar_hover).text_color(text))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_theme_picker(window, cx);
+                                }))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                        this.open_fixed_context_menu(4, event, window, cx)
+                                    }),
+                                )
+                                .child(crate::icons::icon(
+                                    "settings",
+                                    13.,
+                                    if sidebar_selection == SidebarSelection::Settings {
+                                        text
+                                    } else {
+                                        muted
+                                    },
+                                ))
+                                .child("设置"),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .id("sidebar-avatar")
+                                .debug_selector(|| "sidebar-avatar".to_owned())
+                                .size(px(22.))
+                                .rounded_full()
+                                .bg(linear_gradient(
+                                    135.,
+                                    linear_color_stop(accent, 0.),
+                                    linear_color_stop(accent.opacity(0.72), 1.),
+                                )
+                                .color_space(ColorSpace::Srgb))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(10.))
+                                .line_height(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(Palette::color(&p.bg))
+                                .child("Q"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("sidebar-resize-handle")
+                        .debug_selector(|| "sidebar-resize-handle".to_owned())
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .bottom_0()
+                        .w(px(6.))
+                        .cursor(CursorStyle::ResizeLeftRight)
+                        .hover(|handle| handle.bg(Palette::color(&p.border).opacity(0.8)))
+                        .when(self.sidebar_resizing, |handle| {
+                            handle.bg(Palette::color(&p.border).opacity(0.8))
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                let zoom = quire_gpui::ui_scale::get();
+                                this.sidebar_drag_offset =
+                                    this.sidebar_width - f32::from(event.position.x) / zoom;
+                                this.sidebar_resizing = true;
+                                cx.notify();
+                            }),
+                        ),
+                );
+            if let Some((key, from, to, _)) = sidebar_transition {
+                workspace_row
+                    .child(sidebar.with_animation(
+                        ("sidebar-panel", key),
+                        Animation::new(MOTION_DURATION),
+                        move |sidebar, progress| sidebar.w(px(from + (to - from) * progress)),
+                    ))
+                    .child(content_column)
             } else {
-                workspace_row.child(content_column)
-            };
+                workspace_row.child(sidebar).child(content_column)
+            }
+        } else {
+            workspace_row.child(content_column)
+        };
         root.child(workspace_row)
             .when(!self.organizer_open, |root| {
                 root.child(
@@ -40816,7 +43598,37 @@ impl Render for Workspace {
                                 .gap(px(2.))
                                 .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0xffffff)).child(message))
                                 .child(div().text_size(px(11.)).text_color(rgb(0xc8e8d7)).child(detail)),
+                        )
+                        .when(toast_can_undo, |toast| {
+                            toast.child(
+                                div()
+                                    .id("toast-undo")
+                                    .debug_selector(|| "toast-undo".to_owned())
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .h(px(28.))
+                                    .px(px(10.))
+                                    .rounded(px(7.))
+                                    .border_1()
+                                    .border_color(rgb(0x3c9c72))
+                                    .bg(rgb(0x1d4d3a))
+                                    .cursor_pointer()
+                                    .hover(|button| button.bg(rgb(0x245e47)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.undo_pending_page_delete(window, cx);
+                                    }))
+                                    .child(crate::icons::icon("undo", 13., rgb(0xffffff).into()))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(0xffffff))
+                                            .child("撤销"),
                         ),
+                )
+                        }),
                 )
             })
             .when(self.search_open, |root| root.child(search_overlay))

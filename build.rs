@@ -6,6 +6,11 @@ fn main() {
         return;
     }
 
+    // The debug build's layout and render frames are large enough that the
+    // settings page can exhaust Windows' default 1 MB main-thread stack.
+    // Reserve 8 MB for the GUI process so opening Settings cannot crash.
+    println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let icon = manifest_dir.join("assets").join("quire.ico");
     let quote = |value: &str| format!("\"{}\"", value.replace('\\', "\\\\"));

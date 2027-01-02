@@ -315,3 +315,23 @@ P5 整理区已新增笔记/任务 JSON 指令面板和行菜单；链接编辑�
 - 验证：`cargo check --all-targets` 通过；删除断点/重排测试（`the_shell_breakpoints_follow_the_available_width`、`the_shell_reflows_across_breakpoints`），新增 `the_windowed_shell_keeps_the_full_sidebar`：1280/900/720/600 宽下侧栏恒为 240 完整侧栏、内容从侧栏右缘开始并占余宽、行宽 216、分组标签与调整手柄仍在。bin 串行 187 项中 186 过 / 1 失败（既有 `the_rail_handle_survives_the_drag_it_started`）。随 0.1.99 发布。
 
 - 交付：功能提交 `598a754` 已推送；发布 0.1.99（release 提交 `6bfea3e`，DPI `PerMonitorV2` PASS，目录 `C:\workshop\quire-gpui-0.1.99\`），快捷方式与 HKCU Run 指向新版；已启动 0.1.99（PID 41612，窗口 1536×864 可见、响应），旧实例已退出；部署 exe 与 release 构建 SHA-256 一致。
+
+### 当前执行记录（2027-01-02，画板节点阴影/连续曲率、大纲编辑与快捷键、图标工具栏、toast 撤销键）
+
+- 用户要求：已删除的撤销 toast 要提供按键；画板节点加阴影、方形改用连续曲率；双击空白新建节点；大纲可编辑且点节点不再提示“未绑定页面”；Tab 把同级节点变成前一个同级节点的子节点、Enter 新建同级节点，画布下同样生效；画布界面按钮不显示文字、改用图标，hover 才给文字提醒。
+- 改动：`src/board.rs` 新增超椭圆连续圆角 `squircle_points`（半径 14、指数 5）与每页大纲同级顺序 key；`src/view.rs` 画板工具栏全部改为 28pt 图标按钮 + `ChromeTooltip`（新增连接/绑定/虚线/箭头/外链/大纲/方/圆/菱等内嵌 SVG），删除常显提示行与“画板”文字；节点加两层投影（浅/深主题分别校准），方形用自绘超椭圆填充+描边，圆形沿用圆角投影，菱形用半透明菱形叠层投影；`board_icon_button` 保留原 debug id。双击空白按点击网格位置（占用时取最近空格）创建自由节点并立即进入标签编辑；自由节点双击改为编辑标签，绑定节点双击仍打开页面。
+- 大纲编辑：`board_text_input` 复用 `TextInput`，点任一行即选中并内联编辑（自由节点写 `Session::board_set_free_label`，绑定节点写新 `Session::set_page_title_by_id`，均走 core Change 持久化）；Enter 先提交文本再在原子树后插入同级（共用父边）、Tab 把当前节点改挂到前一同级、Shift+Tab 上移一级，输入框与画布 `board_key_down` 两条路径一致；大纲同级顺序为 shell-local `gpui.board.outline.order.<page>` 设置，保持画布位置与大纲顺序解耦；Escape 丢弃草稿、失焦提交。`Session` 新增 `board_add_free_node_at` 显式网格位置。
+- toast：删除页面的 toast 在 `pending_page_delete` 仍有效时显示 `toast-undo` 撤销按钮（含 undo 图标），点击调用原 `undo_pending_page_delete`，Ctrl+Z 行为不变。
+- 验证：`cargo check --all-targets` 通过；`board` 过滤 13 项全过（含新增 4 项：画布快捷键、大纲标签/标题编辑、双击空白、toast 按钮）；各新测试单独运行均通过；全量 bin 测试并行/串行仍有既有测试环境波动（全局 `ui_scale` 并发竞争导致的坐标点击失败、已知 `the_rail_handle_survives_the_drag_it_started` 失败；单测与 board 过滤可复现通过）。未做真实窗口截图/视觉验收（当前用户已有 0.1.99 实例在运行，未启动/替换实例）；未提交、未发布。
+
+### 当前执行记录（2027-01-02，侧边栏按原型重排为 A·分区）
+
+- 用户要求：参考给定的 Quiet Notes 侧边栏 HTML 原型，只改 GPUI 版本侧边栏。采用原型默认的 A「分区」，不把原型顶部的 A/原始/B 方案切换器搬进主界面，也不改顶栏、内容区、编辑器或数据层。
+- 改动（`src/view.rs`）：侧栏默认宽 268，可拖范围 240–328，右侧加 1pt 主题边框；侧栏标题行改 52pt，左侧为收起开关与 `Quire` 名称/工作区菜单箭头，右侧保留返回、前进、新建（28pt，带原 tooltip/快捷键）。搜索独立到品牌行下方（32pt，`Ctrl P` 标签，仍打开原页面搜索弹层）；其下固定「工作模式」标题与笔记、任务两行（32pt、8pt 外边距、accent 选中竖条与 10% accent 底、今日新增笔记数/今日到期未完成任务数徽标），再以分隔线切开可滚动内容树。内容树保留收藏、最近折叠组，组标题改为小号大写式标签 + 分隔线；「内容」标题保留根拖放目标并带新建 +，页树/收藏/最近行改为 28pt、14pt doc 图标或用户页面 emoji、标题省略号、20pt hover 三点；尾行「新建页面」与标题 + 共用原页面/画板菜单。底部固定栏加入回收站、设置和 Q 字母头像；新增 `SidebarSelection::Trash` 与 `open_sidebar_trash`，回收站为目的地（再次点击不切回），选笔记/任务会退出回收站；保留原有收藏/最近折叠持久化、页树拖拽/展开/右键菜单、页面宽度拖拽和所有设置行为。遵守此前「页面列表不标画板类型」决定：画板页与普通页都用中性 doc 图标，不恢复 board 徽标。
+- 测试：更新侧栏宽度/行宽/行高/标题行/搜索顺序断言；新增 `the_sidebar_partitions_modes_from_content_and_keeps_destinations_in_its_footer` 与 `the_sidebar_content_tree_uses_neutral_page_glyphs`；把 4 个会被 smoke 的定时侧栏收起动画干扰的既有几何/点击测试改为 `smoke=false` 的确定性挂载。`cargo check --all-targets` 通过；`sidebar` 过滤 13/13 通过；bin 串行全量 194 通过 / 1 失败，失败仍为既有 `the_rail_handle_survives_the_drag_it_started`。未做真实窗口截图验收；未提交、未发布。
+
+### 当前执行记录（2027-01-02，设置页改为系统设置式分组列表）
+
+- 用户要求：GPUI 设置页采用主流桌面应用「系统设置」的分组列表：内容区垂直滚动，每个分组是圆角容器，行内左侧标题与一行说明、右侧控件；不要设置侧边栏、横向标签页或色块网格式主题卡片，整体安静克制。
+- 改动（`src/view.rs`）：移除 `settings_tab`、设置页签行与主题卡片网格，新增 `settings_group` / `settings_row` / `settings_switch` / `settings_button` / `settings_select` / `settings_note` 等共享构件。设置页改为 760pt 居中单列，按「外观、启动与快捷操作、局域网同步、MCP、键盘快捷键、数据与备份、关于」分组；主题改为带锚点浮层和选中勾的下拉，选择后留在设置页；搜索只过滤分组内的行，无结果显示空状态。原缩放、热键、局域网共享、同步设备/日志、MCP 配置/日志、备份与附件清理行为全部保留。设置页拆到独立方法并按组限定栈帧，`build.rs` 为 Windows GUI 二进制预留 8MB 主线程栈，避免 debug 下打开设置溢出默认 1MB 栈。
+- 验证：`cargo fmt --all -- --check`、`cargo check --offline --all-targets`、`git diff --check` 通过；`settings_` 3 项与 `theme_dropdown` 1 项通过；bin 全量 195 项中 190 过，4 项非设置波动在隔离复跑通过，唯一未过为既有 `the_rail_handle_survives_the_drag_it_started`；lib 全量 84 项通过（含修正画板 squircle 测试的对角线距离断言）。隔离 `%TEMP%` 新库 debug 真窗 1280×800 实拍暗/亮主题、主题下拉、同步与 MCP 分组；真实滚轮未执行，未访问真实用户库，未提交、未发布。

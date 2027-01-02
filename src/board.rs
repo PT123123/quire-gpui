@@ -13,6 +13,13 @@ pub const BOARD_MARGIN: f32 = 64.;
 pub const BOARD_MIN_WIDTH: f32 = 960.;
 pub const BOARD_MIN_HEIGHT: f32 = 600.;
 pub const EDGE_HIT_DISTANCE: f32 = 9.;
+/// The rectangle's corner is a superellipse, not a circular arc: the
+/// curvature falls continuously to zero where the corner meets the straight
+/// edge (the "continuous corner" of iOS/Figma). The exponent and the number
+/// of segments are presentation constants; no node stores them.
+pub const SQUIRCLE_RADIUS: f32 = 14.;
+pub const SQUIRCLE_EXPONENT: f32 = 5.;
+pub const SQUIRCLE_SEGMENTS: u32 = 12;
 
 /// Local presentation preference for the same board data. "canvas" is the
 /// spatial node graph; "outline" is the Mubu-like text flow derived from the
@@ -21,6 +28,14 @@ pub const EDGE_HIT_DISTANCE: f32 = 9.;
 /// or a board.
 pub fn board_layout_key(page: u64) -> String {
     format!("gpui.board.layout.{page}")
+}
+
+/// Shell-local sibling order of the derived outline: a flat pre-order list of
+/// node UUIDs. The graph still owns hierarchy (edges); this only remembers
+/// where the reader put a node among its siblings, because the grid slot is a
+/// canvas coordinate and cannot express "between two adjacent cells".
+pub fn board_outline_order_key(page: u64) -> String {
+    format!("gpui.board.outline.order.{page}")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,6 +78,58 @@ pub fn node_rect(node: &BoardNode) -> NodeRect {
         width,
         height,
     }
+}
+
+/// Sample points of a rectangle whose four corners are superellipse quarters
+/// joined by straight edges. `exponent` 2 is a circular corner; values above
+/// 2 flatten the curvature at the edge junction and fuller the diagonal (a
+/// squircle). Points run clockwise from the end of the top-left corner, so a
+/// closed polygon through them is the complete outline.
+pub fn squircle_points(
+    width: f32,
+    height: f32,
+    radius: f32,
+    exponent: f32,
+    segments: u32,
+) -> Vec<(f32, f32)> {
+    let width = width.max(0.);
+    let height = height.max(0.);
+    let radius = radius.max(0.).min(width / 2.).min(height / 2.);
+    if radius <= f32::EPSILON {
+        return vec![(0., 0.), (width, 0.), (width, height), (0., height)];
+    }
+    let exponent = exponent.max(2.);
+    let power = 2. / exponent;
+    let segments = segments.max(1);
+    let mut points = Vec::with_capacity((segments as usize + 1) * 4);
+    // Corner centres, clockwise from top-right. Each quarter sweeps from the
+    // end of one straight edge to the start of the next.
+    let corners: [(f32, f32, f32, f32, u8); 4] = [
+        (width - radius, radius, 1., -1., 0u8),
+        (width - radius, height - radius, 1., 1., 1u8),
+        (radius, height - radius, -1., 1., 2u8),
+        (radius, radius, -1., -1., 3u8),
+    ];
+    for (cx, cy, sx, sy, corner) in corners {
+        for step in 0..=segments {
+            let angle = std::f32::consts::FRAC_PI_2 * step as f32 / segments as f32;
+            // cos(π/2) is a tiny negative in f32; a fractional power of a
+            // negative number is NaN, so clamp the quarter-circle basis first.
+            let (sin, cos) = (angle.sin().max(0.), angle.cos().max(0.));
+            let (x, y) = match corner {
+                // top-right: top edge -> right edge
+                0 => (sx * radius * sin.powf(power), sy * radius * cos.powf(power)),
+                // bottom-right: right edge -> bottom edge
+                1 => (sx * radius * cos.powf(power), sy * radius * sin.powf(power)),
+                // bottom-left: bottom edge -> left edge
+                2 => (sx * radius * sin.powf(power), sy * radius * cos.powf(power)),
+                // top-left: left edge -> top edge
+                _ => (sx * radius * cos.powf(power), sy * radius * sin.powf(power)),
+            };
+            points.push((cx + x, cy + y));
+        }
+    }
+    points
 }
 
 pub fn surface_size(board: &Board) -> (f32, f32) {
@@ -232,5 +299,41 @@ mod tests {
         board.nodes[0].page = quire_core::core::PageId(902);
         assert!(edge_line(&board, &board.edges[0]).is_some());
         assert_eq!(hit_edge(&board, 1000., 1000.), None);
+    }
+
+    #[test]
+    fn a_squircle_corner_is_continuous_and_stays_inside_the_rectangle() {
+        let points = squircle_points(176., 72., SQUIRCLE_RADIUS, SQUIRCLE_EXPONENT, 12);
+        assert_eq!(points.len(), 4 * 13);
+        for (x, y) in &points {
+            assert!(
+                *x >= -0.001 && *x <= 176.001 && *y >= -0.001 && *y <= 72.001,
+                "a corner sample escaped the rectangle: ({x}, {y})"
+            );
+        }
+        let first = points[0];
+        assert!(
+            (first.0 - (176. - SQUIRCLE_RADIUS)).abs() < 0.001 && first.1.abs() < 0.001,
+            "the top-right corner starts where the top edge ends"
+        );
+        let last = points[points.len() - 1];
+        assert!(
+            (last.0 - SQUIRCLE_RADIUS).abs() < 0.001 && last.1.abs() < 0.001,
+            "the top-left corner ends where the top edge starts"
+        );
+
+        // At the 45° diagonal a superellipse corner reaches further out than
+        // a circular corner of the same radius: that is the continuous curve.
+        let corner = points[6.min(points.len() - 1)];
+        let dx = corner.0 - (176. - SQUIRCLE_RADIUS);
+        let dy = SQUIRCLE_RADIUS - corner.1;
+        let circle_diagonal = SQUIRCLE_RADIUS * (1. - 1. / 2f32.sqrt());
+        assert!(
+            (dx - dy).abs() < 0.001 && dx > circle_diagonal,
+            "the squircle must reach closer to the corner than a circular corner at the diagonal"
+        );
+
+        let square = squircle_points(176., 72., 0., SQUIRCLE_EXPONENT, 12);
+        assert_eq!(square, vec![(0., 0.), (176., 0.), (176., 72.), (0., 72.)]);
     }
 }

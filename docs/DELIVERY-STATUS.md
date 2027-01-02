@@ -2339,3 +2339,17 @@
 - 验证：`cargo check --all-targets` 通过；移除断点/重排测试，新增 `the_windowed_shell_keeps_the_full_sidebar`（1280/900/720/600 宽下侧栏 240、内容占余宽、行宽 216、分组标签和调整手柄存在）；bin 串行 187 项中 186 过 / 1 失败（既有 `the_rail_handle_survives_the_drag_it_started`）。待随 0.1.99 发布。
 
 - 交付：功能提交 `598a754` 已推送；发布 0.1.99（release 提交 `6bfea3e`，DPI `PerMonitorV2` PASS，目录 `C:\workshop\quire-gpui-0.1.99\`），快捷方式与 HKCU Run 指向新版；已启动 0.1.99（PID 41612，窗口 1536×864 可见、响应），旧实例已退出；部署 exe 与 release 构建 SHA-256 一致。
+
+## 2027-01-02：画板节点阴影/连续曲率、大纲编辑与快捷键、图标工具栏、toast 撤销键（未发布）
+
+- 用户要求：已删除的撤销 toast 要提供按键；画板节点需要阴影，方形使用连续曲率；双击空白新建节点；大纲需可编辑，目前点节点会提示“没绑定页面”不应发生；Tab 把同级节点变成子节点、Enter 新建同级节点，画布下同样生效；画布界面按钮不要显示文字，用图标并 hover 提示。
+- 实现：`src/board.rs` 新增 `squircle_points` 连续曲率圆角（超椭圆指数 5、半径 14）及 `board_outline_order_key`；`src/view.rs` 画板工具栏改为 28pt 图标按钮 + `ChromeTooltip`（新增 outline/square/circle/diamond/connect/bind/line-dashed/arrow-right/external-link 图标），删除常显 hint 与“画板”文字；节点加浅/深主题两层投影，方形自绘超椭圆填充/描边，圆形圆角投影，菱形叠层菱形投影；双击空白按点击网格新建自由节点（占用时最近空格）并进入编辑；自由节点双击编辑标签，绑定节点双击仍打开页面。
+- 大纲：`board_text_input` 复用 TextInput，点行即内联编辑；自由节点走 `Session::board_set_free_label`（校验只接受自由节点，复用 core `unbind_node` 写 label），绑定节点走 `Session::set_page_title_by_id`（记录 PageTitleSet）；Enter 提交后创建同级节点、Tab 以“前一同级”为新父（重写 incoming edges）、Shift+Tab 上移并调整 pre-order；编辑输入与画布 `board_key_down` 共用同一套方法。同级顺序保存在 shell 设置 `gpui.board.outline.order.<page>`（扁平 pre-order UUID，逗号分隔），不改变画布坐标。`Session::board_add_free_node_at` 支持显式网格槽位。
+- toast：删除页面等待撤销期间，toast 显示带 undo 图标的“撤销”按钮（`toast-undo`），点击调用 `undo_pending_page_delete`；Ctrl+Z 仍有效。
+- 验证：`cargo check --all-targets` 通过；`board` 过滤 13/13 通过（新增 `canvas_shortcuts_create_and_reparent_board_nodes`、`board_outline_rows_edit_labels_titles_and_insert_siblings`、`double_clicking_blank_canvas_creates_a_node_at_that_cell`、`the_delete_toast_offers_a_clickable_undo_button`）；新增测试单独运行均通过。全量 bin 并行/串行仍有测试波动：全局 `ui_scale` 竞争会影响坐标点击（如 `a_board_picker_creates_a_node_page_and_rebinds_without_losing_edges`、`the_content_navigation_bar_follows_the_ui_scale`、`the_two_sidebar_groups_collapse_independently`），`the_rail_handle_survives_the_drag_it_started` 为既有失败；这些测试在 board 过滤/单测复跑通过。未做真实窗口截图验收（本机已有 0.1.99 在运行，未启动或替换）；未提交、未推送、未发布。
+
+## 2027-01-02：设置页改为系统设置式分组列表（未发布）
+
+- 用户要求：把 GPUI 设置页改成主流桌面「系统设置」的分组列表布局。内容区垂直滚动；按功能分组，每组是圆角容器；每行左侧标题和一行说明，右侧对齐控件；整体安静克制。设置中不要侧边栏、不要横向标签页，也不要色块网格式主题卡片。
+- 实现（`src/view.rs`、`build.rs`）：删除 `settings_tab`、横向标签页和主题卡片网格，新增分组/行/开关/按钮/下拉/说明/日志行共享构件。内容列最大 760pt 居中，分「外观、启动与快捷操作、局域网同步、MCP、键盘快捷键、数据与备份、关于」七组；主题改为右对齐下拉浮层（当前主题勾选、点击外部或再次点触发器关闭、选中后保持在设置页），缩放保留步进与复位；搜索过滤到行级并显示无结果空状态。原开关、热键、同步设备/日志、MCP 配置/日志、备份、清理附件全部保留并沿用原 debug id。设置页拆到独立方法与按组闭包以限制 debug 栈帧，Windows 构建通过 `build.rs` 为二进制预留 8MB 主线程栈，修复打开设置页时的 debug 栈溢出。
+- 验证：`cargo fmt --all -- --check`、`cargo check --offline --all-targets`、`git diff --check` 通过；新增 `settings_uses_grouped_cards_with_right_aligned_controls` 与 `theme_dropdown_stays_open_long_enough_to_pick_a_palette`，`settings_` 3 项与 `theme_dropdown` 1 项全过。bin 全量 195 项中 190 过，4 项非设置失败经隔离复跑通过，仍有一项既有 `the_rail_handle_survives_the_drag_it_started`；lib 全量 84 项通过（含修正画板 squircle 测试的对角线距离断言）。隔离新库 debug 真窗 1280×800 实拍暗色/亮色主题、下拉浮层、同步与 MCP 分组，并加高隔离预览检查中段分组；真实滚轮未执行。未访问真实用户库，未提交、未发布。

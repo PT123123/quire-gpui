@@ -4,7 +4,7 @@
 //! Quiet's approach (small 18×18 stroke icons tinted by `text_color`) works
 //! without touching the filesystem at runtime.
 
-use gpui::{AssetSource, Hsla, Result, SharedString, Styled, Svg, svg, px};
+use gpui::{AssetSource, Hsla, Result, SharedString, Styled, Svg, px, svg};
 use std::borrow::Cow;
 
 /// Geometry follows Quiet's window chrome: 18×18 grid, 1.5 round strokes.
@@ -240,6 +240,42 @@ const ICONS: &[(&str, &str)] = &[
     (
         "icons/terminal.svg",
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="2.25" y="3" width="13.5" height="12" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M5.75 7L8.25 9L5.75 11M9.75 11.25H12.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/outline.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M8 4.25H15.25M10.25 9H15.25M10.25 13.75H15.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M2.75 4.25H3.75M5.5 9H6.5M5.5 13.75H6.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M3.25 5.4V8.4H5.5M6.25 10.15V13H8.25" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" opacity=".55"/></svg>"#,
+    ),
+    (
+        "icons/square.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M3 6.5C3 4.57 4.57 3 6.5 3H11.5C13.43 3 15 4.57 15 6.5V11.5C15 13.43 13.43 15 11.5 15H6.5C4.57 15 3 13.43 3 11.5V6.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/circle.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><circle cx="9" cy="9" r="6.1" stroke="currentColor" stroke-width="1.4"/></svg>"#,
+    ),
+    (
+        "icons/diamond.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M9 2.5L15.5 9L9 15.5L2.5 9L9 2.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/connect.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><circle cx="4" cy="9" r="1.9" stroke="currentColor" stroke-width="1.4"/><circle cx="14" cy="9" r="1.9" stroke="currentColor" stroke-width="1.4"/><path d="M6 9H12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/bind.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M9.25 2.75H4.75C3.65 2.75 2.75 3.65 2.75 4.75V13.25C2.75 14.35 3.65 15.25 4.75 15.25H11.75C12.85 15.25 13.75 14.35 13.75 13.25V9.5" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M7.4 10.6L14.5 3.5M10.5 3.5H14.5V7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/line-dashed.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M2.5 9H4.6M7 9H9.6M12 9H15.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/arrow-right.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M2.75 9H15.25M10.75 4.5L15.25 9L10.75 13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/external-link.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M7.5 3H4.75C3.65 3 2.75 3.9 2.75 5V13.25C2.75 14.35 3.65 15.25 4.75 15.25H13C14.1 15.25 15 14.35 15 13.25V10.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M10.25 2.75H15.25V7.75M15.25 2.75L8.5 9.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
     ),
 ];
 

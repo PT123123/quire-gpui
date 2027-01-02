@@ -3186,9 +3186,13 @@ impl Session {
         }
         self.document.apply(&changes);
         if original.kind.is_board()
-            && let Some(source) = self.boards.board_for_page(id).map(|board| board.uuid.clone())
+            && let Some(source) = self
+                .boards
+                .board_for_page(id)
+                .map(|board| board.uuid.clone())
             && let Some(board_changes) =
-                self.boards.duplicate_board(&source, new_id, board_now_millis())
+                self.boards
+                    .duplicate_board(&source, new_id, board_now_millis())
         {
             changes.extend(board_changes);
         }
@@ -3451,7 +3455,11 @@ impl Session {
         self.end_typing();
         self.document.drop_page(template_id);
         self.pages.retain(|page| page.id != template_id);
-        if let Some(board) = self.boards.board_for_page(template_id).map(|board| board.uuid.clone()) {
+        if let Some(board) = self
+            .boards
+            .board_for_page(template_id)
+            .map(|board| board.uuid.clone())
+        {
             self.boards.delete_board(&board);
         }
         self.persistence
@@ -3638,6 +3646,28 @@ impl Session {
         }
         self.persistence
             .record(vec![Change::PageTitleSet { id, title }]);
+    }
+    /// Rename any page by id, for the outline's inline title editing. The
+    /// current page's title input is kept in step when it is the one renamed;
+    /// locked and template pages are refused.
+    pub fn set_page_title_by_id(&mut self, id: PageId, title: String) -> bool {
+        let Some(index) = self
+            .pages
+            .iter()
+            .position(|page| page.id == id && !page.template)
+        else {
+            return false;
+        };
+        if self.pages[index].locked || self.pages[index].title == title {
+            return false;
+        }
+        self.pages[index].title = title.clone();
+        if self.page.id == id {
+            self.page.title = title.clone();
+        }
+        self.persistence
+            .record(vec![Change::PageTitleSet { id, title }]);
+        true
     }
     pub fn setting(&self, key: &str) -> Option<&str> {
         self.settings.get(key).map(String::as_str)
@@ -4693,7 +4723,11 @@ impl Session {
         page: PageId,
         shape: quire_core::core::board::BoardShape,
     ) -> bool {
-        if !self.pages.iter().any(|candidate| candidate.id == page && !candidate.template) {
+        if !self
+            .pages
+            .iter()
+            .any(|candidate| candidate.id == page && !candidate.template)
+        {
             return false;
         }
         let Some(changes) = self
@@ -4715,15 +4749,49 @@ impl Session {
         label: String,
         shape: quire_core::core::board::BoardShape,
     ) -> Option<PageId> {
-        let changes = self
-            .boards
-            .add_free_node(board, &label, shape, None, board_now_millis())?;
+        self.board_add_free_node_at(board, label, shape, None)
+    }
+
+    /// Same as `board_add_free_node`, with an explicit grid slot for the
+    /// shell's "create where I clicked / next to the selected node". The core
+    /// still owns the slot invariant and returns `None` on a collision.
+    pub fn board_add_free_node_at(
+        &mut self,
+        board: &str,
+        label: String,
+        shape: quire_core::core::board::BoardShape,
+        position: Option<(u32, u32)>,
+    ) -> Option<PageId> {
+        let changes =
+            self.boards
+                .add_free_node(board, &label, shape, position, board_now_millis())?;
         let key = match changes.as_slice() {
             [quire_core::core::persistence::Change::BoardNodeSet(node)] => node.page,
             _ => return None,
         };
         self.persistence.record(changes);
         Some(key)
+    }
+
+    /// Edit a free node's own label. Only a label-bearing node is accepted;
+    /// a page-linked node must use `board_set_node_page` / page rename, so
+    /// this can never silently detach a page from its node.
+    pub fn board_set_free_label(&mut self, board: &str, node: &str, label: &str) -> bool {
+        if !self
+            .boards
+            .node(board, node)
+            .is_some_and(|node| !node.label.is_empty())
+        {
+            return false;
+        }
+        let Some(changes) = self
+            .boards
+            .unbind_node(board, node, label, board_now_millis())
+        else {
+            return false;
+        };
+        self.persistence.record(changes);
+        true
     }
 
     /// Detach a node from its page, keeping the node, its edges and its slot;
@@ -4781,7 +4849,10 @@ impl Session {
         {
             return false;
         }
-        let Some(changes) = self.boards.set_node_page(board, node, page, board_now_millis()) else {
+        let Some(changes) = self
+            .boards
+            .set_node_page(board, node, page, board_now_millis())
+        else {
             return false;
         };
         self.persistence.record(changes);
@@ -4831,9 +4902,9 @@ impl Session {
         dashed: bool,
         arrow: bool,
     ) -> bool {
-        let Some(changes) = self
-            .boards
-            .set_edge(board, from, to, dashed, arrow, board_now_millis())
+        let Some(changes) =
+            self.boards
+                .set_edge(board, from, to, dashed, arrow, board_now_millis())
         else {
             return false;
         };
@@ -5297,7 +5368,11 @@ impl Session {
             .unwrap_or(0)
             .saturating_add(1)
             .max(1);
-        let mut previous_order = self.organizer.tasks_in(ListId::INBOX).map(|task| task.ord).max();
+        let mut previous_order = self
+            .organizer
+            .tasks_in(ListId::INBOX)
+            .map(|task| task.ord)
+            .max();
         let mut seen = HashSet::new();
         let mut commands = Vec::new();
         let mut task_ids = Vec::new();
@@ -8308,8 +8383,8 @@ mod tests {
 
     #[test]
     fn sync_export_carries_pages_blocks_database_rows_and_organizer() -> Result<()> {
-        use quire_core::core::database::{CellValue, PropertyKind};
         use quire_core::core::board::BoardShape;
+        use quire_core::core::database::{CellValue, PropertyKind};
 
         let scratch = quire_core::testing::ScratchDir::new("gpui-sync-export");
         let mut session = Session::open(&scratch.path().join("sync.db"))?;
@@ -12047,11 +12122,8 @@ mod tests {
         let scratch = quire_core::testing::ScratchDir::new("gpui-convert-notes");
         let path = scratch.path().join("convert.db");
         let mut session = Session::open(&path)?;
-        let first = session.create_note_with_content(
-            "买牛奶".into(),
-            "两盒".into(),
-            vec!["生活".into()],
-        );
+        let first =
+            session.create_note_with_content("买牛奶".into(), "两盒".into(), vec!["生活".into()]);
         let second = session.create_note_with_content(
             String::new(),
             "# 交房租\n月底前".into(),
@@ -12073,20 +12145,39 @@ mod tests {
         assert_eq!(tasks[0].title, "买牛奶");
         assert_eq!(tasks[0].notes, "两盒");
         assert_eq!(tasks[0].tags, ["生活"]);
-        assert_eq!(tasks[1].title, "交房租", "the first body line is the fallback title");
+        assert_eq!(
+            tasks[1].title, "交房租",
+            "the first body line is the fallback title"
+        );
         assert_eq!(tasks[1].notes, "# 交房租\n月底前");
         assert_eq!(tasks[1].tags, ["账单", "本月"]);
-        assert!(tasks.iter().all(|task| task.list == ListId::INBOX && !task.done));
         assert!(
-            session.organizer.note(first).is_some_and(|note| note.is_trashed())
-                && session.organizer.note(second).is_some_and(|note| note.is_trashed()),
+            tasks
+                .iter()
+                .all(|task| task.list == ListId::INBOX && !task.done)
+        );
+        assert!(
+            session
+                .organizer
+                .note(first)
+                .is_some_and(|note| note.is_trashed())
+                && session
+                    .organizer
+                    .note(second)
+                    .is_some_and(|note| note.is_trashed()),
             "the source notes move to the trash in the same batch"
         );
 
         assert!(session.undo_organizer());
         assert!(
-            session.organizer.note(first).is_some_and(|note| !note.is_trashed())
-                && session.organizer.note(second).is_some_and(|note| !note.is_trashed()),
+            session
+                .organizer
+                .note(first)
+                .is_some_and(|note| !note.is_trashed())
+                && session
+                    .organizer
+                    .note(second)
+                    .is_some_and(|note| !note.is_trashed()),
             "one undo restores every source note"
         );
         assert_eq!(
@@ -12096,13 +12187,23 @@ mod tests {
         );
         assert!(session.redo_organizer());
         assert_eq!(session.organizer.tasks.len(), before_tasks + 2);
-        assert!(session.organizer.note(first).is_some_and(|note| note.is_trashed()));
+        assert!(
+            session
+                .organizer
+                .note(first)
+                .is_some_and(|note| note.is_trashed())
+        );
 
         session.persistence.force_flush()?;
         drop(session);
         let reopened = Session::open(&path)?;
         assert_eq!(reopened.organizer.tasks.len(), before_tasks + 2);
-        assert!(reopened.organizer.note(first).is_some_and(|note| note.is_trashed()));
+        assert!(
+            reopened
+                .organizer
+                .note(first)
+                .is_some_and(|note| note.is_trashed())
+        );
         assert_eq!(
             reopened
                 .organizer
@@ -12229,17 +12330,14 @@ mod tests {
         assert!(session.board_add_node(&board, first, BoardShape::Rectangle));
         assert!(session.board_add_node(&board, second, BoardShape::Circle));
         let nodes = session.boards.board(&board).unwrap().nodes.clone();
-        assert!(session.board_set_edge(
-            &board,
-            &nodes[0].uuid,
-            &nodes[1].uuid,
-            true,
-            false,
-        ));
+        assert!(session.board_set_edge(&board, &nodes[0].uuid, &nodes[1].uuid, true, false,));
 
         let copy = session.duplicate_page(owner).expect("board page copy");
         let copy_page = session.pages.iter().find(|page| page.id == copy).unwrap();
-        assert!(copy_page.kind.is_board(), "the copy is a board, not a document");
+        assert!(
+            copy_page.kind.is_board(),
+            "the copy is a board, not a document"
+        );
         let copied = session.boards.board_for_page(copy).expect("copied board");
         assert_eq!(
             (copied.nodes.len(), copied.edges.len()),
@@ -12272,5 +12370,4 @@ mod tests {
         );
         Ok(())
     }
-
 }
