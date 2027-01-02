@@ -289,3 +289,5 @@ P5 整理区已新增笔记/任务 JSON 指令面板和行菜单；链接编辑�
 - 用户反馈页面列表里仍能看到画板小图标，认为这类页面级画板标志应早已去掉。处理原则：画板只是一种页面类型，不再在页面条目上打类型徽标。
 - 改动（`src/view.rs`）：侧栏页面树行删除 `page-board-badge-*` 与 board 图标及 `has_board` 变量；收藏、最近行删除 board 图标与对应判断；添加节点拾取器的候选页面行不再显示 board/doc 图标（候选从三元组改二元组）；`a_board_page_opens_as_a_board_and_the_document_has_no_board_switch` 改为断言 `page-board-badge` 不出现。保留：画板工具栏本身的“画板”图标、画板大纲行里的“画板页/页面”小字（属于画板视图内部状态，不是页面列表）。页面本身仍通过 `page.kind` 正常打开为画板。
 - 验证：`cargo check --all-targets` 通过；bin 串行 188 项中 187 过 / 1 失败（仍为既有 `the_rail_handle_survives_the_drag_it_started`）。随 0.1.95 发布。
+
+- 交付：功能提交 `09e0b62` 已推送；`deploy-workshop` 发布 0.1.95（release 提交 `a4404f6`，DPI `PerMonitorV2` PASS，目录 `C:\workshop\quire-gpui-0.1.95\`），快捷方式与 HKCU Run 指向新版；已启动 0.1.95（PID 40468，窗口 1536×864 可见、响应），旧 0.1.94 已退出；部署 exe 与 release 构建 SHA-256 一致。
