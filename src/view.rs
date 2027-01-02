@@ -55,12 +55,15 @@ fn interpolated_sidebar_width(from: f32, to: f32, started_at: Instant, now: Inst
     from + (to - from) * progress.clamp(0., 1.)
 }
 
+const NO_MENU_SELECTION: usize = usize::MAX;
+
 fn next_menu_selection(current: usize, item_count: usize, key: &str) -> Option<usize> {
     if item_count == 0 {
         return None;
     }
     Some(match key {
-        "up" if current == 0 => item_count - 1,
+        "up" if current == NO_MENU_SELECTION || current == 0 => item_count - 1,
+        "down" if current == NO_MENU_SELECTION => 0,
         "up" => current.min(item_count - 1).saturating_sub(1),
         "down" => (current.min(item_count - 1) + 1) % item_count,
         _ => return None,
@@ -843,11 +846,17 @@ fn board_shape_label(shape: BoardShape) -> &'static str {
     }
 }
 
-const MENU_WIDTH: f32 = 252.;
-const MENU_ROW_HEIGHT: f32 = 38.;
-const MENU_PANEL_PADDING: f32 = 8.;
-const MENU_GAP: f32 = 2.;
-const MENU_RULE_HEIGHT: f32 = 9.;
+// Quiet.md 0.2.20's shared popover: a 256 wide document/editor menu, a 224 wide
+// sidebar-row menu, 32 tall rows at 14/20 typography, p-1 (4) around the rows,
+// 4 corner on a row and 8 on the surface. The old GPUI numbers were 252/38,
+// 13.5 text, 8 padding, 2 gaps and 14/9 radii — visibly heavier than the
+// reference even though the colours were similar.
+const MENU_WIDTH: f32 = 256.;
+const MENU_WIDTH_SM: f32 = 224.;
+const MENU_ROW_HEIGHT: f32 = 32.;
+const MENU_PANEL_PADDING: f32 = 4.;
+const MENU_GAP: f32 = 0.;
+const MENU_RULE_HEIGHT: f32 = 8.5;
 /// Page context rows in visual order. Action 10 ("new child board") sits
 /// beside the new-child-page row, so keyboard selection cannot use the row
 /// index as the action code.
@@ -863,10 +872,10 @@ fn menu_panel(palette: &Palette) -> Div {
         .flex()
         .flex_col()
         .gap(px(MENU_GAP))
-        .rounded(px(14.))
+        .rounded(px(8.))
         .border_1()
-        .border_color(menu_hairline(palette))
-        .bg(Palette::color(&palette.elevated2))
+        .border_color(Palette::color(&palette.border))
+        .bg(Palette::color(&palette.elevated))
         .shadow_lg()
 }
 
@@ -991,10 +1000,6 @@ fn board_outline_rows(board: &Board) -> Vec<(usize, u32)> {
     rows
 }
 
-fn menu_hairline(palette: &Palette) -> Hsla {
-    Palette::color(&palette.fg).opacity(if palette.light { 0.09 } else { 0.08 })
-}
-
 fn menu_hover(palette: &Palette) -> Hsla {
     Palette::color(&palette.fg).opacity(if palette.light { 0.06 } else { 0.075 })
 }
@@ -1014,13 +1019,14 @@ fn menu_row(selected: bool, danger: bool, palette: &Palette) -> Div {
     div()
         .w_full()
         .h(px(MENU_ROW_HEIGHT))
-        .px(px(10.))
+        .px(px(8.))
         .flex()
         .items_center()
-        .gap(px(12.))
-        .rounded(px(9.))
+        .gap(px(8.))
+        .rounded(px(4.))
         .cursor_pointer()
-        .text_size(px(13.5))
+        .text_size(px(14.))
+        .line_height(px(20.))
         .text_color(ink)
         .hover(move |row| row.bg(hover))
         .when(selected, move |row| row.bg(active))
@@ -1032,17 +1038,59 @@ fn menu_glyph(name: &str, danger: bool, palette: &Palette) -> gpui::Svg {
     let ink = if danger {
         Palette::color(&palette.danger)
     } else {
-        Palette::color(&palette.fg).opacity(0.78)
+        Palette::color(&palette.fg)
     };
-    crate::icons::icon(name, 17., ink)
+    crate::icons::icon(name, 16., ink)
+}
+
+/// A single-action menu row with an optional trailing check. The label
+/// takes the remaining width and ellipses, so a check can never be pushed
+/// outside a 224/256pt popup however long the page or filter name is.
+fn menu_action_row(
+    id: &'static str,
+    glyph: &str,
+    label: impl Into<SharedString>,
+    checked: bool,
+    palette: &Palette,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    menu_row(false, false, palette)
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .child(menu_glyph(glyph, false, palette))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label),
+        )
+        .child(
+            div()
+                .w(px(16.))
+                .h(px(16.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(checked, |slot| {
+                    slot.child(crate::icons::icon(
+                        "todo-check",
+                        16.,
+                        Palette::color(&palette.fg),
+                    ))
+                }),
+        )
 }
 
 fn menu_rule(palette: &Palette) -> Div {
     div()
-        .h(px(1.))
-        .mx(px(6.))
+        .h(px(0.5))
+        .mx(px(8.))
         .my(px(4.))
-        .bg(menu_hairline(palette))
+        .bg(Palette::color(&palette.border))
 }
 
 /// The three-dot affordance shared by sidebar pages and organizer rows. It
@@ -2217,6 +2265,14 @@ mod view_tests {
         assert_eq!(next_menu_selection(2, 3, "down"), Some(0));
         assert_eq!(next_menu_selection(9, 3, "down"), Some(0));
         assert_eq!(next_menu_selection(9, 3, "up"), Some(1));
+        assert_eq!(
+            next_menu_selection(super::NO_MENU_SELECTION, 3, "down"),
+            Some(0)
+        );
+        assert_eq!(
+            next_menu_selection(super::NO_MENU_SELECTION, 3, "up"),
+            Some(2)
+        );
         assert_eq!(next_menu_selection(0, 0, "down"), None);
         assert_eq!(next_menu_selection(0, 3, "left"), None);
     }
@@ -4912,6 +4968,143 @@ mod view_tests {
         assert_eq!(
             super::task_view_heading(false, true, Some(0), None),
             "回收站"
+        );
+    }
+
+    #[test]
+    fn menu_metrics_follow_quiets_current_popover() {
+        assert_eq!(super::MENU_WIDTH, 256.);
+        assert_eq!(super::MENU_WIDTH_SM, 224.);
+        assert_eq!(super::MENU_ROW_HEIGHT, 32.);
+        assert_eq!(super::MENU_PANEL_PADDING, 4.);
+        assert_eq!(super::MENU_GAP, 0.);
+        assert_eq!(super::menu_height(4, 1), 144.5);
+    }
+
+    #[gpui::test]
+    fn the_block_menu_is_compact_and_has_no_quick_grid(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-quiet-block-menu");
+        let block = window.read(|app| workspace.read(app).session.blocks()[0].id);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.toggle_block_context_menu(block, (500., 300.), window, cx);
+            })
+        });
+        window.run_until_parked();
+
+        assert_eq!(
+            window.read(|app| workspace.read(app).block_menu_selection),
+            super::NO_MENU_SELECTION,
+            "opening the menu must not leave its first row looking selected"
+        );
+        let menu = required_bounds(window, "block-context-menu-overlay");
+        assert!(
+            (f32::from(menu.size.width) - 256.).abs() < 0.5,
+            "the block menu uses Quiet's 256pt document-menu width: {menu:?}"
+        );
+        let convert = required_bounds(
+            window,
+            Box::leak(
+                format!("block-menu-action-{block:?}-0")
+                    .into_boxed_str(),
+            ),
+        );
+        assert!(
+            (f32::from(convert.size.height) - 32.).abs() < 0.5,
+            "menu rows are 32pt, not 38pt: {convert:?}"
+        );
+        assert!(
+            window
+                .debug_bounds(static_selector(format!(
+                    "block-menu-quick-{block:?}-Paragraph"
+                )))
+                .is_none()
+                && window
+                    .debug_bounds(static_selector(format!(
+                        "block-menu-quick-{block:?}-Heading1"
+                    )))
+                    .is_none(),
+            "the patchwork quick-type grid is gone; conversions live in 转换为… like Quiet"
+        );
+    }
+
+    #[gpui::test]
+    fn the_page_menu_is_vertical_and_only_belongs_to_documents(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-quiet-page-menu");
+        let toggle = required_bounds(window, "page-options-toggle");
+        window.simulate_click(center(toggle), gpui::Modifiers::none());
+        window.run_until_parked();
+
+        assert!(
+            window.read(|app| workspace.read(app).page_options_open),
+            "the top-bar ellipsis opens the page menu"
+        );
+        let menu = required_bounds(window, "page-options-popover");
+        assert!(
+            (f32::from(menu.size.width) - 256.).abs() < 0.5,
+            "the page menu has the compact 256pt popover width, got {menu:?}"
+        );
+        let icon_row = required_bounds(window, "page-icon-picker");
+        assert!(
+            (f32::from(icon_row.size.height) - 32.).abs() < 0.5,
+            "the icon row is part of the single 32pt row menu, got {icon_row:?}"
+        );
+        assert!(
+            window.debug_bounds("theme-picker-toggle").is_none()
+                && window.debug_bounds("save").is_none(),
+            "app theme and Ctrl+S are not page options"
+        );
+        for selector in [
+            "page-cover-picker",
+            "page-lock",
+            "page-versions-open",
+            "page-backlinks-toggle",
+            "page-font",
+            "page-font-serif",
+            "page-font-mono",
+            "page-width",
+            "page-small-text",
+        ] {
+            required_bounds(window, selector);
+        }
+
+        let before = window.read(|app| workspace.read(app).session.page.full_width);
+        let width_row = required_bounds(window, "page-width");
+        window.simulate_click(center(width_row), gpui::Modifiers::none());
+        window.run_until_parked();
+        let after = window.read(|app| {
+            let this = workspace.read(app);
+            (this.session.page.full_width, this.page_options_open)
+        });
+        assert_eq!(
+            after,
+            (!before, false),
+            "a style row applies its setting and closes the menu"
+        );
+
+        let toggle = required_bounds(window, "page-options-toggle");
+        window.simulate_click(center(toggle), gpui::Modifiers::none());
+        window.run_until_parked();
+        let notes_tab = required_bounds(window, "sidebar-organizer-notes");
+        window.simulate_click(center(notes_tab), gpui::Modifiers::none());
+        window.run_until_parked();
+        let organizer_state = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.organizer_open,
+                this.board_mode,
+                this.theme_picker_open,
+                this.page_options_open,
+                this.page_options_available(),
+            )
+        });
+        assert!(
+            !organizer_state.4,
+            "page options are no longer available outside a document: {organizer_state:?}"
+        );
+        assert!(
+            !window.read(|app| workspace.read(app).page_options_open),
+            "moving to the organizer also dismisses a page menu that was open"
         );
     }
 
@@ -10601,6 +10794,9 @@ pub struct Workspace {
     icon_picker_open: bool,
     format_bar_open: bool,
     page_options_open: bool,
+    /// Pointer origin of the page-options button, in logical pixels. The
+    /// menu hangs below the top bar and is clamped to the window at open.
+    page_options_at: (f32, f32),
     page_options_focus: FocusHandle,
     page_options_focus_return: Option<FocusHandle>,
     link_editor_open: bool,
@@ -11156,20 +11352,20 @@ impl Workspace {
             block_sort_focus,
             block_menu_focus,
             block_menu_focus_return: None,
-            block_menu_selection: 0,
+            block_menu_selection: NO_MENU_SELECTION,
             block_clipboard: None,
             page_context_menu: None,
             page_context_focus,
             page_context_focus_return: None,
-            page_context_selection: 0,
+            page_context_selection: NO_MENU_SELECTION,
             fixed_context_menu: None,
             fixed_context_focus,
             fixed_context_focus_return: None,
-            fixed_context_selection: 0,
+            fixed_context_selection: NO_MENU_SELECTION,
             organizer_context_menu: None,
             organizer_context_focus,
             organizer_context_focus_return: None,
-            organizer_context_selection: 0,
+            organizer_context_selection: NO_MENU_SELECTION,
             hovered_page: None,
             hovered_note: None,
             hovered_task: None,
@@ -11241,6 +11437,7 @@ impl Workspace {
             icon_picker_open: false,
             format_bar_open: false,
             page_options_open: false,
+            page_options_at: (52., 36.),
             page_options_focus,
             page_options_focus_return: None,
             link_editor_open: false,
@@ -11288,7 +11485,7 @@ impl Workspace {
             task_list_menu_open: None,
             task_list_menu_focus,
             task_list_menu_focus_return: None,
-            task_list_menu_selection: 0,
+            task_list_menu_selection: NO_MENU_SELECTION,
             task_list_color_open: None,
             task_list_name_draft: String::new(),
             selected_task_smart_view: Some(0),
@@ -12635,7 +12832,7 @@ impl Workspace {
                     this.escape_page_context_menu(window);
                     assert_eq!(window.focused(cx), page_menu_return_focus);
                     let page_options_return_focus = window.focused(cx);
-                    this.toggle_page_options(window, cx);
+                    this.toggle_page_options(None, window, cx);
                     assert!(this.page_options_focus.is_focused(window));
                     let page_options_frame = this.render(window, cx);
                     drop(page_options_frame);
@@ -16444,7 +16641,7 @@ impl Workspace {
             // The picker replaces the block menu at the spot the menu opened.
             let scale = quire_gpui::ui_scale::get();
             let bounds = window.bounds().size;
-            let height = menu_height(ColorKind::ALL.len(), 0) + 37.;
+            let height = menu_height(ColorKind::ALL.len(), 1) + 24.;
             self.color_picker_at = (
                 self.block_menu_at.0.clamp(
                     0.,
@@ -16582,7 +16779,7 @@ impl Workspace {
                 quire_gpui::ui_scale::get(),
             );
             self.block_menu_open = Some((id, BlockMenuMode::Actions));
-            self.block_menu_selection = 0;
+            self.block_menu_selection = NO_MENU_SELECTION;
             window.focus(&self.block_menu_focus);
             cx.notify();
         }
@@ -16685,7 +16882,7 @@ impl Workspace {
         if let Some((id, mode)) = self.block_menu_open {
             if mode != BlockMenuMode::Actions {
                 self.block_menu_open = Some((id, BlockMenuMode::Actions));
-                self.block_menu_selection = 0;
+                self.block_menu_selection = NO_MENU_SELECTION;
             } else {
                 self.close_block_context_menu(window);
             }
@@ -16764,7 +16961,7 @@ impl Workspace {
                 BlockMenuMode::Convert => {
                     if self.block_menu_selection == 0 {
                         self.block_menu_open = Some((id, BlockMenuMode::Actions));
-                        self.block_menu_selection = 0;
+                        self.block_menu_selection = NO_MENU_SELECTION;
                     } else if let Some(kind) =
                         self.session.document.block(id).map(|block| block.kind)
                     {
@@ -16781,7 +16978,7 @@ impl Workspace {
                 BlockMenuMode::ImageWidth => {
                     if self.block_menu_selection == 0 {
                         self.block_menu_open = Some((id, BlockMenuMode::Actions));
-                        self.block_menu_selection = 0;
+                        self.block_menu_selection = NO_MENU_SELECTION;
                     } else if let Some(percent) =
                         [25u16, 50, 100].get(self.block_menu_selection - 1)
                     {
@@ -16792,7 +16989,7 @@ impl Workspace {
                 BlockMenuMode::MoveSelection => {
                     if self.block_menu_selection == 0 {
                         self.block_menu_open = None;
-                        self.block_menu_selection = 0;
+                        self.block_menu_selection = NO_MENU_SELECTION;
                     } else if let Some(target) = self
                         .session
                         .pages
@@ -16822,7 +17019,7 @@ impl Workspace {
         match action {
             0 => {
                 self.block_menu_open = Some((block_id, BlockMenuMode::Convert));
-                self.block_menu_selection = 0;
+                self.block_menu_selection = NO_MENU_SELECTION;
             }
             1 | 2 => {
                 self.close_block_context_menu(window);
@@ -16847,7 +17044,7 @@ impl Workspace {
             }
             8 => {
                 self.block_menu_open = Some((block_id, BlockMenuMode::ImageWidth));
-                self.block_menu_selection = 0;
+                self.block_menu_selection = NO_MENU_SELECTION;
             }
             _ => {}
         }
@@ -20508,7 +20705,7 @@ impl Workspace {
                 self.task_list_menu_focus_return = window.focused(cx);
             }
             self.task_list_menu_open = Some(id);
-            self.task_list_menu_selection = 0;
+            self.task_list_menu_selection = NO_MENU_SELECTION;
             window.focus(&self.task_list_menu_focus);
         }
         self.task_list_color_open = None;
@@ -20572,7 +20769,7 @@ impl Workspace {
                 if in_colors {
                     if self.task_list_menu_selection == 0 {
                         self.task_list_color_open = None;
-                        self.task_list_menu_selection = 0;
+                        self.task_list_menu_selection = NO_MENU_SELECTION;
                     } else if let Some(color) = ColorKind::ALL
                         .into_iter()
                         .filter(|color| *color != ColorKind::Default)
@@ -20585,7 +20782,7 @@ impl Workspace {
                         0 => self.start_task_list_rename(list, window, cx),
                         1 => {
                             self.toggle_task_list_color_picker(list, cx);
-                            self.task_list_menu_selection = 0;
+                            self.task_list_menu_selection = NO_MENU_SELECTION;
                         }
                         2 => self.delete_task_list(list, window, cx),
                         _ => {}
@@ -20599,7 +20796,7 @@ impl Workspace {
     }
     fn escape_task_list_menu(&mut self, window: &mut Window) {
         if self.task_list_color_open.take().is_some() {
-            self.task_list_menu_selection = 0;
+            self.task_list_menu_selection = NO_MENU_SELECTION;
         } else {
             self.task_list_menu_open = None;
             self.restore_task_list_menu_focus(window);
@@ -20695,7 +20892,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.task_list_color_open = (self.task_list_color_open != Some(id)).then_some(id);
-        self.task_list_menu_selection = 0;
+        self.task_list_menu_selection = NO_MENU_SELECTION;
         cx.notify();
     }
     fn set_task_list_color(
@@ -21052,6 +21249,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.page_options_open {
+            self.close_page_options(window);
+        }
         let target = NavigationStop::Organizer { tasks };
         if record_history {
             self.record_navigation_to(target);
@@ -21082,6 +21282,9 @@ impl Workspace {
         if self.theme_picker_open {
             self.close_settings(window, cx);
             return;
+        }
+        if self.page_options_open {
+            self.close_page_options(window);
         }
         self.settings_focus_return = window.focused(cx);
         self.theme_picker_open = true;
@@ -21299,14 +21502,16 @@ impl Workspace {
         self.sync_inputs(window, cx);
         self.schedule_save(false, window, cx);
     }
-    fn cycle_page_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use quire_core::core::types::PageFont;
-        let next = match self.session.page.font {
-            PageFont::Default => PageFont::Serif,
-            PageFont::Serif => PageFont::Mono,
-            PageFont::Mono => PageFont::Default,
-        };
-        self.session.set_page_font(next);
+    fn set_page_font(
+        &mut self,
+        font: quire_core::core::types::PageFont,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.page.font == font {
+            return;
+        }
+        self.session.set_page_font(font);
         self.schedule_save(false, window, cx);
     }
     fn toggle_page_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -21945,10 +22150,35 @@ impl Workspace {
         cx.stop_propagation();
         cx.notify();
     }
-    fn toggle_page_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The page menu belongs to a document surface, not to the notes/tasks
+    /// organizer, settings, or a board. Keeping these in one predicate lets
+    /// the top-bar button and the root overlay agree about when it exists.
+    fn page_options_available(&self) -> bool {
+        !self.organizer_open && !self.theme_picker_open && !self.board_mode
+    }
+    fn toggle_page_options(
+        &mut self,
+        at: Option<(f32, f32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.page_options_open {
             self.close_page_options(window);
         } else {
+            if !self.page_options_available() {
+                return;
+            }
+            if let Some((pointer_x, _)) = at {
+                let scale = quire_gpui::ui_scale::get();
+                let bounds = window.bounds().size;
+                let width = MENU_WIDTH;
+                let height = menu_height(12, 1);
+                self.page_options_at = (
+                    (pointer_x / scale - 12.)
+                        .clamp(0., (f32::from(bounds.width) / scale - width).max(0.)),
+                    (36_f32).clamp(0., (f32::from(bounds.height) / scale - height).max(0.)),
+                );
+            }
             self.page_options_focus_return = window.focused(cx);
             self.page_options_open = true;
             window.focus(&self.page_options_focus);
@@ -22199,6 +22429,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.session.select_page(id) {
+            if self.page_options_open {
+                self.close_page_options(window);
+            }
             self.organizer_open = false;
             self.mark_current_area("docs", window, cx);
             self.session.visit_page(id);
@@ -22846,7 +23079,7 @@ impl Workspace {
             self.page_context_focus_return = window.focused(cx);
         }
         self.page_context_menu = Some((id, x, y));
-        self.page_context_selection = 0;
+        self.page_context_selection = NO_MENU_SELECTION;
         window.focus(&self.page_context_focus);
         cx.stop_propagation();
         cx.notify();
@@ -22920,7 +23153,7 @@ impl Workspace {
     ) {
         let scale = quire_gpui::ui_scale::get();
         let bounds = window.bounds().size;
-        let width = MENU_WIDTH;
+        let width = MENU_WIDTH_SM;
         let height = menu_height(4, 0);
         let x = (x / scale).clamp(0., (f32::from(bounds.width) / scale - width).max(0.));
         let y = (y / scale).clamp(0., (f32::from(bounds.height) / scale - height).max(0.));
@@ -22928,7 +23161,7 @@ impl Workspace {
             self.fixed_context_focus_return = window.focused(cx);
         }
         self.fixed_context_menu = Some((target, x, y));
-        self.fixed_context_selection = 0;
+        self.fixed_context_selection = NO_MENU_SELECTION;
         window.focus(&self.fixed_context_focus);
         cx.stop_propagation();
         cx.notify();
@@ -23067,7 +23300,7 @@ impl Workspace {
         let scale = quire_gpui::ui_scale::get();
         let bounds = window.bounds().size;
         let actions = self.organizer_context_actions(kind, id);
-        let width = MENU_WIDTH;
+        let width = MENU_WIDTH_SM;
         let height = menu_height(
             actions.len(),
             actions.iter().filter(|row| row.rule_before).count(),
@@ -23081,7 +23314,7 @@ impl Workspace {
             (x / scale).clamp(0., (f32::from(bounds.width) / scale - width).max(0.)),
             (y / scale).clamp(0., (f32::from(bounds.height) / scale - height).max(0.)),
         ));
-        self.organizer_context_selection = 0;
+        self.organizer_context_selection = NO_MENU_SELECTION;
         window.focus(&self.organizer_context_focus);
         cx.stop_propagation();
         cx.notify();
@@ -26199,10 +26432,10 @@ impl Workspace {
                         .id(SharedString::from(format!("mention-empty-{block_id:?}")))
                         .w_full()
                         .h(px(MENU_ROW_HEIGHT))
-                        .px(px(10.))
+                        .px(px(8.))
                         .flex()
                         .items_center()
-                        .text_size(px(13.5))
+                        .text_size(px(14.))
                         .text_color(muted)
                         .child("没有匹配的日期或页面"),
                 ]
@@ -26229,9 +26462,16 @@ impl Workspace {
                                 this.select_mention(block_id, at, option.clone(), window, cx)
                             }))
                             .child(menu_glyph("doc", false, &p))
-                            .child(label)
-                            .child(div().flex_1())
-                            .child(div().text_size(px(10.)).text_color(muted).child(hint))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(label),
+                            )
+                            .child(div().flex_none().text_size(px(12.)).text_color(muted).child(hint))
                     })
                     .collect::<Vec<_>>()
             }
@@ -33360,77 +33600,6 @@ impl Render for Workspace {
                             .is_some_and(block_clipboard_pasteable),
                 );
                 let mut rows: Vec<AnyElement> = Vec::new();
-                // Quick-type grid at the top of the menu, like the reference:
-                // two rows of six glyph tiles that switch the block's kind in
-                // one click instead of walking the Convert submenu.
-                let quick: [[BlockKind; 6]; 2] = [
-                    [
-                        BlockKind::Paragraph,
-                        BlockKind::Heading1,
-                        BlockKind::Heading2,
-                        BlockKind::Heading3,
-                        BlockKind::Callout,
-                        BlockKind::Toggle,
-                    ],
-                    [
-                        BlockKind::Numbered,
-                        BlockKind::Bullet,
-                        BlockKind::Todo,
-                        BlockKind::Code,
-                        BlockKind::Quote,
-                        BlockKind::Divider,
-                    ],
-                ];
-                let quick_hover = menu_hover(&p);
-                let quick_active = menu_selected(&p);
-                for group in quick {
-                    rows.push(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .children(group.into_iter().map(|kind| {
-                                let active = current_kind == Some(kind);
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "block-menu-quick-{menu_id:?}-{kind:?}"
-                                    )))
-                                    .debug_selector(move || {
-                                        format!("block-menu-quick-{menu_id:?}-{kind:?}")
-                                    })
-                                    .flex_1()
-                                    .h(px(30.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(7.))
-                                    .cursor_pointer()
-                                    .when(active, |tile| tile.bg(quick_active))
-                                    .hover(move |tile| tile.bg(quick_hover))
-                                    .when(active, |tile| tile.bg(quick_active))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.close_block_context_menu(window);
-                                if this.session.document.block(menu_id).map(|b| b.kind)
-                                    != Some(kind)
-                                {
-                                    this.change_block_kind_for(menu_id, kind, window, cx);
-                                }
-                            }))
-                                    .child(crate::icons::icon(
-                                        crate::icons::block_kind_icon_name(kind),
-                                        16.,
-                                        if active {
-                                            text
-                                        } else {
-                                            Palette::color(&p.fg).opacity(0.72)
-                                        },
-                                    ))
-                                    .into_any_element()
-                            }))
-                            .into_any_element(),
-                    );
-                }
-                rows.push(menu_rule(&p).into_any_element());
                 for (index, (label, action)) in actions.into_iter().enumerate() {
                     if action == 3 || action == 7 {
                         rows.push(menu_rule(&p).into_any_element());
@@ -33476,10 +33645,10 @@ impl Render for Workspace {
                     div()
                         .w_full()
                         .h(px(MENU_ROW_HEIGHT))
-                        .px(px(10.))
+                        .px(px(8.))
                         .flex()
                         .items_center()
-                        .text_size(px(13.5))
+                        .text_size(px(14.))
                         .text_color(muted)
                         .child("没有可移动到的页面")
                         .into_any_element(),
@@ -33546,11 +33715,11 @@ impl Render for Workspace {
                 .track_focus(&self.block_color_focus)
                 .child(
                     div()
-                        .px(px(10.))
-                        .h(px(24.))
+                        .px(px(8.))
+                        .h(px(28.))
                         .flex()
                         .items_center()
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .text_color(muted)
                         .child(if background {
                             "背景颜色"
@@ -33696,7 +33865,7 @@ impl Render for Workspace {
                 .absolute()
                 .left(px(x))
                 .top(px(y))
-                .w(px(MENU_WIDTH))
+                .w(px(MENU_WIDTH_SM))
                 .on_mouse_down_out(cx.listener(|_, _, window, cx| {
                     cx.defer_in(window, |this, _window, cx| {
                         this.fixed_context_menu = None;
@@ -33782,6 +33951,156 @@ impl Render for Workspace {
                                 .child("执行")))
                 )
         });
+        let page_options_overlay = (self.page_options_open && self.page_options_available()).then(|| {
+            let has_cover = self.session.page.cover.is_some();
+            let locked = self.session.page.locked;
+            let full_width = self.session.page.full_width;
+            let small_text = self.session.page.small_text;
+            let current_font = self.session.page.font;
+            let mut rows: Vec<AnyElement> = Vec::new();
+
+            // Page identity: glyph and cover. The icon grid hangs from its own
+            // row so the rest of the menu does not move when it opens.
+            let icon_row = menu_action_row("page-icon-picker", "smile", "设置图标", false, &p)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_icon_picker(cx)));
+            if self.icon_picker_open {
+                rows.push(
+                    icon_row
+                        .child(
+                            anchored()
+                                .anchor(Corner::BottomLeft)
+                                .offset(point(px(0.), px(5.)))
+                                .snap_to_window()
+                                .child(icon_options),
+                        )
+                        .into_any_element(),
+                );
+            } else {
+                rows.push(icon_row.into_any_element());
+            }
+            rows.push(
+                menu_action_row(
+                    "page-cover-picker",
+                    "image",
+                    if has_cover { "更换封面" } else { "添加封面" },
+                    false,
+                    &p,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_page_options(window);
+                    this.pick_page_cover(window, cx);
+                }))
+                .into_any_element(),
+            );
+            if has_cover {
+                rows.push(
+                    menu_action_row("page-cover-clear", "trash", "移除封面", false, &p)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_page_options(window);
+                            this.clear_page_cover(window, cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
+            rows.push(
+                menu_action_row(
+                    "page-lock",
+                    "lock",
+                    if locked { "解锁页面" } else { "锁定页面" },
+                    false,
+                    &p,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_page_options(window);
+                    this.toggle_page_lock(window, cx);
+                }))
+                .into_any_element(),
+            );
+            rows.push(
+                menu_action_row("page-versions-open", "clock", "版本历史", false, &p)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_page_options(window);
+                        this.open_page_versions(window, cx);
+                    }))
+                    .into_any_element(),
+            );
+            rows.push(
+                menu_action_row(
+                    "page-backlinks-toggle",
+                    "link",
+                    format!("反向链接 · {backlinks_count}"),
+                    self.backlinks_open,
+                    &p,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_page_options(window);
+                    this.backlinks_open = !this.backlinks_open;
+                    if this.backlinks_open {
+                        this.refresh_backlinks(cx);
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+
+            rows.push(menu_rule(&p).into_any_element());
+            let fonts = [
+                (quire_core::core::types::PageFont::Default, "默认字体", "type", "page-font"),
+                (quire_core::core::types::PageFont::Serif, "衬线字体", "doc", "page-font-serif"),
+                (quire_core::core::types::PageFont::Mono, "等宽字体", "code", "page-font-mono"),
+            ];
+            for (font, label, glyph, id) in fonts {
+                rows.push(
+                    menu_action_row(id, glyph, label, current_font == font, &p)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_page_options(window);
+                            this.set_page_font(font, window, cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
+            rows.push(
+                menu_action_row("page-width", "expand", "全宽", full_width, &p)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_page_options(window);
+                        this.toggle_full_width(window, cx);
+                    }))
+                    .into_any_element(),
+            );
+            rows.push(
+                menu_action_row("page-small-text", "type", "小号文字", small_text, &p)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_page_options(window);
+                        this.toggle_small_text(window, cx);
+                    }))
+                    .into_any_element(),
+            );
+
+            enter_layer(
+                "page-options-enter",
+                menu_panel(&p)
+                    .id("page-options-popover")
+                    .debug_selector(|| "page-options-popover".to_owned())
+                    .absolute()
+                    .left(px(self.page_options_at.0))
+                    .top(px(self.page_options_at.1))
+                    .w(px(MENU_WIDTH))
+                    .on_mouse_down_out(cx.listener(|_, _, window, cx| {
+                        cx.defer_in(window, |this, _, cx| {
+                            if this.page_options_open {
+                                this.page_options_open = false;
+                                this.icon_picker_open = false;
+                                this.page_options_focus_return = None;
+                                cx.notify();
+                            }
+                        });
+                    }))
+                    .track_focus(&self.page_options_focus)
+                    .children(rows),
+                0.,
+                0.,
+            )
+        });
         let organizer_context_overlay = self.organizer_context_menu.map(|(kind, id, x, y)| {
             let actions = self.organizer_context_actions(kind, id);
             menu_panel(&p)
@@ -33790,7 +34109,7 @@ impl Render for Workspace {
                 .absolute()
                 .left(px(x))
                 .top(px(y))
-                .w(px(MENU_WIDTH))
+                .w(px(MENU_WIDTH_SM))
                 .on_mouse_down_out(cx.listener(|_, _, window, cx| {
                     cx.defer_in(window, |this, _, cx| {
                         this.organizer_context_menu = None;
@@ -35170,7 +35489,7 @@ impl Render for Workspace {
                                         .id(SharedString::from(format!(
                                             "organizer-list-menu-{id:?}"
                                         )))
-                                        .w(px(MENU_WIDTH))
+                                        .w(px(MENU_WIDTH_SM))
                                         .track_focus(&self.task_list_menu_focus)
                                         .on_mouse_down_out(cx.listener(
                                             move |this, _, window, cx| {
@@ -35245,7 +35564,7 @@ impl Render for Workspace {
                                         .id(SharedString::from(format!(
                                             "organizer-list-colors-{id:?}"
                                         )))
-                                        .w(px(MENU_WIDTH))
+                                        .w(px(MENU_WIDTH_SM))
                                         .track_focus(&self.task_list_menu_focus)
                                         .on_mouse_down_out(cx.listener(
                                             move |this, _, window, cx| {
@@ -37406,26 +37725,38 @@ impl Render for Workspace {
                                                 })),
                                     )
                                     })
-                                    .child(
-                                        chrome_button(
-                                            "page-options-toggle",
-                                            "more-horizontal",
-                                            "页面选项",
-                                            24.,
-                                            13.,
-                                            muted,
-                                            5.,
-                                            true,
-                                            &p,
-                                            None,
+                                    .when(self.page_options_available(), |row| {
+                                        row.child(
+                                            chrome_button(
+                                                "page-options-toggle",
+                                                "more-horizontal",
+                                                "页面选项",
+                                                24.,
+                                                13.,
+                                                muted,
+                                                5.,
+                                                true,
+                                                &p,
+                                                None,
+                                            )
+                                            .when(self.page_options_open, |button| {
+                                                button.bg(Palette::color(&p.elevated2))
+                                            })
+                                            .on_click(cx.listener(
+                                                |this, event: &ClickEvent, window, cx| {
+                                                    let position = event.position();
+                                                    this.toggle_page_options(
+                                                        Some((
+                                                            f32::from(position.x),
+                                                            f32::from(position.y),
+                                                        )),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            )),
                                         )
-                                        .when(self.page_options_open, |button| {
-                                            button.bg(Palette::color(&p.elevated2))
-                                        })
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.toggle_page_options(window, cx);
-                                        })),
-                                    ),
+                                    }),
                             ),
                     )
                     // Compact window controls: no divider, tight spacing.
@@ -37495,240 +37826,6 @@ impl Render for Workspace {
                                 }
                             }),
                     )
-                    .when(self.page_options_open, |header| {
-                        header.child(enter_layer(
-                            "page-options-enter",
-                            div()
-                                .id("page-options-popover")
-                                .on_mouse_down_out(cx.listener(|_, _, window, cx| {
-                                    cx.defer_in(window, |this, _, cx| {
-                                        if this.page_options_open {
-                                            this.page_options_open = false;
-                                            this.icon_picker_open = false;
-                                            this.page_options_focus_return = None;
-                                            cx.notify();
-                                        }
-                                    });
-                                }))
-                                .track_focus(&self.page_options_focus)
-                                .absolute()
-                                .top(px(32.))
-                                .left(px(52.))
-                                .w(px(720.))
-                                .flex_wrap()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .p(px(8.))
-                                .rounded(px(8.))
-                                .border_1()
-                                .border_color(Palette::color(&p.border))
-                                .bg(Palette::color(&p.elevated))
-                                .child(
-                                    div()
-                                        .id("page-icon-picker")
-                                        .px(px(7.))
-                                        .py(px(4.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .text_color(Palette::color(&p.accent))
-                                        .hover(|s| s.bg(Palette::color(&p.elevated)))
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.toggle_icon_picker(cx)
-                                            }),
-                                        )
-                                        .child(format!(
-                                            "图标 · {}",
-                                            if self.session.page.icon.is_empty() {
-                                                "选择"
-                                            } else {
-                                                &self.session.page.icon
-                                            }
-                                        ))
-                                        .when(self.icon_picker_open, |button| {
-                                            button.child(
-                                                anchored()
-                                                    .anchor(Corner::BottomLeft)
-                                                    .offset(point(px(0.), px(5.)))
-                                                    .snap_to_window()
-                                                    .child(icon_options),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .id("page-cover-picker")
-                                        .px(px(7.))
-                                        .py(px(4.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .text_color(Palette::color(&p.accent))
-                                        .hover(|s| s.bg(Palette::color(&p.elevated)))
-                                        .when(!self.session.page.locked, |button| {
-                                            button.on_click(cx.listener(|this, _, window, cx| {
-                                                this.pick_page_cover(window, cx)
-                                            }))
-                                        })
-                                        .child(if self.session.page.cover.is_some() {
-                                            "更换封面"
-                                        } else {
-                                            "设置封面"
-                                        }),
-                                )
-                                .when(self.session.page.cover.is_some(), |bar| {
-                                    bar.child(
-                                        div()
-                                            .id("page-cover-clear")
-                                            .px(px(6.))
-                                            .py(px(4.))
-                                            .rounded(px(5.))
-                                            .cursor_pointer()
-                                            .text_color(muted)
-                                            .hover(|s| s.bg(Palette::color(&p.elevated)))
-                                            .when(!self.session.page.locked, |button| {
-                                                button.on_click(cx.listener(
-                                                    |this, _, window, cx| {
-                                                        this.clear_page_cover(window, cx)
-                                                    },
-                                                ))
-                                            })
-                                            .child("清除"),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .id("page-lock")
-                                        .px(px(7.))
-                                        .py(px(4.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(Palette::color(&p.elevated)))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.toggle_page_lock(window, cx)
-                                        }))
-                                        .child(if self.session.page.locked {
-                                            "解锁"
-                                        } else {
-                                            "锁定"
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .id("page-versions-open")
-                                        .px(px(7.))
-                                        .py(px(4.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .text_color(muted)
-                                        .hover(|s| s.bg(Palette::color(&p.elevated)))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_page_versions(window, cx)
-                                        }))
-                                        .child("版本历史"),
-                                )
-                                .child(
-                                    div()
-                                        .id("page-backlinks-toggle")
-                                        .px(px(7.))
-                                        .py(px(4.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .text_color(if self.backlinks_open {
-                                            accent
-                                        } else {
-                                            muted
-                                        })
-                                        .hover(|s| s.bg(Palette::color(&p.elevated)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.backlinks_open = !this.backlinks_open;
-                                            if this.backlinks_open {
-                                                this.refresh_backlinks(cx);
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child(format!("反向链接 · {backlinks_count}")),
-                                )
-                                .child(
-                                    div()
-                                        .id("page-width")
-                                        .px(px(7.))
-                                        .py(px(4.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(Palette::color(&p.elevated)))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.toggle_full_width(window, cx)
-                                        }))
-                                        .child(if self.session.page.full_width {
-                                            "居中"
-                                        } else {
-                                            "全宽"
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .id("page-small-text")
-                                        .px(px(7.))
-                                        .py(px(4.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(Palette::color(&p.elevated)))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.toggle_small_text(window, cx)
-                                        }))
-                                        .child(if self.session.page.small_text {
-                                            "标准字"
-                                        } else {
-                                            "小字号"
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .id("page-font")
-                                        .px(px(7.))
-                                        .py(px(4.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(Palette::color(&p.elevated)))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.cycle_page_font(window, cx)
-                                        }))
-                                        .child(format!(
-                                            "字体 · {}",
-                                            self.session.page.font.label()
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .id("theme-picker-toggle")
-                                        .px(px(9.))
-                                        .py(px(4.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .text_color(Palette::color(&p.accent))
-                                        .hover(|s| s.bg(Palette::color(&p.elevated)))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.toggle_theme_picker(window, cx)
-                                        }))
-                                        .child(format!("主题 · {}  ▾", p.id)),
-                                )
-                                .child(
-                                    div()
-                                        .id("save")
-                                        .px(px(12.))
-                                        .py(px(4.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(Palette::color(&p.elevated)))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.save(&Save, window, cx)
-                                        }))
-                                        .child("保存  Ctrl+S"),
-                                ),
-                            0., 0.,
-                        ))
-                    }),
             )
             .when(!self.organizer_open && self.format_bar_open, |root| {
                 root.child(
@@ -38499,6 +38596,7 @@ impl Render for Workspace {
         })
             .when_some(block_menu_overlay, |root, overlay| root.child(overlay))
             .when_some(color_picker_overlay, |root, overlay| root.child(overlay))
+            .when_some(page_options_overlay, |root, overlay| root.child(overlay))
             .when_some(page_context_overlay, |root, overlay| root.child(overlay))
             .when_some(fixed_context_overlay, |root, overlay| root.child(overlay))
             .when(self.organizer_capture_open, |root| {

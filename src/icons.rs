@@ -122,6 +122,18 @@ const ICONS: &[(&str, &str)] = &[
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M4.5 6.75L9 12.25L13.5 6.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
     ),
     (
+        "icons/lock.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="4" y="8" width="10" height="7" rx="1.8" stroke="currentColor" stroke-width="1.4"/><path d="M6.25 8V6.25C6.25 4.65 7.45 3.5 9 3.5C10.55 3.5 11.75 4.65 11.75 6.25V8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/clock.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><circle cx="9" cy="9" r="6.25" stroke="currentColor" stroke-width="1.4"/><path d="M9 5.25V9L11.75 10.75" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/smile.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><circle cx="9" cy="9" r="6.25" stroke="currentColor" stroke-width="1.4"/><circle cx="6.75" cy="7.5" r="0.8" fill="currentColor"/><circle cx="11.25" cy="7.5" r="0.8" fill="currentColor"/><path d="M6.2 10.4C6.9 12.3 8 13.2 9 13.2C10 13.2 11.1 12.3 11.8 10.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>"#,
+    ),
+    (
         "icons/todo-check.svg",
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><polyline points="2.75 9.25 6.75 14.25 15.25 3.75" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></svg>"#,
     ),
