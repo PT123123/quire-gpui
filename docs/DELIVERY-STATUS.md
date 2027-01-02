@@ -2337,3 +2337,5 @@
 - 用户反馈：窗口模式下不要把侧栏变成只显示大图标的图标栏，其他应用也一样是窗口，按原来的显示即可。撤回按窗口宽度自动切换的 Rail（72pt 图标栏）/Drawer（浮层抽屉）模式。
 - 改动：`src/view.rs` 删除 `ShellMode`/`shell_mode_for_width`/`SIDEBAR_RAIL_WIDTH`/`SHELL_BREAKPOINT_*`；侧栏始终用保存的 `sidebar_width.clamp(200,244)` 完整渲染（标题行的 Q 标/前进后退/新建/收起、笔记/任务/搜索/设置文字、收藏/最近分组、页面树与拖拽、宽度手柄都恢复常显）；`sidebar_lane` 只取决于 `sidebar_open`；文档区左右内距恒为 48；保留内容列 720 居中、`min_w_0`、顶栏 40/动作 32/三键 46×32 居中与分隔线、DWM 圆角、最小窗口 720×520。
 - 验证：`cargo check --all-targets` 通过；移除断点/重排测试，新增 `the_windowed_shell_keeps_the_full_sidebar`（1280/900/720/600 宽下侧栏 240、内容占余宽、行宽 216、分组标签和调整手柄存在）；bin 串行 187 项中 186 过 / 1 失败（既有 `the_rail_handle_survives_the_drag_it_started`）。待随 0.1.99 发布。
+
+- 交付：功能提交 `598a754` 已推送；发布 0.1.99（release 提交 `6bfea3e`，DPI `PerMonitorV2` PASS，目录 `C:\workshop\quire-gpui-0.1.99\`），快捷方式与 HKCU Run 指向新版；已启动 0.1.99（PID 41612，窗口 1536×864 可见、响应），旧实例已退出；部署 exe 与 release 构建 SHA-256 一致。
