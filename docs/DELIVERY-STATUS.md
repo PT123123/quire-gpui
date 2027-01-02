@@ -2355,15 +2355,17 @@
 - 验证：`cargo fmt --all -- --check`、`cargo check --offline --all-targets`、`git diff --check` 通过；新增 `settings_uses_grouped_cards_with_right_aligned_controls` 与 `theme_dropdown_stays_open_long_enough_to_pick_a_palette`，`settings_` 3 项与 `theme_dropdown` 1 项全过。bin 全量 195 项中 190 过，4 项非设置失败经隔离复跑通过，仍有一项既有 `the_rail_handle_survives_the_drag_it_started`；lib 全量 84 项通过（含修正画板 squircle 测试的对角线距离断言）。隔离新库 debug 真窗 1280×800 实拍暗色/亮色主题、下拉浮层、同步与 MCP 分组，并加高隔离预览检查中段分组；真实滚轮未执行。未访问真实用户库。
 - 交付：功能提交 `904f295`、发布提交 `fa0c77a` 已推送到 `origin/main`；Release 0.1.100（`cargo build --release --locked`）通过 PerMonitorV2 manifest 检查，`ProductVersion=0.1.100`，SHA-256 `AB446362D86A3E9B978C10F5E718B4C85577818F65D2EEBDB00103571412D821`。已复制到 `C:\workshop\quire-gpui-0.1.100\quire-gpui-0.1.100.exe`，快捷方式和 HKCU Run 指向新版；启动后旧 0.1.99 退出，0.1.100 进程（PID 48788）窗口正常。
 
-## 2027-01-02：画板右键菜单与工具栏收敛（未发布）
+## 2027-01-02：画板右键菜单与工具栏收敛（0.1.101）
 
 - 用户要求：GPUI 画板需要右键菜单，部分选中项操作可以移植到右键菜单，不必在页面上常显。
 - 实现（`src/view.rs`）：工具栏只保留画布/大纲切换与新建节点按钮；节点菜单包含打开页面、重命名、绑定/更换绑定页面、三种形状、开始/连接到/取消连线、删除节点；边菜单包含虚线、箭头、删除连线；空白画布菜单包含新建节点…与视图切换；大纲节点行与空白区同样可右键。支持方向键、Enter/Space、Esc、点击外部关闭与焦点恢复，锁定页编辑项置灰；菜单面板 `occlude()` 阻止点击穿透到底层画板。
-- 验证：`cargo check --offline --all-targets`、`cargo fmt --all -- --check`、`git diff --check` 通过；`board` 过滤 14/14 通过（新增 `board_right_click_menus_own_the_selection_actions`）；全量 bin 196 项中 192 过，3 项既有 `ui_scale`/坐标点击波动经单测复跑通过，余既有 `the_rail_handle_survives_the_drag_it_started` 失败。未做真实窗口验收；未提交、未推送、未发布。
+- 验证：`cargo check --offline --all-targets`、`cargo fmt --all -- --check`、`git diff --check` 通过；`board` 过滤 14/14 通过（新增 `board_right_click_menus_own_the_selection_actions`）；全量 bin 196 项中 192 过，3 项既有 `ui_scale`/坐标点击波动经单测复跑通过，余既有 `the_rail_handle_survives_the_drag_it_started` 失败。未做真实窗口验收。
+- 交付：与菜单统一一起提交为 `03749eb`，随 `290d928` 发布并推送 0.1.101；见下方共享菜单条目的交付记录。
 
-## 2027-01-02：共享菜单几何收敛、圆角嵌套与图标统一（未发布）
+## 2027-01-02：共享菜单几何收敛、圆角嵌套与图标统一（0.1.101）
 
 - 用户要求：检查整个 GPUI 应用的菜单，核实另一 AI 对“浮动卡片感、右侧大片留白、圆角不嵌套、缩进不咬合、图标轻重不一”的反馈；可自行取舍，不必完全照搬。
 - 实现（`src/view.rs`）：共享菜单回到 Quiet 当前规格——面板 10pt 圆角 / 4pt 内距 / 行 32pt 高 / 行圆角 8 / 行内距 8 / 14-20 字 / 16pt 图标 / 0.5pt 规则上下 4 且与图标列对齐；面板去掉 1pt 边框，改 0.5pt ring + 柔影。宽度：短菜单/块菜单/页面右键/颜色/排序/任务清单/固定栏/画板 176pt，文档主菜单 224pt，复制导出短子菜单 176pt，页面设置/视图 288pt。普通操作行不再预留勾选槽；菜单内所有勾选统一为 16pt 前景色图标（任务清单颜色与设置主题不再用文本 ✓），清单颜色/块颜色圆点统一 14pt 圆（背景色带描边），整理器任务相关前导图标改 `todo`；设置主题下拉复用共享菜单面板/行。未采用“按最长项测量自适应宽度”，理由见 DIFFERENCES。
-- 验证：`cargo check --offline --all-targets` 通过（无新增警告）；`cargo fmt --all -- --check` 通过；`menu` 过滤 14/14 通过；bin 串行 196 项中 195 过，唯一失败为既有 `the_rail_handle_survives_the_drag_it_started`；并行全量的 7 项失败为既有 `ui_scale`/同步端口竞争，菜单子集单跑全过。未做真实窗口截图/鼠标验收，未访问真实用户库；未提交、未推送、未发布。
+- 验证：`cargo check --offline --all-targets` 通过（无新增警告）；`cargo fmt --all -- --check` 通过；`menu` 过滤 14/14 通过；bin 串行 196 项中 195 过，唯一失败为既有 `the_rail_handle_survives_the_drag_it_started`；并行全量的 7 项失败为既有 `ui_scale`/同步端口竞争，菜单子集单跑全过。未做真实窗口截图/鼠标验收，未访问真实用户库。
+- 交付：功能提交 `03749eb`、发布提交 `290d928` 已推送到 `origin/main`；Release 0.1.101（`cargo build --release --locked`）通过 PerMonitorV2 manifest 检查，`ProductVersion=0.1.101`，SHA-256 `523EF49FA0AB524EA0B0D0C48E64686A48EBFD300E9A2225F434960CB878FD38`。已复制到 `C:\workshop\quire-gpui-0.1.101\quire-gpui-0.1.101.exe`，快捷方式与 HKCU Run 指向新版；已启动进程 PID 23736，窗口标题 `quire-gpui-0.1.101`，旧 0.1.100 实例当时不在运行。
 - 遗留：数据库单元格的旧内联下拉（choice/relation/files/timeline/filter/format）仍是 11px、`min_w 132–180`、`p5/gap2/r6`、文本 `☑/□` 的另一套样式，未纳入共享菜单。
