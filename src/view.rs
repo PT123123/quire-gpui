@@ -855,6 +855,118 @@ const MENU_ROW_HEIGHT: f32 = 32.;
 const MENU_PANEL_PADDING: f32 = 4.;
 const MENU_GAP: f32 = 0.;
 const MENU_RULE_HEIGHT: f32 = 8.5;
+/// Quiet's desktop header: a 40pt drag strip with 32pt ghost actions, 18pt
+/// left inset, and the native caption buttons reserved on the right (163pt:
+/// the divider plus three 32pt buttons with their outer hit padding). The
+/// header carries no bottom rule; the page begins directly below it.
+const HEADER_HEIGHT: f32 = 40.;
+const HEADER_ACTION_SIZE: f32 = 32.;
+const HEADER_ACTION_GAP: f32 = 2.;
+const HEADER_INSET_LEFT: f32 = 18.;
+const WINDOW_CONTROLS_WIDTH: f32 = 163.;
+/// Submenus of the document menu are the roomy 288pt popovers; the short
+/// copy/export lists keep the 224pt row-menu width.
+const DOC_SUBMENU_WIDTH: f32 = 288.;
+const DOC_SHORT_SUBMENU_WIDTH: f32 = 224.;
+const DOC_MENU_SUB_OFFSET: f32 = 4.;
+/// Document widths behind the page-setup cards. `full_width` remains the
+/// core-owned field; the intermediate width is a shell-local preference, so a
+/// page set to 全宽 on another device still opens there as 全宽.
+const DOC_WIDTH_STANDARD: f32 = 760.;
+const DOC_WIDTH_WIDE: f32 = 920.;
+const DOC_WIDTH_FULL: f32 = 1120.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DocMenuSub {
+    PageSetup,
+    View,
+    Copy,
+    Export,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageWidthMode {
+    Standard,
+    Wide,
+    Full,
+}
+
+/// Top-level rows of the header "…" menu, in visual order. The same layout
+/// decides the rendered rows and where a submenu lines up with its opener.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DocMenuSlot {
+    Setup,
+    View,
+    Rule,
+    Find,
+    Favorite,
+    Lock,
+    NewChild,
+    Duplicate,
+    Template,
+    CopyMenu,
+    ExportMenu,
+    Versions,
+    Settings,
+    Delete,
+}
+
+const DOC_MENU_LAYOUT: &[DocMenuSlot] = &[
+    DocMenuSlot::Setup,
+    DocMenuSlot::View,
+    DocMenuSlot::Rule,
+    DocMenuSlot::Find,
+    DocMenuSlot::Rule,
+    DocMenuSlot::Favorite,
+    DocMenuSlot::Lock,
+    DocMenuSlot::Rule,
+    DocMenuSlot::NewChild,
+    DocMenuSlot::Rule,
+    DocMenuSlot::Duplicate,
+    DocMenuSlot::Template,
+    DocMenuSlot::CopyMenu,
+    DocMenuSlot::ExportMenu,
+    DocMenuSlot::Rule,
+    DocMenuSlot::Versions,
+    DocMenuSlot::Settings,
+    DocMenuSlot::Rule,
+    DocMenuSlot::Delete,
+];
+
+fn doc_menu_row_offset(slot: DocMenuSlot) -> f32 {
+    let mut offset = 0.;
+    for row in DOC_MENU_LAYOUT {
+        if *row == slot {
+            return offset;
+        }
+        offset += if *row == DocMenuSlot::Rule {
+            MENU_RULE_HEIGHT
+        } else {
+            MENU_ROW_HEIGHT
+        };
+    }
+    offset
+}
+
+fn doc_menu_outer_height() -> f32 {
+    let actions = DOC_MENU_LAYOUT
+        .iter()
+        .filter(|slot| **slot != DocMenuSlot::Rule)
+        .count();
+    let rules = DOC_MENU_LAYOUT.len() - actions;
+    menu_height(actions, rules)
+}
+
+fn doc_submenu_width(sub: DocMenuSub) -> f32 {
+    match sub {
+        DocMenuSub::PageSetup | DocMenuSub::View => DOC_SUBMENU_WIDTH,
+        DocMenuSub::Copy | DocMenuSub::Export => DOC_SHORT_SUBMENU_WIDTH,
+    }
+}
+
+fn page_wide_key(page: u64) -> String {
+    format!("gpui.page.wide.{page}")
+}
 /// Page context rows in visual order. Action 10 ("new child board") sits
 /// beside the new-child-page row, so keyboard selection cannot use the row
 /// index as the action code.
@@ -1081,6 +1193,144 @@ fn menu_action_row(
                     ))
                 }),
         )
+}
+
+/// A row that opens a submenu. The trailing chevron sits in the same 16pt
+/// slot the check uses, so labels and icons stay on one vertical axis across
+/// the main menu and its children. `open` keeps the row lit while its submenu
+/// is beside it, the way Quiet's `MenuItem::open` does.
+fn menu_submenu_row(
+    id: &'static str,
+    glyph: &str,
+    label: impl Into<SharedString>,
+    open: bool,
+    palette: &Palette,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    menu_row(open, false, palette)
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .child(menu_glyph(glyph, false, palette))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label),
+        )
+        .child(crate::icons::icon(
+            "chevron-right",
+            14.,
+            Palette::color(&palette.fg).opacity(0.45),
+        ))
+}
+
+/// A row whose trailing text is a keyboard hint instead of a check slot.
+fn menu_shortcut_row(
+    id: &'static str,
+    glyph: &str,
+    label: impl Into<SharedString>,
+    shortcut: &'static str,
+    palette: &Palette,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    menu_row(false, false, palette)
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .child(menu_glyph(glyph, false, palette))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(Palette::color(&palette.muted))
+                .child(shortcut),
+        )
+}
+
+/// One of the three page-width choice cards in 页面设置. Its mini document
+/// preview draws four text lines: the selected width gets the ring and the
+/// full-strength ink, the others stay muted like Quiet's `width_panel`.
+fn page_width_card(
+    id: &'static str,
+    label: &'static str,
+    line_width: f32,
+    selected: bool,
+    palette: &Palette,
+) -> Stateful<Div> {
+    let border = Palette::color(&palette.border);
+    let fg = Palette::color(&palette.fg);
+    let muted = Palette::color(&palette.muted);
+    let accent = Palette::color(&palette.accent);
+    let hover = menu_hover(palette);
+    let line = if selected { fg } else { muted };
+    let ink = if selected { fg } else { muted };
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .flex_1()
+        .min_w(px(64.))
+        .h(px(66.))
+        .px(px(8.))
+        .pt(px(4.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(if selected { accent } else { border })
+        .when(selected, |card| {
+            card.shadow(vec![BoxShadow {
+                color: accent.opacity(0.35),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(3.),
+            }])
+        })
+        .bg(elevated_for_page_card(palette))
+        .cursor_pointer()
+        .when(!selected, |card| {
+            card.hover(move |card| card.bg(hover))
+        })
+        .child(
+            div()
+                .w(px(46.))
+                .h(px(28.))
+                .pt(px(7.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(2.))
+                .rounded(px(2.))
+                .bg(Palette::color(&palette.elevated2))
+                .children((0..4).map(move |_| {
+                    div().w(px(line_width)).h(px(2.)).flex_none().bg(line)
+                })),
+        )
+        .child(
+            div()
+                .mt(px(6.))
+                .whitespace_nowrap()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(ink)
+                .child(label),
+        )
+}
+
+fn elevated_for_page_card(palette: &Palette) -> Hsla {
+    Palette::color(&palette.elevated)
 }
 
 fn menu_rule(palette: &Palette) -> Div {
@@ -5040,57 +5290,246 @@ mod view_tests {
     }
 
     #[gpui::test]
-    fn the_page_menu_is_vertical_and_only_belongs_to_documents(cx: &mut TestAppContext) {
-        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-quiet-page-menu");
+    fn the_document_menu_hangs_right_and_opens_page_setup_beside_it(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-quiet-doc-menu");
         let toggle = required_bounds(window, "page-options-toggle");
+        let bar = required_bounds(window, "content-navigation");
+        assert!(
+            toggle.origin.x > bar.origin.x + bar.size.width / 2.,
+            "the ellipsis belongs to the right-hand toolbar, not next to the title"
+        );
+        assert!(
+            (f32::from(bar.origin.x + bar.size.width - toggle.origin.x - toggle.size.width)
+                - super::WINDOW_CONTROLS_WIDTH)
+                .abs()
+                < 0.5,
+            "the ellipsis ends exactly where the 163pt native caption strip begins"
+        );
         window.simulate_click(center(toggle), gpui::Modifiers::none());
         window.run_until_parked();
-
         assert!(
             window.read(|app| workspace.read(app).page_options_open),
-            "the top-bar ellipsis opens the page menu"
+            "the top-bar ellipsis opens the document menu"
         );
         let menu = required_bounds(window, "page-options-popover");
         assert!(
             (f32::from(menu.size.width) - 256.).abs() < 0.5,
-            "the page menu has the compact 256pt popover width, got {menu:?}"
+            "the document menu keeps Quiet's 256pt width, got {menu:?}"
         );
-        let icon_row = required_bounds(window, "page-icon-picker");
         assert!(
-            (f32::from(icon_row.size.height) - 32.).abs() < 0.5,
-            "the icon row is part of the single 32pt row menu, got {icon_row:?}"
+            (f32::from(menu.origin.y) - 40.).abs() < 0.5,
+            "the menu hangs 4pt below the 32pt button in the 40pt header"
         );
+        assert!(
+            (f32::from(menu.origin.x + menu.size.width) - f32::from(toggle.origin.x + toggle.size.width))
+                .abs()
+                < 0.5,
+            "the menu's right edge lines up with the ellipsis"
+        );
+        for selector in [
+            "doc-menu-setup",
+            "doc-menu-view",
+            "doc-menu-find",
+            "doc-menu-favorite",
+            "doc-menu-lock",
+            "doc-menu-child",
+            "doc-menu-duplicate",
+            "doc-menu-template",
+            "doc-menu-copy",
+            "doc-menu-export",
+            "doc-menu-versions",
+            "doc-menu-settings",
+            "doc-menu-delete",
+        ] {
+            let row = required_bounds(window, selector);
+            assert!(
+                (f32::from(row.size.height) - 32.).abs() < 0.5,
+                "{selector} must use the shared 32pt Quiet row"
+            );
+        }
         assert!(
             window.debug_bounds("theme-picker-toggle").is_none()
                 && window.debug_bounds("save").is_none(),
             "app theme and Ctrl+S are not page options"
         );
+
+        let setup = required_bounds(window, "doc-menu-setup");
+        window.simulate_click(center(setup), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).page_options_sub),
+            Some(super::DocMenuSub::PageSetup)
+        );
+        let panel = required_bounds(window, "page-settings-popover");
+        assert!(
+            (f32::from(panel.size.width) - 288.).abs() < 0.5,
+            "页面设置 is the roomy 288pt flyout, got {panel:?}"
+        );
+        assert!(
+            (f32::from(panel.origin.y) - f32::from(menu.origin.y)).abs() < 0.5,
+            "its first row levels with the 页面设置 row that opened it"
+        );
+        assert!(
+            (f32::from(menu.origin.x) - f32::from(panel.origin.x + panel.size.width) - 4.).abs()
+                < 0.5,
+            "the 288pt flyout opens 4pt to the left of the 256pt main menu"
+        );
         for selector in [
-            "page-cover-picker",
-            "page-lock",
-            "page-versions-open",
-            "page-backlinks-toggle",
+            "page-width-standard",
+            "page-width-wide",
+            "page-width-full",
+        ] {
+            let card = required_bounds(window, selector);
+            assert!(
+                (f32::from(card.size.height) - 66.).abs() < 0.5,
+                "{selector} uses the 66pt width-choice card"
+            );
+        }
+        for selector in ["page-icon-picker", "page-cover-picker"] {
+            let row = required_bounds(window, selector);
+            assert!(
+                (f32::from(row.size.height) - 32.).abs() < 0.5,
+                "{selector} stays a 32pt menu row inside the flyout"
+            );
+        }
+        assert!(
+            window.debug_bounds("doc-view-popover").is_none(),
+            "only one flyout is open at a time"
+        );
+
+        let page = window.read(|app| workspace.read(app).session.page.id);
+        let wide = required_bounds(window, "page-width-wide");
+        window.simulate_click(center(wide), gpui::Modifiers::none());
+        window.run_until_parked();
+        let after_wide = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.page_width_mode(),
+                this.document_column_width(),
+                this.session.page.full_width,
+                this.session.setting(&super::page_wide_key(page.0)).map(str::to_owned),
+                this.page_options_open,
+            )
+        });
+        assert_eq!(
+            after_wide,
+            (
+                super::PageWidthMode::Wide,
+                920.,
+                false,
+                Some("true".to_owned()),
+                true,
+            ),
+            "较宽 is a local 920pt midpoint while full-width stays core-owned"
+        );
+        let full = required_bounds(window, "page-width-full");
+        window.simulate_click(center(full), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(window.read(|app| {
+            let this = workspace.read(app);
+            this.page_width_mode() == super::PageWidthMode::Full
+                && this.session.page.full_width
+                && this.document_column_width() == 1120.
+        }));
+        let standard = required_bounds(window, "page-width-standard");
+        window.simulate_click(center(standard), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(window.read(|app| {
+            let this = workspace.read(app);
+            this.page_width_mode() == super::PageWidthMode::Standard
+                && !this.session.page.full_width
+                && this.document_column_width() == 760.
+        }));
+
+        // Clicking a sibling opener while a flyout is open swaps the flyout
+        // without the dismissal of the old one eating the new state.
+        let view = required_bounds(window, "doc-menu-view");
+        window.simulate_click(center(view), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).page_options_sub),
+            Some(super::DocMenuSub::View)
+        );
+        let _ = required_bounds(window, "doc-view-popover");
+        for selector in [
             "page-font",
             "page-font-serif",
             "page-font-mono",
-            "page-width",
             "page-small-text",
+            "page-backlinks-toggle",
         ] {
-            required_bounds(window, selector);
+            let row = required_bounds(window, selector);
+            assert!(
+                (f32::from(row.size.height) - 32.).abs() < 0.5,
+                "{selector} is a 32pt row in the 视图 flyout"
+            );
         }
-
-        let before = window.read(|app| workspace.read(app).session.page.full_width);
-        let width_row = required_bounds(window, "page-width");
-        window.simulate_click(center(width_row), gpui::Modifiers::none());
+        let before_small = window.read(|app| workspace.read(app).session.page.small_text);
+        let small = required_bounds(window, "page-small-text");
+        window.simulate_click(center(small), gpui::Modifiers::none());
         window.run_until_parked();
-        let after = window.read(|app| {
-            let this = workspace.read(app);
-            (this.session.page.full_width, this.page_options_open)
-        });
         assert_eq!(
-            after,
-            (!before, false),
-            "a style row applies its setting and closes the menu"
+            window.read(|app| {
+                let this = workspace.read(app);
+                (
+                    this.session.page.small_text,
+                    this.page_options_open,
+                    this.page_options_sub,
+                )
+            }),
+            (
+                !before_small,
+                true,
+                Some(super::DocMenuSub::View)
+            ),
+            "a switch applies immediately and keeps its flyout open"
+        );
+        let backlinks = required_bounds(window, "page-backlinks-toggle");
+        window.simulate_click(center(backlinks), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(window.read(|app| workspace.read(app).backlinks_open));
+
+        // Esc closes the flyout first and the main list second.
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| {
+                let this = workspace.read(app);
+                (this.page_options_open, this.page_options_sub)
+            }),
+            (true, None),
+            "Escape first closes the submenu"
+        );
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        assert!(
+            !window.read(|app| workspace.read(app).page_options_open),
+            "Escape again closes the document menu"
+        );
+
+        // The short 复制 flyout keeps the 224pt row-menu width and its action
+        // closes both levels.
+        let toggle = required_bounds(window, "page-options-toggle");
+        window.simulate_click(center(toggle), gpui::Modifiers::none());
+        window.run_until_parked();
+        let copy_open = required_bounds(window, "doc-menu-copy");
+        window.simulate_click(center(copy_open), gpui::Modifiers::none());
+        window.run_until_parked();
+        let copy_panel = required_bounds(window, "doc-copy-popover");
+        assert!(
+            (f32::from(copy_panel.size.width) - 224.).abs() < 0.5,
+            "the 复制 flyout is 224pt wide, got {copy_panel:?}"
+        );
+        let copy_md = required_bounds(window, "page-copy-markdown");
+        window.simulate_click(center(copy_md), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(
+            !window.read(|app| workspace.read(app).page_options_open),
+            "copying closes the menu"
+        );
+        assert_eq!(
+            window.read(|app| workspace.read(app).status.clone()),
+            "页面 Markdown 已复制"
         );
 
         let toggle = required_bounds(window, "page-options-toggle");
@@ -5115,7 +5554,7 @@ mod view_tests {
         );
         assert!(
             !window.read(|app| workspace.read(app).page_options_open),
-            "moving to the organizer also dismisses a page menu that was open"
+            "moving to the organizer also dismisses a document menu that was open"
         );
     }
 
@@ -6866,11 +7305,10 @@ mod view_tests {
             .collect()
     }
 
-    /// The top bar's middle shows the page the user is on: a folder glyph and
-    /// the page title, with the organizer's sections named in its place. The
-    /// breadcrumb trail that used to sit here was removed with the old chrome
-    /// (ZCode-style top bar, user request); the page tree still holds the
-    /// parenting, so the title must track it.
+    /// The Quiet-style content header: a borderless 40pt strip whose left side
+    /// is the library > ancestors > current-page breadcrumb and whose right
+    /// side is the + / search / … cluster, ending before the native caption
+    /// strip. Ancestors are links; the fresh page has only root > current.
     #[gpui::test]
     fn the_top_bar_names_the_current_page(cx: &mut TestAppContext) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-top-bar-title");
@@ -6894,9 +7332,20 @@ mod view_tests {
         let top_bar = window
             .debug_bounds("content-navigation")
             .expect("the unified bar is laid out");
+        assert_eq!(
+            top_bar.size.height,
+            px(40.),
+            "the content header is the 40pt Quiet strip, with no rule below it"
+        );
         assert!(
             route.origin.y >= top_bar.origin.y && route.bottom() <= top_bar.bottom(),
             "the route row sits inside the unified bar"
+        );
+        assert!(
+            window.debug_bounds("page-breadcrumb").is_some()
+                && window.debug_bounds("top-bar-root").is_some()
+                && window.debug_bounds("top-bar-current").is_some(),
+            "the route is a real breadcrumb: library root and current page"
         );
         let sidebar = window
             .debug_bounds("sidebar-panel")
@@ -6905,9 +7354,32 @@ mod view_tests {
             route.origin.x >= sidebar.origin.x + sidebar.size.width,
             "the route lives in the content bar, right of the full-height sidebar"
         );
+        let actions = ["doc-new", "doc-search", "page-options-toggle"].map(|selector| {
+            let bounds = required_bounds(window, selector);
+            assert_eq!(
+                bounds.size.height,
+                px(32.),
+                "{selector} is one of Quiet's 32pt ghost header actions"
+            );
+            assert!(
+                bounds.origin.x > route.origin.x + px(80.),
+                "{selector} is on the right, not beside the title"
+            );
+            bounds
+        });
+        assert!(
+            actions[0].origin.x < actions[1].origin.x
+                && actions[1].origin.x < actions[2].origin.x,
+            "the header actions read + · search · … from left to right"
+        );
+        assert_eq!(
+            actions[2].origin.x + actions[2].size.width,
+            top_bar.origin.x + top_bar.size.width - px(super::WINDOW_CONTROLS_WIDTH),
+            "the ellipsis ends where the native caption buttons begin"
+        );
+        let root = window.read(|app| workspace.read(app).session.page.id);
         window.update(|window, app| {
             workspace.update(app, |this, cx| {
-                let root = this.session.page.id;
                 this.session.set_page_title("根页面".into());
                 let child = this.session.create_page(Some(root));
                 this.session.set_page_title("中间页".into());
@@ -6916,9 +7388,20 @@ mod view_tests {
         });
         window.run_until_parked();
         assert_eq!(read_title(window), "中间页", "the title is the text source");
+        let root_crumb_selector = format!("top-bar-crumb-{}", root.0);
+        let root_crumb = window
+            .debug_bounds(static_selector(root_crumb_selector))
+            .expect("the parent page is a clickable breadcrumb");
         assert!(
-            window.debug_bounds("page-breadcrumb").is_none(),
-            "the breadcrumb trail left with the old top bar"
+            root_crumb.origin.x < required_bounds(window, "top-bar-current").origin.x,
+            "ancestors sit before the current page"
+        );
+        window.simulate_click(center(root_crumb), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).session.page.id),
+            root,
+            "clicking the parent crumb navigates back to that page"
         );
     }
 
@@ -9188,9 +9671,9 @@ mod view_tests {
     }
 
     /// The unified bar is sized only through `ui_scale::px`, so at the user's
-    /// 150% it keeps its proportions: 28px buttons at 6px from the top,
-    /// beside the sidebar toggle. This is the geometry the old self-drawn
-    /// title bar buttons got wrong by wrapping bounds in `px` a second time.
+    /// 150% it keeps its proportions: 40pt header, 24pt history arrows centered
+    /// beside the sidebar's mark and toggle. This is the geometry the old
+    /// self-drawn title bar buttons got wrong by wrapping bounds in `px` twice.
     #[gpui::test]
     fn the_content_navigation_bar_follows_the_ui_scale(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -9227,8 +9710,8 @@ mod view_tests {
         let scaled = quire_gpui::ui_scale::px;
         assert_eq!(back.size, size(scaled(24.), scaled(24.)));
         assert_eq!(forward.size, size(scaled(24.), scaled(24.)));
-        // Compact 32px header with no bottom border centers the 24px arrows.
-        let nav_y = (scaled(32.) - scaled(24.)) / 2.;
+        // The 40pt header centers the 24px arrows in the sidebar's own row.
+        let nav_y = (scaled(40.) - scaled(24.)) / 2.;
         // Sidebar padding 8 + header padding 4 + Q tile 18 + gap 6 = 36.
         assert_eq!(back.origin, point(scaled(36.), nav_y));
         assert_eq!(forward.origin, point(scaled(62.), nav_y));
@@ -9261,18 +9744,18 @@ mod view_tests {
             control(window, "window-maximize"),
             control(window, "window-close"),
         );
-        assert_eq!(close.size, size(px(28.), px(28.)));
+        assert_eq!(close.size, size(px(32.), px(32.)));
         assert_eq!(
             maximize.origin,
-            point(close.origin.x - px(30.), close.origin.y)
+            point(close.origin.x - px(46.), close.origin.y)
         );
         assert_eq!(
             minimize.origin,
-            point(maximize.origin.x - px(30.), close.origin.y)
+            point(maximize.origin.x - px(46.), close.origin.y)
         );
         let window_width = window.update(|window, _| window.bounds().size.width);
         assert_eq!(close.origin.x + close.size.width, window_width - px(7.));
-        // The history arrows share the sidebar's own 32px top row with the
+        // The history arrows share the sidebar's own 40px top row with the
         // workspace mark and the toggle; the content bar starts right of it.
         let (back, forward) = (
             control(window, "navigate-back"),
@@ -9281,14 +9764,14 @@ mod view_tests {
         let bar = control(window, "content-navigation");
         assert_eq!(back.size, size(px(24.), px(24.)));
         assert_eq!(forward.size, size(px(24.), px(24.)));
-        assert_eq!(back.origin.y, px(4.));
-        assert_eq!(forward.origin, point(back.origin.x + px(26.), px(4.)));
+        assert_eq!(back.origin.y, px(8.));
+        assert_eq!(forward.origin, point(back.origin.x + px(26.), px(8.)));
         assert!(
             back.origin.x + back.size.width < bar.origin.x,
             "the arrows are inside the sidebar, not the content bar"
         );
         let toggle = control(window, "sidebar-toggle");
-        assert_eq!(toggle.origin.y, px(4.));
+        assert_eq!(toggle.origin.y, px(8.));
         assert!(
             toggle.origin.x < bar.origin.x,
             "the toggle is inside the sidebar header"
@@ -10892,8 +11375,11 @@ pub struct Workspace {
     icon_picker_open: bool,
     format_bar_open: bool,
     page_options_open: bool,
-    /// Pointer origin of the page-options button, in logical pixels. The
-    /// menu hangs below the top bar and is clamped to the window at open.
+    /// Which page of the document "…" menu has its flyout open. The menu is
+    /// two levels at most: the main list and one submenu beside it.
+    page_options_sub: Option<DocMenuSub>,
+    /// Logical top-left of the document "…" menu. It hangs under the right
+    /// toolbar's ellipsis, with its right edge level with that button.
     page_options_at: (f32, f32),
     page_options_focus: FocusHandle,
     page_options_focus_return: Option<FocusHandle>,
@@ -11535,7 +12021,8 @@ impl Workspace {
             icon_picker_open: false,
             format_bar_open: false,
             page_options_open: false,
-            page_options_at: (52., 36.),
+            page_options_sub: None,
+            page_options_at: (0., HEADER_HEIGHT),
             page_options_focus,
             page_options_focus_return: None,
             link_editor_open: false,
@@ -12938,16 +13425,25 @@ impl Workspace {
                     assert!(this.page_options_focus.is_focused(window));
                     let page_options_frame = this.render(window, cx);
                     drop(page_options_frame);
+                    this.page_options_sub = Some(DocMenuSub::PageSetup);
                     this.icon_picker_open = true;
                     let escape = KeyDownEvent {
                         keystroke: Keystroke::parse("escape").expect("valid Escape keystroke"),
                         is_held: false,
                     };
                     this.page_options_key_down(&escape, window, cx);
-                    assert!(this.page_options_open, "Escape first closes the icon submenu");
+                    assert!(this.page_options_open, "Escape first closes the icon picker");
                     assert!(!this.icon_picker_open);
+                    assert_eq!(
+                        this.page_options_sub,
+                        Some(DocMenuSub::PageSetup),
+                        "the flyout stays open after its icon picker closes"
+                    );
                     this.page_options_key_down(&escape, window, cx);
-                    assert!(!this.page_options_open, "second Escape closes page options");
+                    assert!(this.page_options_open, "second Escape closes the flyout");
+                    assert_eq!(this.page_options_sub, None);
+                    this.page_options_key_down(&escape, window, cx);
+                    assert!(!this.page_options_open, "third Escape closes the document menu");
                     assert_eq!(window.focused(cx), page_options_return_focus);
                     eprintln!("SMOKE: page options Escape layering and focus restoration passed");
                     let fixed_menu_return_focus = window.focused(cx);
@@ -16050,6 +16546,35 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+    fn copy_current_page_markdown(&mut self, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        let markdown = quire_core::services::export_service::export_page(self.session.blocks());
+        cx.write_to_clipboard(ClipboardItem::new_string(markdown));
+        self.status = "页面 Markdown 已复制".into();
+        self.error = false;
+        cx.notify();
+    }
+    fn save_current_page_as_template(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.closing {
+            return;
+        }
+        let title = format!("{} 模板", self.session.page.title);
+        if self.session.save_page_as_template(title).is_some() {
+            self.status = "当前页面已保存为模板".into();
+            self.error = false;
+            self.schedule_save(false, window, cx);
+        } else {
+            self.status = "当前页面无法保存为模板（可能已锁定）".into();
+            self.error = true;
+            cx.notify();
+        }
     }
     fn open_html_in_browser(&mut self, cx: &mut Context<Self>) {
         if self.closing {
@@ -21643,10 +22168,46 @@ impl Workspace {
         self.icon_picker_open = false;
         self.schedule_save(false, window, cx);
     }
-    fn toggle_full_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let full_width = !self.session.page.full_width;
+    fn page_width_mode(&self) -> PageWidthMode {
+        if self.session.page.full_width {
+            PageWidthMode::Full
+        } else if self
+            .session
+            .setting(&page_wide_key(self.session.page.id.0))
+            .is_some_and(|value| matches!(value, "true" | "1"))
+        {
+            PageWidthMode::Wide
+        } else {
+            PageWidthMode::Standard
+        }
+    }
+    fn document_column_width(&self) -> f32 {
+        match self.page_width_mode() {
+            PageWidthMode::Standard => DOC_WIDTH_STANDARD,
+            PageWidthMode::Wide => DOC_WIDTH_WIDE,
+            PageWidthMode::Full => DOC_WIDTH_FULL,
+        }
+    }
+    /// Pick 标准 / 较宽 / 全宽 from the 页面设置 popover. The selected card
+    /// stays visible (the menu does not collapse under the pointer). Full is
+    /// the core-synced `full_width`; Wide is this shell's local midpoint.
+    fn set_page_width(&mut self, mode: PageWidthMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.page.locked || self.page_width_mode() == mode {
+            return;
+        }
+        let page = self.session.page.id.0;
         let small_text = self.session.page.small_text;
-        self.session.set_page_layout(full_width, small_text);
+        self.session
+            .set_page_layout(matches!(mode, PageWidthMode::Full), small_text);
+        self.session.set_setting(
+            page_wide_key(page),
+            if matches!(mode, PageWidthMode::Wide) {
+                "true"
+            } else {
+                "false"
+            },
+        );
+        cx.notify();
         self.schedule_save(false, window, cx);
     }
     fn toggle_small_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -22274,7 +22835,7 @@ impl Workspace {
     }
     fn toggle_page_options(
         &mut self,
-        at: Option<(f32, f32)>,
+        _at: Option<(f32, f32)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -22284,17 +22845,17 @@ impl Workspace {
             if !self.page_options_available() {
                 return;
             }
-            if let Some((pointer_x, _)) = at {
-                let scale = quire_gpui::ui_scale::get();
-                let bounds = window.bounds().size;
-                let width = MENU_WIDTH;
-                let height = menu_height(12, 1);
-                self.page_options_at = (
-                    (pointer_x / scale - 12.)
-                        .clamp(0., (f32::from(bounds.width) / scale - width).max(0.)),
-                    (36_f32).clamp(0., (f32::from(bounds.height) / scale - height).max(0.)),
-                );
-            }
+            let scale = quire_gpui::ui_scale::get();
+            let bounds = window.bounds().size;
+            let width = f32::from(bounds.width) / scale;
+            // Quiet hangs the menu from the ellipsis's right edge, 4pt under
+            // the button. The 40pt header makes that y = 40 in logical pixels.
+            self.page_options_at = (
+                (width - WINDOW_CONTROLS_WIDTH - MENU_WIDTH).max(5.),
+                HEADER_HEIGHT,
+            );
+            self.page_options_sub = None;
+            self.icon_picker_open = false;
             self.page_options_focus_return = window.focused(cx);
             self.page_options_open = true;
             window.focus(&self.page_options_focus);
@@ -22303,9 +22864,17 @@ impl Workspace {
     }
     fn close_page_options(&mut self, window: &mut Window) {
         self.page_options_open = false;
+        self.page_options_sub = None;
         self.icon_picker_open = false;
         if let Some(focus) = self.page_options_focus_return.take() {
             window.focus(&focus);
+        }
+    }
+    fn open_document_submenu(&mut self, sub: DocMenuSub, cx: &mut Context<Self>) {
+        if self.page_options_sub != Some(sub) {
+            self.page_options_sub = Some(sub);
+            self.icon_picker_open = false;
+            cx.notify();
         }
     }
     fn page_options_key_down(
@@ -22321,11 +22890,56 @@ impl Workspace {
             "escape" if self.icon_picker_open => {
                 self.icon_picker_open = false;
             }
+            "escape" | "left" if self.page_options_sub.is_some() => {
+                self.page_options_sub = None;
+                self.icon_picker_open = false;
+            }
             "escape" => self.close_page_options(window),
             _ => return,
         }
         cx.stop_propagation();
         cx.notify();
+    }
+    /// A press outside a flyout: inside the main list it closes only the
+    /// flyout (the main row underneath still gets its click); outside the
+    /// whole menu it closes both levels and restores focus. The deferred
+    /// check compares the submenu that was open when the press landed, so a
+    /// click that switches from 页面设置 to 视图 is not undone by this
+    /// dismissal.
+    fn dismiss_document_submenu_after_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(expected) = self.page_options_sub else {
+            return;
+        };
+        let scale = quire_gpui::ui_scale::get();
+        let pointer = (
+            f32::from(event.position.x) / scale,
+            f32::from(event.position.y) / scale,
+        );
+        let (main_left, main_top) = self.page_options_at;
+        let inside_main = pointer.0 >= main_left
+            && pointer.0 <= main_left + MENU_WIDTH
+            && pointer.1 >= main_top
+            && pointer.1 <= main_top + doc_menu_outer_height();
+        cx.defer_in(window, move |this, window, cx| {
+            if !this.page_options_open {
+                return;
+            }
+            if inside_main {
+                if this.page_options_sub == Some(expected) {
+                    this.page_options_sub = None;
+                    this.icon_picker_open = false;
+                    cx.notify();
+                }
+            } else {
+                this.close_page_options(window);
+                cx.notify();
+            }
+        });
     }
     fn open_page_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.title_edit_original = None;
@@ -32092,19 +32706,6 @@ impl Render for Workspace {
             .navigation_history
             .peek_forward(&self.session.pages)
             .is_some();
-        // The content navigation bar carries the route: which area or page
-        // the right-hand column is showing, and how it was reached.
-        let navigation_title = if self.theme_picker_open {
-            "设置".to_owned()
-        } else if self.organizer_open {
-            if self.organizer_tasks {
-                "任务".to_owned()
-            } else {
-                "笔记".to_owned()
-            }
-        } else {
-            self.session.page.title.clone()
-        };
         let navigation_slide = (self.navigation_slide > 0)
             .then_some((self.navigation_slide, self.navigation_slide_forward));
         let text = Palette::color(&p.fg);
@@ -34134,154 +34735,490 @@ impl Render for Workspace {
             )
         });
         let page_options_overlay = (self.page_options_open && self.page_options_available()).then(|| {
+            let scale = quire_gpui::ui_scale::get();
+            let window_size = window.bounds().size;
+            let window_w = f32::from(window_size.width) / scale;
+            let window_h = f32::from(window_size.height) / scale;
+            let (main_left, main_top) = self.page_options_at;
+            let current_id = self.session.page.id;
             let has_cover = self.session.page.cover.is_some();
             let locked = self.session.page.locked;
-            let full_width = self.session.page.full_width;
+            let favorite = self.session.page.favorite;
             let small_text = self.session.page.small_text;
             let current_font = self.session.page.font;
+            let width_mode = self.page_width_mode();
             let mut rows: Vec<AnyElement> = Vec::new();
 
-            // Page identity: glyph and cover. The icon grid hangs from its own
-            // row so the rest of the menu does not move when it opens.
-            let icon_row = menu_action_row("page-icon-picker", "smile", "设置图标", false, &p)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_icon_picker(cx)));
-            if self.icon_picker_open {
-                rows.push(
-                    icon_row
-                        .child(
-                            anchored()
-                                .anchor(Corner::BottomLeft)
-                                .offset(point(px(0.), px(5.)))
-                                .snap_to_window()
-                                .child(icon_options),
+            // The header menu is deliberately a short, grouped list: setup and
+            // view first, then what can be done to the page. The same array
+            // drives doc_menu_row_offset, so moving a row cannot misalign its
+            // flyout.
+            for slot in DOC_MENU_LAYOUT {
+                match slot {
+                    DocMenuSlot::Rule => rows.push(menu_rule(&p).into_any_element()),
+                    DocMenuSlot::Setup => rows.push(
+                        menu_submenu_row(
+                            "doc-menu-setup",
+                            "page-width",
+                            "页面设置",
+                            self.page_options_sub == Some(DocMenuSub::PageSetup),
+                            &p,
                         )
-                        .into_any_element(),
-                );
-            } else {
-                rows.push(icon_row.into_any_element());
-            }
-            rows.push(
-                menu_action_row(
-                    "page-cover-picker",
-                    "image",
-                    if has_cover { "更换封面" } else { "添加封面" },
-                    false,
-                    &p,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_page_options(window);
-                    this.pick_page_cover(window, cx);
-                }))
-                .into_any_element(),
-            );
-            if has_cover {
-                rows.push(
-                    menu_action_row("page-cover-clear", "trash", "移除封面", false, &p)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_page_options(window);
-                            this.clear_page_cover(window, cx);
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if *hovered {
+                                this.open_document_submenu(DocMenuSub::PageSetup, cx);
+                            }
+                        }))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_document_submenu(DocMenuSub::PageSetup, cx);
                         }))
                         .into_any_element(),
-                );
-            }
-            rows.push(
-                menu_action_row(
-                    "page-lock",
-                    "lock",
-                    if locked { "解锁页面" } else { "锁定页面" },
-                    false,
-                    &p,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_page_options(window);
-                    this.toggle_page_lock(window, cx);
-                }))
-                .into_any_element(),
-            );
-            rows.push(
-                menu_action_row("page-versions-open", "clock", "版本历史", false, &p)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_page_options(window);
-                        this.open_page_versions(window, cx);
-                    }))
-                    .into_any_element(),
-            );
-            rows.push(
-                menu_action_row(
-                    "page-backlinks-toggle",
-                    "link",
-                    format!("反向链接 · {backlinks_count}"),
-                    self.backlinks_open,
-                    &p,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_page_options(window);
-                    this.backlinks_open = !this.backlinks_open;
-                    if this.backlinks_open {
-                        this.refresh_backlinks(cx);
-                    }
-                    cx.notify();
-                }))
-                .into_any_element(),
-            );
-
-            rows.push(menu_rule(&p).into_any_element());
-            let fonts = [
-                (quire_core::core::types::PageFont::Default, "默认字体", "type", "page-font"),
-                (quire_core::core::types::PageFont::Serif, "衬线字体", "doc", "page-font-serif"),
-                (quire_core::core::types::PageFont::Mono, "等宽字体", "code", "page-font-mono"),
-            ];
-            for (font, label, glyph, id) in fonts {
-                rows.push(
-                    menu_action_row(id, glyph, label, current_font == font, &p)
+                    ),
+                    DocMenuSlot::View => rows.push(
+                        menu_submenu_row(
+                            "doc-menu-view",
+                            "eye",
+                            "视图",
+                            self.page_options_sub == Some(DocMenuSub::View),
+                            &p,
+                        )
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if *hovered {
+                                this.open_document_submenu(DocMenuSub::View, cx);
+                            }
+                        }))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_document_submenu(DocMenuSub::View, cx);
+                        }))
+                        .into_any_element(),
+                    ),
+                    DocMenuSlot::Find => rows.push(
+                        menu_shortcut_row("doc-menu-find", "search", "查找和替换", "Ctrl+F", &p)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_page_options(window);
+                                this.open_find(&Find, window, cx);
+                            }))
+                            .into_any_element(),
+                    ),
+                    DocMenuSlot::Favorite => rows.push(
+                        menu_action_row(
+                            "doc-menu-favorite",
+                            "star",
+                            if favorite {
+                                "从收藏移除"
+                            } else {
+                                "添加到收藏"
+                            },
+                            false,
+                            &p,
+                        )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.close_page_options(window);
-                            this.set_page_font(font, window, cx);
+                            this.toggle_favorite(current_id, window, cx);
                         }))
                         .into_any_element(),
-                );
-            }
-            rows.push(
-                menu_action_row("page-width", "expand", "全宽", full_width, &p)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_page_options(window);
-                        this.toggle_full_width(window, cx);
-                    }))
-                    .into_any_element(),
-            );
-            rows.push(
-                menu_action_row("page-small-text", "type", "小号文字", small_text, &p)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_page_options(window);
-                        this.toggle_small_text(window, cx);
-                    }))
-                    .into_any_element(),
-            );
-
-            enter_layer(
-                "page-options-enter",
-                menu_panel(&p)
-                    .id("page-options-popover")
-                    .debug_selector(|| "page-options-popover".to_owned())
-                    .absolute()
-                    .left(px(self.page_options_at.0))
-                    .top(px(self.page_options_at.1))
-                    .w(px(MENU_WIDTH))
-                    .on_mouse_down_out(cx.listener(|_, _, window, cx| {
-                        cx.defer_in(window, |this, _, cx| {
-                            if this.page_options_open {
-                                this.page_options_open = false;
-                                this.icon_picker_open = false;
-                                this.page_options_focus_return = None;
-                                cx.notify();
+                    ),
+                    DocMenuSlot::Lock => rows.push(
+                        menu_action_row(
+                            "doc-menu-lock",
+                            "lock",
+                            if locked { "解锁页面" } else { "锁定页面" },
+                            false,
+                            &p,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_page_options(window);
+                            this.toggle_page_lock(window, cx);
+                        }))
+                        .into_any_element(),
+                    ),
+                    DocMenuSlot::NewChild => rows.push(
+                        menu_action_row("doc-menu-child", "file-plus", "新建子页面", false, &p)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.close_page_options(window);
+                                this.add_child_page(current_id, window, cx);
+                            }))
+                            .into_any_element(),
+                    ),
+                    DocMenuSlot::Duplicate => rows.push(
+                        menu_action_row("doc-menu-duplicate", "copy", "创建副本", false, &p)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.close_page_options(window);
+                                this.duplicate_page(current_id, window, cx);
+                            }))
+                            .into_any_element(),
+                    ),
+                    DocMenuSlot::Template => rows.push(
+                        menu_action_row("doc-menu-template", "doc", "存为模板", false, &p)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_page_options(window);
+                                this.save_current_page_as_template(window, cx);
+                            }))
+                            .into_any_element(),
+                    ),
+                    DocMenuSlot::CopyMenu => rows.push(
+                        menu_submenu_row(
+                            "doc-menu-copy",
+                            "copy",
+                            "复制",
+                            self.page_options_sub == Some(DocMenuSub::Copy),
+                            &p,
+                        )
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if *hovered {
+                                this.open_document_submenu(DocMenuSub::Copy, cx);
                             }
-                        });
-                    }))
-                    .track_focus(&self.page_options_focus)
-                    .children(rows),
-                0.,
-                0.,
-            )
+                        }))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_document_submenu(DocMenuSub::Copy, cx);
+                        }))
+                        .into_any_element(),
+                    ),
+                    DocMenuSlot::ExportMenu => rows.push(
+                        menu_submenu_row(
+                            "doc-menu-export",
+                            "export",
+                            "导出",
+                            self.page_options_sub == Some(DocMenuSub::Export),
+                            &p,
+                        )
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if *hovered {
+                                this.open_document_submenu(DocMenuSub::Export, cx);
+                            }
+                        }))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_document_submenu(DocMenuSub::Export, cx);
+                        }))
+                        .into_any_element(),
+                    ),
+                    DocMenuSlot::Versions => rows.push(
+                        menu_action_row("doc-menu-versions", "clock", "版本历史", false, &p)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_page_options(window);
+                                this.open_page_versions(window, cx);
+                            }))
+                            .into_any_element(),
+                    ),
+                    DocMenuSlot::Settings => rows.push(
+                        menu_action_row("doc-menu-settings", "settings", "设置", false, &p)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_page_options(window);
+                                this.settings_tab = 0;
+                                this.toggle_theme_picker(window, cx);
+                            }))
+                            .into_any_element(),
+                    ),
+                    DocMenuSlot::Delete => rows.push(
+                        menu_row(false, true, &p)
+                            .id("doc-menu-delete")
+                            .debug_selector(|| "doc-menu-delete".to_owned())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.close_page_options(window);
+                                this.request_delete_page(current_id, window, cx);
+                            }))
+                            .child(menu_glyph("trash", true, &p))
+                            .child("删除页面…")
+                            .into_any_element(),
+                    ),
+                }
+            }
+
+            let main_menu = menu_panel(&p)
+                .id("page-options-popover")
+                .debug_selector(|| "page-options-popover".to_owned())
+                .absolute()
+                .left(px(main_left))
+                .top(px(main_top))
+                .w(px(MENU_WIDTH))
+                .max_h(px((window_h - main_top - 8.).max(120.)))
+                .overflow_y_scroll()
+                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                    if this.page_options_sub.is_some() {
+                        return;
+                    }
+                    cx.defer_in(window, |this, window, cx| {
+                        if this.page_options_open && this.page_options_sub.is_none() {
+                            this.close_page_options(window);
+                            cx.notify();
+                        }
+                    });
+                }))
+                .track_focus(&self.page_options_focus)
+                .children(rows);
+
+            let submenu = self.page_options_sub.map(|sub| {
+                let sub_w = doc_submenu_width(sub);
+                let sub_left = if main_left - sub_w - DOC_MENU_SUB_OFFSET >= 5. {
+                    main_left - sub_w - DOC_MENU_SUB_OFFSET
+                } else {
+                    (main_left + MENU_WIDTH + DOC_MENU_SUB_OFFSET)
+                        .min(window_w - sub_w - 5.)
+                        .max(5.)
+                };
+                let opener = match sub {
+                    DocMenuSub::PageSetup => DocMenuSlot::Setup,
+                    DocMenuSub::View => DocMenuSlot::View,
+                    DocMenuSub::Copy => DocMenuSlot::CopyMenu,
+                    DocMenuSub::Export => DocMenuSlot::ExportMenu,
+                };
+                let sub_top =
+                    (main_top + doc_menu_row_offset(opener)).min((window_h - 140.).max(5.));
+                let max_h = (window_h - sub_top - 8.).max(120.);
+                let panel_base = menu_panel(&p)
+                    .id("doc-submenu-scroll")
+                    .absolute()
+                    .left(px(sub_left))
+                    .top(px(sub_top))
+                    .w(px(sub_w))
+                    .max_h(px(max_h))
+                    .overflow_y_scroll()
+                    .on_mouse_down_out(cx.listener(|this, event, window, cx| {
+                        this.dismiss_document_submenu_after_mouse_down(event, window, cx);
+                    }));
+                match sub {
+                    DocMenuSub::PageSetup => {
+                        let mut footer: Vec<AnyElement> = vec![menu_rule(&p).into_any_element()];
+                        footer.push(
+                            menu_action_row("page-icon-picker", "smile", "设置图标", false, &p)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_icon_picker(cx)
+                                }))
+                                .into_any_element(),
+                        );
+                        if self.icon_picker_open {
+                            footer.push(
+                                div()
+                                    .px(px(8.))
+                                    .pb(px(4.))
+                                    .child(icon_options)
+                                    .into_any_element(),
+                            );
+                        }
+                        footer.push(
+                            menu_action_row(
+                                "page-cover-picker",
+                                "image",
+                                if has_cover { "更换封面" } else { "添加封面" },
+                                false,
+                                &p,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_page_options(window);
+                                this.pick_page_cover(window, cx);
+                            }))
+                            .into_any_element(),
+                        );
+                        if has_cover {
+                            footer.push(
+                                menu_action_row(
+                                    "page-cover-clear",
+                                    "trash",
+                                    "移除封面",
+                                    false,
+                                    &p,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_page_options(window);
+                                    this.clear_page_cover(window, cx);
+                                }))
+                                .into_any_element(),
+                            );
+                        }
+                        let border = Palette::color(&p.border);
+                        let caption = Palette::color(&p.muted);
+                        let setup = div()
+                            .id("page-settings-popover")
+                            .debug_selector(|| "page-settings-popover".to_owned())
+                            .absolute()
+                            .left(px(sub_left))
+                            .top(px(sub_top))
+                            .w(px(DOC_SUBMENU_WIDTH))
+                            .max_h(px(max_h))
+                            .overflow_y_scroll()
+                            .p(px(16.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(Palette::color(&p.elevated))
+                            .shadow_lg()
+                            .on_mouse_down_out(cx.listener(|this, event, window, cx| {
+                                this.dismiss_document_submenu_after_mouse_down(event, window, cx);
+                            }))
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .text_color(caption)
+                                    .child("为当前窗口选择合适页宽"),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .gap(px(12.))
+                                    .child(
+                                        page_width_card(
+                                            "page-width-standard",
+                                            "标准",
+                                            20.,
+                                            width_mode == PageWidthMode::Standard,
+                                            &p,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.set_page_width(
+                                                PageWidthMode::Standard,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                    .child(
+                                        page_width_card(
+                                            "page-width-wide",
+                                            "较宽",
+                                            28.,
+                                            width_mode == PageWidthMode::Wide,
+                                            &p,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.set_page_width(PageWidthMode::Wide, window, cx);
+                                        })),
+                                    )
+                                    .child(
+                                        page_width_card(
+                                            "page-width-full",
+                                            "全宽",
+                                            38.,
+                                            width_mode == PageWidthMode::Full,
+                                            &p,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.set_page_width(PageWidthMode::Full, window, cx);
+                                        })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .mx(px(-12.))
+                                    .mb(px(-12.))
+                                    .flex()
+                                    .flex_col()
+                                    .children(footer),
+                            );
+                        enter_layer("page-options-sub-enter", setup, 0., 0.).into_any_element()
+                    }
+                    DocMenuSub::View => {
+                        let mut view_rows: Vec<AnyElement> = Vec::new();
+                        let fonts = [
+                            (
+                                quire_core::core::types::PageFont::Default,
+                                "默认字体",
+                                "type",
+                                "page-font",
+                            ),
+                            (
+                                quire_core::core::types::PageFont::Serif,
+                                "衬线字体",
+                                "doc",
+                                "page-font-serif",
+                            ),
+                            (
+                                quire_core::core::types::PageFont::Mono,
+                                "等宽字体",
+                                "code",
+                                "page-font-mono",
+                            ),
+                        ];
+                        for (font, label, glyph, id) in fonts {
+                            view_rows.push(
+                                menu_action_row(id, glyph, label, current_font == font, &p)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.set_page_font(font, window, cx);
+                                    }))
+                                    .into_any_element(),
+                            );
+                        }
+                        view_rows.push(menu_rule(&p).into_any_element());
+                        view_rows.push(
+                            menu_action_row(
+                                "page-small-text",
+                                "type",
+                                "小号文字",
+                                small_text,
+                                &p,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_small_text(window, cx);
+                            }))
+                            .into_any_element(),
+                        );
+                        view_rows.push(
+                            menu_action_row(
+                                "page-backlinks-toggle",
+                                "link",
+                                format!("显示反向链接 · {backlinks_count}"),
+                                self.backlinks_open,
+                                &p,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.backlinks_open = !this.backlinks_open;
+                                if this.backlinks_open {
+                                    this.refresh_backlinks(cx);
+                                }
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                        );
+                        panel_base
+                            .id("doc-view-popover")
+                            .debug_selector(|| "doc-view-popover".to_owned())
+                            .children(view_rows)
+                            .into_any_element()
+                    }
+                    DocMenuSub::Copy => panel_base
+                        .id("doc-copy-popover")
+                        .debug_selector(|| "doc-copy-popover".to_owned())
+                        .child(
+                            menu_action_row(
+                                "page-copy-markdown",
+                                "doc",
+                                "复制为 Markdown",
+                                false,
+                                &p,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_page_options(window);
+                                this.copy_current_page_markdown(cx);
+                            })),
+                        )
+                        .into_any_element(),
+                    DocMenuSub::Export => panel_base
+                        .id("doc-export-popover")
+                        .debug_selector(|| "doc-export-popover".to_owned())
+                        .child(
+                            menu_action_row("page-export-markdown", "export", "Markdown…", false, &p)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_page_options(window);
+                                    this.export_markdown(cx);
+                                })),
+                        )
+                        .into_any_element(),
+                }
+            });
+
+            div()
+                .id("page-options-layer")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(enter_layer("page-options-enter", main_menu, 0., 0.))
+                .when_some(submenu, |layer, submenu| layer.child(submenu))
         });
         let organizer_context_overlay = self.organizer_context_menu.map(|(kind, id, x, y)| {
             let actions = self.organizer_context_actions(kind, id);
@@ -37553,11 +38490,7 @@ impl Render for Workspace {
         let row_muted = muted;
         let row_accent = accent;
         let row_elevated = elevated;
-        let row_width = if self.session.page.full_width {
-            1120.
-        } else {
-            760.
-        };
+        let row_width = self.document_column_width();
         let document_rows = list(
             self.document_list.clone(),
             move |list_index, window, app| {
@@ -37812,6 +38745,37 @@ impl Render for Workspace {
                 )
             })
             ;
+        // The header carries the page's path. Ancestors are separate crumbs
+        // (root first, excluding the current page); the organizer/settings
+        // views use their section name as the single current crumb. Long
+        // ancestor chains fold their middle, as Quiet's breadcrumb does, so
+        // the current page always keeps the room it needs.
+        let crumb_title = |title: &str| {
+            if title.trim().is_empty() {
+                "未命名".to_owned()
+            } else {
+                title.to_owned()
+            }
+        };
+        let current_crumb = if self.theme_picker_open {
+            "设置".to_owned()
+        } else if self.organizer_open {
+            if self.organizer_tasks {
+                "任务".to_owned()
+            } else {
+                "笔记".to_owned()
+            }
+        } else {
+            crumb_title(&self.session.page.title)
+        };
+        let ancestor_crumbs = if self.theme_picker_open || self.organizer_open {
+            Vec::new()
+        } else {
+            page_breadcrumb(&self.session.pages, self.session.page.id)
+                .into_iter()
+                .map(|(id, title)| (id, crumb_title(&title)))
+                .collect::<Vec<_>>()
+        };
         // The content chrome (top bar, format bar, find bar...) belongs to the
         // right-hand column only, so the sidebar is a full-height rail from
         // y=0 and is never cut by a window-wide bar.
@@ -37822,14 +38786,13 @@ impl Render for Workspace {
                 div()
                     .id("top-bar")
                     .debug_selector(|| "content-navigation".to_owned())
-                    .h(px(32.))
+                    .h(px(HEADER_HEIGHT))
                     .flex_shrink_0()
                     .relative()
                     .flex()
                     .items_center()
-                    .pl(px(8.))
-                    .border_b_1()
-                    .border_color(Palette::color(&p.border))
+                    .pl(px(HEADER_INSET_LEFT))
+                    .pr(px(WINDOW_CONTROLS_WIDTH))
                     // The whole bar drags the window; interactive children call
                     // `occlude()` so their own hitboxes and caption areas win.
                     .window_control_area(WindowControlArea::Drag)
@@ -37842,10 +38805,10 @@ impl Render for Workspace {
                                 "sidebar-reopen",
                                 "sidebar",
                                 "展开侧栏",
-                                24.,
-                                13.,
-                                muted,
-                                5.,
+                                HEADER_ACTION_SIZE,
+                                16.,
+                                text,
+                                8.,
                                 true,
                                 &p,
                                 None,
@@ -37861,113 +38824,260 @@ impl Render for Workspace {
                         div()
                             .id("top-bar-route")
                             .debug_selector(|| "top-bar-route".to_owned())
-                            .ml(px(8.))
                             .flex()
                             .items_center()
-                            .gap(px(6.))
                             .min_w_0()
                             .flex_1()
                             .overflow_hidden()
-                            .child(crate::icons::icon("folder", 14., muted))
                             .child(
                                 div()
+                                    .id("page-breadcrumb")
+                                    .debug_selector(|| "page-breadcrumb".to_owned())
+                                    .min_w_0()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.))
-                                    .flex_none()
-                                    .max_w(px(720.))
+                                    .overflow_hidden()
+                                    .text_size(px(14.))
+                                    .line_height(px(20.))
+                                    // The library root is the path's anchor,
+                                    // as Quiet Notes is in the reference.
                                     .child(
                                         div()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .overflow_hidden()
+                                            .id("top-bar-root")
+                                            .debug_selector(|| "top-bar-root".to_owned())
+                                            .flex_none()
+                                            .px(px(4.))
                                             .whitespace_nowrap()
-                                            .truncate()
-                                            .text_size(px(13.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(Palette::color(&p.fg))
-                                            .child(if self.theme_picker_open {
-                                                "设置".to_owned()
-                                            } else if self.organizer_open {
-                                                if self.organizer_tasks {
-                                                    "任务".to_owned()
-                                                } else {
-                                                    "笔记".to_owned()
+                                            .text_color(muted)
+                                            .child("Quire"),
+                                    )
+                                    .child(
+                                        div()
+                                            .mx(px(3.))
+                                            .flex_none()
+                                            .child(crate::icons::icon("chevron-right", 12., muted)),
+                                    )
+                                    .children(
+                                        ancestor_crumbs
+                                            .iter()
+                                            .enumerate()
+                                            .flat_map(|(index, (id, title))| {
+                                                let mut crumbs: Vec<AnyElement> = Vec::new();
+                                                let folded = ancestor_crumbs.len() > 2
+                                                    && index > 0
+                                                    && index + 1 < ancestor_crumbs.len();
+                                                if folded {
+                                                    if index == 1 {
+                                                        crumbs.push(
+                                                            div()
+                                                                .id("top-bar-crumb-more")
+                                                                .debug_selector(|| {
+                                                                    "top-bar-crumb-more".to_owned()
+                                                                })
+                                                                .flex_none()
+                                                                .px(px(4.))
+                                                                .text_color(muted)
+                                                                .child("…")
+                                                                .into_any_element(),
+                                                        );
+                                                        crumbs.push(
+                                                            div()
+                                                                .mx(px(3.))
+                                                                .flex_none()
+                                                                .child(crate::icons::icon(
+                                                                    "chevron-right", 12., muted,
+                                                                ))
+                                                                .into_any_element(),
+                                                        );
+                                                    }
+                                                    return crumbs;
                                                 }
-                                            } else if self.session.page.title.trim().is_empty() {
-                                                "未命名".to_owned()
-                                            } else {
-                                                self.session.page.title.clone()
+                                                let id = *id;
+                                                let selector =
+                                                    format!("top-bar-crumb-{}", id.0);
+                                                crumbs.push(
+                                                    div()
+                                                        .id(SharedString::from(selector.clone()))
+                                                        .debug_selector(move || selector.clone())
+                                                        .occlude()
+                                                        .flex_none()
+                                                        .min_w(px(28.))
+                                                        .max_w(px(200.))
+                                                        .px(px(4.))
+                                                        .rounded(px(4.))
+                                                        .flex()
+                                                        .items_center()
+                                                        .cursor_pointer()
+                                                        .text_color(muted)
+                                                        .hover(move |crumb| {
+                                                            crumb.text_color(text)
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.activate_page(id, window, cx);
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            div()
+                                                                .min_w(px(0.))
+                                                                .overflow_hidden()
+                                                                .whitespace_nowrap()
+                                                                .text_ellipsis()
+                                                                .child(title.clone()),
+                                                        )
+                                                        .into_any_element(),
+                                                );
+                                                crumbs.push(
+                                                    div()
+                                                        .mx(px(3.))
+                                                        .flex_none()
+                                                        .child(crate::icons::icon(
+                                                            "chevron-right", 12., muted,
+                                                        ))
+                                                        .into_any_element(),
+                                                );
+                                                crumbs
                                             }),
                                     )
-                                    .when(self.page_options_available(), |row| {
-                                        row.child(
-                                            chrome_button(
-                                                "page-options-toggle",
-                                                "more-horizontal",
-                                                "页面选项",
-                                                24.,
-                                                13.,
-                                                muted,
-                                                5.,
-                                                true,
-                                                &p,
-                                                None,
-                                            )
-                                            .when(self.page_options_open, |button| {
-                                                button.bg(Palette::color(&p.elevated2))
-                                            })
-                                            .on_click(cx.listener(
-                                                |this, event: &ClickEvent, window, cx| {
-                                                    let position = event.position();
-                                                    this.toggle_page_options(
-                                                        Some((
-                                                            f32::from(position.x),
-                                                            f32::from(position.y),
-                                                        )),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                },
-                                            )),
-                                        )
-                                    }),
+                                    .child(
+                                        div()
+                                            .id("top-bar-current")
+                                            .debug_selector(|| "top-bar-current".to_owned())
+                                            .min_w(px(80.))
+                                            .flex_1()
+                                            .px(px(4.))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_color(text)
+                                            .child(current_crumb),
+                                    ),
                             ),
                     )
-                    // Compact window controls: no divider, tight spacing.
+                    .when(self.page_options_available(), |bar| {
+                        bar.child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(HEADER_ACTION_GAP))
+                                .h(px(HEADER_ACTION_SIZE))
+                                .child(
+                                    chrome_button(
+                                        "doc-new",
+                                        "plus",
+                                        "新建",
+                                        HEADER_ACTION_SIZE,
+                                        16.,
+                                        text,
+                                        8.,
+                                        true,
+                                        &p,
+                                        None,
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| {
+                                            let scale = quire_gpui::ui_scale::get();
+                                            let window_w =
+                                                f32::from(window.bounds().size.width) / scale;
+                                            let plus_right = window_w
+                                                - WINDOW_CONTROLS_WIDTH
+                                                - 2. * (HEADER_ACTION_SIZE + HEADER_ACTION_GAP);
+                                            this.open_fixed_context_menu_at(
+                                                5,
+                                                (plus_right - MENU_WIDTH_SM).max(5.) * scale,
+                                                (HEADER_HEIGHT + 4.) * scale,
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    chrome_button(
+                                        "doc-search",
+                                        "search",
+                                        "搜索",
+                                        HEADER_ACTION_SIZE,
+                                        16.,
+                                        text,
+                                        8.,
+                                        true,
+                                        &p,
+                                        None,
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_search(&SearchPages, window, cx);
+                                    })),
+                                )
+                                .child(
+                                    chrome_button(
+                                        "page-options-toggle",
+                                        "more-horizontal",
+                                        "更多",
+                                        HEADER_ACTION_SIZE,
+                                        16.,
+                                        text,
+                                        8.,
+                                        true,
+                                        &p,
+                                        None,
+                                    )
+                                    .when(self.page_options_open, |button| {
+                                        button.bg(Palette::color(&p.elevated2))
+                                    })
+                                    .on_click(cx.listener(
+                                        |this, _: &ClickEvent, window, cx| {
+                                            this.toggle_page_options(None, window, cx);
+                                        },
+                                    )),
+                                ),
+                        )
+                    })
+                    // Native caption buttons on the right, in Quiet's 163pt
+                    // strip: an 18pt divider, then three 32pt buttons with
+                    // 7pt side padding. The hit targets reach the window edge
+                    // when maximized so Windows Snap Layouts still work.
                     .child(
                         div()
                             .absolute()
                             .top_0()
                             .right_0()
-                            .h(px(32.))
-                            .pr(px(7.))
+                            .h(px(HEADER_HEIGHT))
                             .flex()
                             .items_center()
-                            .gap(px(2.))
                             .child(
-                                div().child(chrome_button(
+                                div()
+                                    .mx(px(12.))
+                                    .w(px(1.))
+                                    .h(px(18.))
+                                    .flex_none()
+                                    .bg(Palette::color(&p.border)),
+                            )
+                            .child(
+                                div().mx(px(7.)).child(chrome_button(
                                     "window-minimize",
                                     "minus",
                                     "最小化",
-                                    28.,
-                                    13.,
+                                    HEADER_ACTION_SIZE,
+                                    16.,
                                     Palette::color(&p.fg),
-                                    6.,
+                                    8.,
                                     true,
                                     &p,
                                     Some(WindowControlArea::Min),
                                 )),
                             )
                             .child(
-                                div().child(chrome_button(
+                                div().mx(px(7.)).child(chrome_button(
                                     "window-maximize",
                                     if maximized { "copy" } else { "expand" },
                                     if maximized { "还原" } else { "最大化" },
-                                    28.,
-                                    13.,
+                                    HEADER_ACTION_SIZE,
+                                    16.,
                                     Palette::color(&p.fg),
-                                    6.,
+                                    8.,
                                     true,
                                     &p,
                                     Some(WindowControlArea::Max),
@@ -37978,10 +39088,10 @@ impl Render for Workspace {
                                     "window-close",
                                     "x",
                                     "关闭",
-                                    28.,
-                                    13.,
+                                    HEADER_ACTION_SIZE,
+                                    16.,
                                     Palette::color(&p.fg),
-                                    6.,
+                                    8.,
                                     true,
                                     &p,
                                     Some(WindowControlArea::Close),
@@ -37992,12 +39102,17 @@ impl Render for Workspace {
                                         .flex_none()
                                         .flex()
                                         .items_center()
+                                        .mx(px(7.))
                                         .occlude()
                                         .window_control_area(WindowControlArea::Close)
                                         .child(close)
                                         .into_any_element()
                                 } else {
-                                    close.into_any_element()
+                                    div()
+                                        .mx(px(7.))
+                                        .flex_none()
+                                        .child(close)
+                                        .into_any_element()
                                 }
                             }),
                     )
@@ -38226,7 +39341,7 @@ impl Render for Workspace {
                             .child(
                                 div()
                                     .id("sidebar-workspace-header")
-                                    .h(px(32.))
+                                    .h(px(HEADER_HEIGHT))
                                     .px(px(4.))
                                     .mb(px(4.))
                                     .flex()

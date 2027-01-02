@@ -110,6 +110,18 @@ const ICONS: &[(&str, &str)] = &[
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="currentColor"><circle cx="4.5" cy="9" r="1.3"/><circle cx="9" cy="9" r="1.3"/><circle cx="13.5" cy="9" r="1.3"/></svg>"#,
     ),
     (
+        "icons/eye.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M9 11.75A2.75 2.75 0 1 0 9 6.25A2.75 2.75 0 1 0 9 11.75Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M15.9557 7.88669C16.3481 8.57939 16.3481 9.42049 15.9557 10.1132C15.0087 11.7849 12.7944 14.4999 9 14.4999C5.2056 14.4999 2.9912 11.7849 2.0443 10.1132C1.6519 9.42049 1.6519 8.57939 2.0443 7.88669C2.9913 6.21499 5.2056 3.5 9 3.5C12.7944 3.5 15.0088 6.21499 15.9557 7.88669Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/export.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M15.16 6.25H11.75C11.198 6.25 10.75 5.802 10.75 5.25V1.852" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 8.5L9.25 10.75L7 13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.75 16.25H13.188C14.281 16.25 15.172 15.3716 15.188 14.2778L15.25 6.6643C15.25 6.3989 15.145 6.1445 14.957 5.957L11.043 2.0427C10.855 1.8552 10.601 1.75 10.336 1.75H5.75C4.646 1.75 3.75 2.6455 3.75 3.75V7.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 10.75H4C3.0335 10.75 2.25 11.5335 2.25 12.5C2.25 13.4665 3.0335 14.25 4 14.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/page-width.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M5 12.25L1.75 9L5 5.75M1.75 9H7.25M13 5.75L16.25 9L13 12.25M16.25 9H10.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
         "icons/columns-2.svg",
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="2.5" y="3.5" width="13" height="11" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M9 3.5V14.5" stroke="currentColor" stroke-width="1.4"/></svg>"#,
     ),
