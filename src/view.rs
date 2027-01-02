@@ -3745,8 +3745,8 @@ mod view_tests {
                     "page-board-badge-{}",
                     state.0.0
                 )))
-                .is_some(),
-            "the page tree row must mark a board page like any other page row"
+                .is_none(),
+            "a board page row carries no board badge; it is just a page"
         );
     }
 
@@ -33192,13 +33192,12 @@ impl Workspace {
                     } else {
                         page.title.trim().to_owned()
                     },
-                    page.kind.is_board(),
                 )
             })
             .collect::<Vec<_>>();
         let picker_rows = candidates
             .iter()
-            .map(|(page_id, title, has_board)| {
+            .map(|(page_id, title)| {
                 let page = *page_id;
                 menu_row(false, false, &p)
                     .id(SharedString::from(format!("board-pick-page-{}", page.0)))
@@ -33206,11 +33205,6 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.choose_board_picker_page(page, window, cx)
                     }))
-                    .child(crate::icons::icon(
-                        if *has_board { "board" } else { "doc" },
-                        15.,
-                        muted.opacity(0.8),
-                    ))
                     .child(title.clone())
             })
             .collect::<Vec<_>>();
@@ -34545,7 +34539,6 @@ impl Render for Workspace {
             .map(|(page, depth)| {
                 let selected = page_selection_visible && page.id == self.session.page.id;
                 let page_id = page.id;
-                let has_board = page.kind.is_board();
                 let has_children = page_forest
                     .as_ref()
                     .is_some_and(|forest| forest.has_child(page_id));
@@ -34647,25 +34640,6 @@ impl Render for Workspace {
                             }))
                             .child(page.title.clone()),
                     )
-                    .when(has_board, |row| {
-                        row.child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "page-board-badge-{}",
-                                    page_id.0
-                                )))
-                                .debug_selector(move || {
-                                    format!("page-board-badge-{}", page_id.0)
-                                })
-                                .flex()
-                                .items_center()
-                                .child(crate::icons::icon(
-                                    "board",
-                                    12.,
-                                    muted.opacity(0.72),
-                                )),
-                        )
-                    })
                     .child(
                         row_menu_button(
                             SharedString::from(format!("page-row-menu-button-{}", page_id.0)),
@@ -34698,7 +34672,6 @@ impl Render for Workspace {
             .map(|page| {
                 let page_id = page.id;
                 let selected = page_selection_visible && page_id == self.session.page.id;
-                let has_board = page.kind.is_board();
                 div()
                     .id(SharedString::from(format!("favorite-nav-{}", page_id.0)))
                     .debug_selector(move || format!("favorite-nav-{}", page_id.0))
@@ -34741,9 +34714,6 @@ impl Render for Workspace {
                             .flex_shrink_0(),
                     )
                     .child(div().flex_1().min_w_0().child(page.title.clone()))
-                    .when(has_board, |row| {
-                        row.child(crate::icons::icon("board", 12., muted.opacity(0.72)))
-                    })
                     .child(
                         row_menu_button(
                             SharedString::from(format!("favorite-row-menu-button-{}", page_id.0)),
@@ -34781,12 +34751,6 @@ impl Render for Workspace {
                     .map(|page| (id, page.title.clone()))
             })
             .map(|(page_id, title)| {
-                let has_board = self
-                    .session
-                    .pages
-                    .iter()
-                    .find(|page| page.id == page_id)
-                    .is_some_and(|page| page.kind.is_board());
                 div()
                     .id(SharedString::from(format!("recent-nav-{}", page_id.0)))
                     .debug_selector(move || format!("recent-nav-{}", page_id.0))
@@ -34826,9 +34790,6 @@ impl Render for Workspace {
                             .flex_shrink_0(),
                     )
                     .child(div().flex_1().min_w_0().child(title))
-                    .when(has_board, |row| {
-                        row.child(crate::icons::icon("board", 12., muted.opacity(0.72)))
-                    })
                     .child(
                         row_menu_button(
                             SharedString::from(format!("recent-row-menu-button-{}", page_id.0)),

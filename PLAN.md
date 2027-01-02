@@ -283,3 +283,9 @@ P5 整理区已新增笔记/任务 JSON 指令面板和行菜单；链接编辑�
 - 真实库清理（已停 0.1.93）：临时维护工具对 board 169“高性价比 画板”：把 8 个绑定空“新节点”页的节点 `unbind_node` 为 label=“新节点”的无页面节点，删除 9 个空页面（172、173、174、175、176、179、180、182 及无节点挂载的空孤儿页 177）；保留页面节点 `hello`（页 181）。重开验证：schema 34；pages **10**（5 模板 + 健身basic 166、钱的作用 167、高性价比 168、高性价比 画板 169、hello 181）；board_nodes **9**（8 个 label=“新节点”无页面 + 1 个绑定 hello）；edges 仍 1；recents 自动为 168,169,166,167。备份副本演练与真实执行一致，临时工具和副本已删除。
 - 验证：GPUI lib 83 全过；bin 串行 **188 项中 187 过 / 1 失败**（仍为既有 `the_rail_handle_survives_the_drag_it_started`）。更新 `a_board_picker_creates_a_node_page_and_rebinds_without_losing_edges`（默认表单是无页面节点，“新建页面并绑定…”后才建页）、`binding_an_existing_page_as_a_node_creates_no_page`；新增 `a_board_node_is_created_without_a_page`（默认提交后页面数不变，节点 label=自由节点、键不在 pages、选择正确、停留在画板、打开页面返回 false）。待提交并随 deploy 发布 0.1.94。
 - 交付：core 提交 `1a78e87` 已推送（quire-core main）；GPUI 功能提交 `734bfad` 已推送（pin core `1a78e87`）；`deploy-workshop` 发布 0.1.94（release 提交 `98f9771`，DPI `PerMonitorV2` PASS，目录 `C:\workshop\quire-gpui-0.1.94\`），快捷方式与 HKCU Run 指向新版；已启动 0.1.94（PID 14996，1536×864 窗口可见、响应），旧实例已退出；部署 exe 与 release 构建 SHA-256 一致（`2EF1AD46…`）。真实库终态：schema 34、10 页、画板 169 下只剩 `hello`（页 181）；9 个画板节点 = 8 个无页面“新节点” + 1 个绑定 hello；1 条连线保留。
+
+### 当前执行记录（2027-01-02，去掉页面列表里的画板标志）
+
+- 用户反馈页面列表里仍能看到画板小图标，认为这类页面级画板标志应早已去掉。处理原则：画板只是一种页面类型，不再在页面条目上打类型徽标。
+- 改动（`src/view.rs`）：侧栏页面树行删除 `page-board-badge-*` 与 board 图标及 `has_board` 变量；收藏、最近行删除 board 图标与对应判断；添加节点拾取器的候选页面行不再显示 board/doc 图标（候选从三元组改二元组）；`a_board_page_opens_as_a_board_and_the_document_has_no_board_switch` 改为断言 `page-board-badge` 不出现。保留：画板工具栏本身的“画板”图标、画板大纲行里的“画板页/页面”小字（属于画板视图内部状态，不是页面列表）。页面本身仍通过 `page.kind` 正常打开为画板。
+- 验证：`cargo check --all-targets` 通过；bin 串行 188 项中 187 过 / 1 失败（仍为既有 `the_rail_handle_survives_the_drag_it_started`）。随 0.1.95 发布。

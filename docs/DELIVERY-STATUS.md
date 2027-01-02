@@ -2306,3 +2306,9 @@
 - 验证：GPUI lib 83 过；bin 串行 188 项中 187 过 / 1 失败（既有 `the_rail_handle_survives_the_drag_it_started`）。更新 `a_board_picker_creates_a_node_page_and_rebinds_without_losing_edges`（默认无页面节点，显式切换才建页）、`binding_an_existing_page_as_a_node_creates_no_page`；新增 `a_board_node_is_created_without_a_page`（页面数不变、节点 label=“自由节点”、键不在 pages、选中正确、停留画板、打开页面失败）。待提交并随 deploy 发布 0.1.94。
 
 - 交付：core `1a78e87` 已推送到 quire-core main；GPUI 功能提交 `734bfad` 已推送（Cargo pin core `1a78e87`）；`deploy-workshop` 发布 0.1.94（release 提交 `98f9771`，DPI `PerMonitorV2` PASS，目录 `C:\workshop\quire-gpui-0.1.94\`），开始菜单/桌面快捷方式与 HKCU Run 指向新版；已启动 0.1.94（PID 14996，窗口 1536×864 可见、响应），旧 0.1.93 已退出；部署 exe 与 release 构建 SHA-256 一致。真实库终态：schema 34、10 页、画板 169 下只剩 `hello`（页 181）；9 个画板节点 = 8 个无页面“新节点” + 1 个绑定 hello；1 条连线保留。
+
+## 2027-01-02：去掉页面列表里的画板标志（0.1.95）
+
+- 用户反馈页面列表里仍看到画板小图标，认为这类页面级标志应该早去掉了。定调：画板只是一种页面类型，页面条目不再打类型徽标。
+- 改动：`src/view.rs` 的侧栏页面树行删除 `page-board-badge-*`/board 图标（及 `has_board`）、收藏行与最近行删除 board 图标与判断；添加节点拾取器候选行不再显示 board/doc 图标（候选元组改为 `(page.id, title)`）；`a_board_page_opens_as_a_board_and_the_document_has_no_board_switch` 改为断言页面行没有 `page-board-badge`。保留画板工具栏自己的“画板”图标与画板大纲行内“画板页/页面”元信息（属画板内部，不是页面列表）；页面仍按 `page.kind` 打开为画板。
+- 验证：`cargo check --all-targets` 通过；GPUI bin 串行 188 项中 187 过 / 1 失败（既有 `the_rail_handle_survives_the_drag_it_started`）。待随 deploy 发布 0.1.95。
