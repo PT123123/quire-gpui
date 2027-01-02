@@ -3635,6 +3635,7 @@ mod view_tests {
                 uuid: uuid.into(),
                 board: "board".into(),
                 page: PageId(page),
+                label: String::new(),
                 shape: BoardShape::Rectangle,
                 col,
                 row,
@@ -3783,11 +3784,11 @@ mod view_tests {
         });
         assert!(picker.0);
         assert_eq!(picker.1, super::BoardPickerMode::Add);
-        // A fresh picker adds existing pages only. The new-page form is a
-        // secondary action and must not be open, nor create anything, by
-        // default.
+        // The default form creates a label-only node. Creating a page is an
+        // explicit switch the user has to make.
+        assert!(window.debug_bounds("board-new-node-row").is_some());
         assert!(
-            window.debug_bounds("board-new-node-row").is_none(),
+            !window.read(|app| workspace.read(app).board_new_page_form_open),
             "the new-page form must start closed"
         );
         let pages_before = window.read(|app| workspace.read(app).session.pages.len());
@@ -3797,8 +3798,8 @@ mod view_tests {
         window.simulate_click(center(toggle), gpui::Modifiers::none());
         window.run_until_parked();
         assert!(
-            window.debug_bounds("board-new-node-row").is_some(),
-            "opening the secondary form reveals the page-title input"
+            window.read(|app| workspace.read(app).board_new_page_form_open),
+            "the toggle switches the form to create a page"
         );
         assert_eq!(
             window.read(|app| workspace.read(app).session.pages.len()),
@@ -3964,9 +3965,9 @@ mod view_tests {
         window.run_until_parked();
         assert!(window.read(|app| workspace.read(app).board_picker_open));
         assert!(
-            window.debug_bounds("board-new-page-toggle-row").is_some()
+            window.debug_bounds("board-new-node-row").is_some()
                 && !window.read(|app| workspace.read(app).board_new_page_form_open),
-            "the picker defaults to existing pages"
+            "the picker defaults to a label-only node form"
         );
         assert_eq!(
             window.read(|app| workspace.read(app).session.pages.len()),
@@ -3995,6 +3996,98 @@ mod view_tests {
         assert!(
             nodes.iter().any(|node| node.page == spare),
             "the existing page became a node"
+        );
+    }
+
+    /// The default "新建节点" makes a board card with its own label and no
+    /// page: the page list and page tree must not gain anything, and the
+    /// card must not navigate anywhere.
+    #[gpui::test]
+    fn a_board_node_is_created_without_a_page(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-board-free-node");
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.add_board_page(None, window, cx));
+        });
+        window.run_until_parked();
+        let (owner, board) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.session.page.id,
+                this.session
+                    .boards
+                    .board_for_page(this.session.page.id)
+                    .unwrap()
+                    .uuid
+                    .clone(),
+            )
+        });
+        let pages_before = window.read(|app| workspace.read(app).session.pages.len());
+        let add = required_bounds(window, "board-add-node");
+        window.simulate_click(center(add), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(
+            !window.read(|app| workspace.read(app).board_new_page_form_open),
+            "the page-creating form is not the default"
+        );
+        let title = "自由节点";
+        window.update(|_, app| {
+            workspace.update(app, |this, cx| {
+                this.board_node_title_draft = title.into();
+                this.board_node_title_input.update(cx, |input, cx| {
+                    input.reset(title.into(), Vec::new(), title.len(), cx)
+                });
+                cx.notify();
+            })
+        });
+        window.run_until_parked();
+        let submit = required_bounds(window, "board-create-node-submit");
+        window.simulate_click(center(submit), gpui::Modifiers::none());
+        window.run_until_parked();
+        let (pages_after, nodes, picker_open, selection, current_page) =
+            window.read(|app| {
+                let this = workspace.read(app);
+                (
+                    this.session.pages.len(),
+                    this.session.boards.board(&board).unwrap().nodes.clone(),
+                    this.board_picker_open,
+                    this.board_selection.clone(),
+                    this.session.page.id,
+                )
+            });
+        assert_eq!(
+            pages_after, pages_before,
+            "creating a node must not create a page"
+        );
+        let node = nodes
+            .iter()
+            .find(|node| node.label == title)
+            .expect("the node carries its own label");
+        assert!(
+            !window.read(|app| {
+                workspace
+                    .read(app)
+                    .session
+                    .pages
+                    .iter()
+                    .any(|page| page.id == node.page)
+            }),
+            "a free node's key is not a page"
+        );
+        assert_eq!(selection, Some(super::BoardSelection::Node(node.page.0)));
+        assert!(!picker_open);
+        assert_eq!(current_page, owner, "creating a node must stay on the board");
+        let opened = window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                (
+                    this.open_board_page(node.page.0, window, cx),
+                    this.session.page.id,
+                )
+            })
+        });
+        assert_eq!(
+            opened,
+            (false, owner),
+            "a free node does not navigate to a page"
         );
     }
 
@@ -12387,7 +12480,7 @@ impl Workspace {
         let board_node_title_input =
             cx.new(|cx| TextInput::new(String::new(), Vec::new(), 13., window, cx));
         board_node_title_input.update(cx, |input, _| {
-            input.placeholder = Some("新页面标题（会创建页面）".into())
+            input.placeholder = Some("节点名称（不需要页面）".into())
         });
         let task_list_name_input =
             cx.new(|cx| TextInput::new(String::new(), Vec::new(), 12., window, cx));
@@ -23058,6 +23151,7 @@ impl Workspace {
         self.board_drag = None;
         self.board_node_title_draft.clear();
         self.board_node_title_input.update(cx, |input, cx| {
+            input.placeholder = Some("节点名称（不需要页面）".into());
             input.reset(String::new(), Vec::new(), 0, cx);
         });
         window.focus(&self.board_node_title_input.read(cx).focus);
@@ -23085,6 +23179,7 @@ impl Workspace {
         self.board_new_page_form_open = false;
         self.board_node_title_draft.clear();
         self.board_node_title_input.update(cx, |input, cx| {
+            input.placeholder = Some("节点名称（不需要页面）".into());
             input.reset(String::new(), Vec::new(), 0, cx);
         });
         window.focus(&self.board_focus);
@@ -23103,6 +23198,19 @@ impl Workspace {
         self.board_new_page_form_open = true;
         self.board_node_title_draft.clear();
         self.board_node_title_input.update(cx, |input, cx| {
+            input.placeholder = Some("新页面标题（会创建页面）".into());
+            input.reset(String::new(), Vec::new(), 0, cx);
+        });
+        window.focus(&self.board_node_title_input.read(cx).focus);
+        cx.notify();
+    }
+    /// Switch the picker's new-node form back to the default: a label-only
+    /// node, no page.
+    fn close_board_new_page_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.board_new_page_form_open = false;
+        self.board_node_title_draft.clear();
+        self.board_node_title_input.update(cx, |input, cx| {
+            input.placeholder = Some("节点名称（不需要页面）".into());
             input.reset(String::new(), Vec::new(), 0, cx);
         });
         window.focus(&self.board_node_title_input.read(cx).focus);
@@ -23112,7 +23220,6 @@ impl Workspace {
         if self.session.page.locked
             || !self.board_picker_open
             || self.board_picker_mode != BoardPickerMode::Add
-            || !self.board_new_page_form_open
         {
             return;
         }
@@ -23120,28 +23227,55 @@ impl Workspace {
         let Some(board) = self.current_board_id() else {
             return;
         };
-        let Some(page) = self
-            .session
-            .create_board_node_page(&board, title, self.board_new_shape)
-        else {
-            self.show_toast("无法新建节点", "只能向未锁定的画板添加页面", cx);
-            return;
+        let (key, label, also_created_page) = if self.board_new_page_form_open {
+            // The user explicitly asked for a page: this is the only path
+            // that creates one.
+            let Some(page) = self
+                .session
+                .create_board_node_page(&board, title, self.board_new_shape)
+            else {
+                self.show_toast("无法新建节点", "只能向未锁定的画板添加页面", cx);
+                return;
+            };
+            let label = self
+                .session
+                .pages
+                .iter()
+                .find(|candidate| candidate.id == page)
+                .map(|candidate| candidate.title.clone())
+                .unwrap_or_else(|| "新节点".to_owned());
+            (page.0, label, true)
+        } else {
+            // The default: a card in the graph with its own label. No page
+            // row is created and the page tree gains nothing.
+            let Some(key) = self
+                .session
+                .board_add_free_node(&board, title, self.board_new_shape)
+            else {
+                self.show_toast("无法新建节点", "只能向未锁定的画板添加节点", cx);
+                return;
+            };
+            let label = self
+                .session
+                .boards
+                .board(&board)
+                .and_then(|board| board.nodes.iter().find(|node| node.page.0 == key.0))
+                .map(|node| node.label.clone())
+                .unwrap_or_else(|| "新节点".to_owned());
+            (key.0, label, false)
         };
-        self.board_selection = Some(BoardSelection::Node(page.0));
+        self.board_selection = Some(BoardSelection::Node(key));
         self.board_connect_from = None;
         self.board_drag = None;
-        let label = self
-            .session
-            .pages
-            .iter()
-            .find(|candidate| candidate.id == page)
-            .map(|candidate| candidate.title.clone())
-            .unwrap_or_else(|| "新节点".to_owned());
         self.close_board_picker(window, cx);
         self.persist_board(window, cx);
         self.show_toast(
             format!("已新建节点「{label}」"),
-            "节点同时是页面目录中的页面",
+            if also_created_page {
+                "已同时创建页面并绑定"
+            } else {
+                "仅添加到画板，未创建页面"
+            },
             cx,
         );
     }
@@ -23246,6 +23380,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let is_free = self
+            .current_board()
+            .and_then(|board| board.nodes.iter().find(|node| node.page.0 == page))
+            .is_some_and(|node| !node.label.is_empty());
+        if is_free {
+            self.show_toast(
+                "这个节点还没有绑定页面",
+                "用“绑定页面”把已有页面关联到节点",
+                cx,
+            );
+            return false;
+        }
         let id = quire_core::core::types::PageId(page);
         if !self
             .session
@@ -32834,11 +32980,16 @@ impl Workspace {
                 let page = node.page.0;
                 let rect = quire_gpui::board::node_rect(node);
                 let is_selected = selected_node == Some(page);
-                let title = page_titles
-                    .get(&page)
-                    .cloned()
-                    .unwrap_or_else(|| "页面已删除".to_owned());
-                let missing = !page_titles.contains_key(&page);
+                let is_free = !node.label.is_empty();
+                let title = if is_free {
+                    node.label.clone()
+                } else {
+                    page_titles
+                        .get(&page)
+                        .cloned()
+                        .unwrap_or_else(|| "页面已删除".to_owned())
+                };
+                let missing = !is_free && !page_titles.contains_key(&page);
                 let label_color = if missing {
                     muted.opacity(0.76)
                 } else {
@@ -32993,7 +33144,7 @@ impl Workspace {
                         div()
                                     .text_size(px(12.))
                                     .text_color(muted)
-                                    .child("选择一个已有页面作为节点；需要新页面时再单独创建。"),
+                                    .child("新建节点只是画板卡片，不会创建页面；也可以绑定已有页面。"),
                     )
                     .child(
                         board_tool_button("board-empty-add", "＋ 新建节点", false, !locked, &p)
@@ -33141,7 +33292,7 @@ impl Workspace {
                                                 .text_size(px(11.))
                                                 .text_color(muted)
                                                 .child(if add_mode {
-                                                    "先选一个已有页面作为节点；需要新页面时再点“新建页面并绑定…”。"
+                                                    "新建节点只会添加画板卡片，不会创建页面；也可以选一个已有页面绑定。"
                                                 } else {
                                                     "节点 UUID、形状、位置和已有连线都会保留。"
                                                 }),
@@ -33168,93 +33319,88 @@ impl Workspace {
                                 ),
                         )
                         .when(add_mode, |card| {
-                            if self.board_new_page_form_open {
-                                card.child(
-                                    div()
-                                        .id("board-new-node-row")
-                                        .debug_selector(|| "board-new-node-row".to_owned())
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(8.))
-                                        .px(px(14.))
-                                        .py(px(10.))
-                                        .border_b_1()
-                                        .border_color(border)
-                                        .child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(muted)
-                                                .child("将新建一个子页面并把它绑定为节点。"),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(8.))
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .h(px(34.))
-                                                        .px(px(10.))
-                                                        .rounded(px(7.))
-                                                        .border_1()
-                                                        .border_color(border)
-                                                        .bg(Palette::color(&p.bg).opacity(0.28))
-                                                        .flex()
-                                                        .items_center()
-                                                        .child(self.board_node_title_input.clone()),
+                            card.child(
+                                div()
+                                    .id("board-new-node-row")
+                                    .debug_selector(|| "board-new-node-row".to_owned())
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.))
+                                    .px(px(14.))
+                                    .py(px(10.))
+                                    .border_b_1()
+                                    .border_color(border)
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(muted)
+                                            .child(if self.board_new_page_form_open {
+                                                "将新建一个子页面并把它绑定为节点。"
+                                            } else {
+                                                "只添加到画板，不会创建页面。"
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .h(px(34.))
+                                                    .px(px(10.))
+                                                    .rounded(px(7.))
+                                                    .border_1()
+                                                    .border_color(border)
+                                                    .bg(Palette::color(&p.bg).opacity(0.28))
+                                                    .flex()
+                                                    .items_center()
+                                                    .child(self.board_node_title_input.clone()),
+                                            )
+                                            .child(
+                                                board_tool_button(
+                                                    "board-create-node-submit",
+                                                    if self.board_new_page_form_open {
+                                                        "创建页面并绑定"
+                                                    } else {
+                                                        "新建节点"
+                                                    },
+                                                    false,
+                                                    !locked,
+                                                    &p,
                                                 )
-                                                .child(
-                                                    board_tool_button(
-                                                        "board-create-node-submit",
-                                                        "创建页面并绑定",
-                                                        false,
-                                                        !locked,
-                                                        &p,
-                                                    )
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            this.create_board_node_from_draft(window, cx)
-                                                        },
-                                                    )),
-                                                ),
-                                        ),
-                                )
-                            } else {
-                                card.child(
-                                    div()
-                                        .id("board-new-page-toggle-row")
-                                        .debug_selector(|| "board-new-page-toggle-row".to_owned())
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.))
-                                        .px(px(14.))
-                                        .py(px(10.))
-                                        .border_b_1()
-                                        .border_color(border)
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(px(12.))
-                                                .text_color(muted)
-                                                .child("默认只添加已有页面，不会自动创建新页面。"),
-                                        )
-                                        .child(
+                                                .on_click(cx.listener(
+                                                    |this, _, window, cx| {
+                                                        this.create_board_node_from_draft(window, cx)
+                                                    },
+                                                )),
+                                            ),
+                                    )
+                                    .child(
+                                        div().flex().child(
                                             board_tool_button(
                                                 "board-new-page-toggle",
-                                                "新建页面并绑定…",
+                                                if self.board_new_page_form_open {
+                                                    "改为仅新建节点"
+                                                } else {
+                                                    "新建页面并绑定…"
+                                                },
                                                 false,
                                                 !locked,
                                                 &p,
                                             )
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_board_new_page_form(window, cx)
+                                                if this.board_new_page_form_open {
+                                                    this.close_board_new_page_form(window, cx);
+                                                } else {
+                                                    this.open_board_new_page_form(window, cx);
+                                                }
                                             })),
                                         ),
-                                )
-                            }
+                                    ),
+                            )
                         })
                         .child(
                             div()
@@ -33282,11 +33428,16 @@ impl Workspace {
                     let page = node.page;
                     let page_number = page.0;
                     let selected = selected_node == Some(page_number);
-                    let missing = !page_titles.contains_key(&page_number);
-                    let title = page_titles
-                        .get(&page_number)
-                        .cloned()
-                        .unwrap_or_else(|| "页面已删除".to_owned());
+                    let is_free = !node.label.is_empty();
+                    let missing = !is_free && !page_titles.contains_key(&page_number);
+                    let title = if is_free {
+                        node.label.clone()
+                    } else {
+                        page_titles
+                            .get(&page_number)
+                            .cloned()
+                            .unwrap_or_else(|| "页面已删除".to_owned())
+                    };
                     let has_board = self
                         .session
                         .pages

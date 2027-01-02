@@ -159,6 +159,7 @@ mod tests {
             uuid: uuid.into(),
             board: "board".into(),
             page: quire_core::core::PageId(page),
+            label: String::new(),
             shape,
             col,
             row,

@@ -4706,6 +4706,39 @@ impl Session {
         true
     }
 
+    /// Add a node that is only a card in the graph: it gets its own label and
+    /// a synthetic page key, and no row is created in `pages`. Returns that
+    /// key so the shell can select the new node.
+    pub fn board_add_free_node(
+        &mut self,
+        board: &str,
+        label: String,
+        shape: quire_core::core::board::BoardShape,
+    ) -> Option<PageId> {
+        let changes = self
+            .boards
+            .add_free_node(board, &label, shape, None, board_now_millis())?;
+        let key = match changes.as_slice() {
+            [quire_core::core::persistence::Change::BoardNodeSet(node)] => node.page,
+            _ => return None,
+        };
+        self.persistence.record(changes);
+        Some(key)
+    }
+
+    /// Detach a node from its page, keeping the node, its edges and its slot;
+    /// the page itself is left for the caller to delete or keep.
+    pub fn board_unbind_node(&mut self, board: &str, node: &str, label: &str) -> bool {
+        let Some(changes) = self
+            .boards
+            .unbind_node(board, node, label, board_now_millis())
+        else {
+            return false;
+        };
+        self.persistence.record(changes);
+        true
+    }
+
     /// Create a new child page under the board's owner and add it as a node,
     /// without leaving the board. One gesture makes both the page and its
     /// graph membership, so a new node is immediately a full page in the
