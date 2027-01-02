@@ -2315,9 +2315,11 @@
 
 - 交付：功能提交 `09e0b62` 已推送；`deploy-workshop` 发布 0.1.95（release 提交 `a4404f6`，DPI `PerMonitorV2` PASS，目录 `C:\workshop\quire-gpui-0.1.95\`），快捷方式与 HKCU Run 指向新版；已启动 0.1.95（PID 40468，窗口 1536×864 可见、响应），旧 0.1.94 已退出；部署 exe 与 release 构建 SHA-256 一致。
 
-## 2027-01-02：全量浮层阴影审计（0.1.96）
+## 2027-01-02：全量浮层阴影审计（0.1.97）
 
 - 用户要求所有浮层（点名搜索弹窗）像菜单一样带阴影，并全面检查。
 - 审计结果：已带 `popover_shadow` 的包括共享 `menu_panel`（文档/块/颜色/排序/页面上下文/固定侧栏/整理器上下文/斜杠/@ 菜单）、命令面板、页面设置与视图/复制/导出子菜单、添加节点选择器、链接数据库对话框、数据库行下拉（选择/关联/文件/看板/日历/时间线/属性）、版本历史、批量指令、新建笔记捕获、启动/快照通知、根 toast、速记发送 toast、侧栏抽屉、整理器 FAB。遗漏两处：`page-search-panel`（页面搜索弹窗）与 `page-icon-popover`（页面图标选择器）无阴影，已分别加 `.shadow(popover_shadow(&p))`。
 - 不适用：整理器笔记详情是停靠内嵌面板；数据库分组/筛选/列选择器是块内展开区；ChromeTooltip 是独立 tooltip 小窗；速记是独立窗口由 DWM 投影；页面反链面板是页内面板；窗口外框由 DWM 圆角/阴影。
-- 验证：`cargo check --all-targets` 通过；`search` 过滤的 5 个 GPUI 测试全过。待随 0.1.96 发布。
+- 验证：`cargo check --all-targets` 通过；`search` 过滤的 5 个 GPUI 测试全过。待随 0.1.97 发布。
+
+- 交付：功能提交 `c729859` 已推送；发布 0.1.97（release 提交 `d4290ed`，DPI `PerMonitorV2` PASS，目录 `C:\workshop\quire-gpui-0.1.97\`）；已启动 0.1.97（PID 41680，窗口 1536×864 可见、响应），旧实例退出；部署 exe 与 release 构建 SHA-256 一致。

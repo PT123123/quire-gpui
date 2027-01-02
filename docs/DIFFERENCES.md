@@ -645,4 +645,4 @@
 
 - 旧行为：页面搜索弹窗 `page-search-panel`（Ctrl+P/侧栏搜索打开，620pt 圆角 elevated 面板）与页面设置里的 `page-icon-popover`（224pt 图标网格）只有 1pt 边框，没有投影，在 elevated 背景上像一块平贴的矩形；其余浮层早已用 `popover_shadow`。
 - 新行为：两处都加 `.shadow(popover_shadow(&p))`，与共享菜单使用同一套深浅主题落影。全量审计后其余浮层（menu_panel 系列、命令面板、子菜单、添加节点选择器、链接数据库对话框、数据库下拉、版本历史、批量指令、笔记捕获、通知/toast、侧栏抽屉、整理器 FAB）已带阴影；停靠面板、块内展开区、独立 tooltip/速记窗口不套用。
-- 验收：`cargo check --all-targets` 通过；`search` 过滤的 5 个 GPUI 测试全过。待发布 0.1.96。
+- 验收：`cargo check --all-targets` 通过；`search` 过滤的 5 个 GPUI 测试全过。已随 0.1.97 发布（功能提交 `c729859`）。
