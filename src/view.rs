@@ -36,6 +36,35 @@ const MOTION_HOVER: Duration = Duration::from_millis(120);
 const MOTION_HOVER_SETTLE: Duration = Duration::from_millis(140);
 const SIDEBAR_MIN_WIDTH: f32 = 200.;
 const SIDEBAR_MAX_WIDTH: f32 = 480.;
+const SIDEBAR_DEFAULT_WIDTH: f32 = 256.;
+
+// The spacing scale. Page-level layout stays on the 8pt multiples; 4pt is the
+// half-step for in-component details only (icon-to-label gaps, badges, inner
+// padding). Every margin/padding/gap added by the shell and the reading view
+// comes from these tokens, so a new value is a deliberate scale decision
+// instead of a hand-tuned one.
+const SPACE_1: f32 = 4.;
+const SPACE_2: f32 = 8.;
+const SPACE_3: f32 = 12.;
+const SPACE_4: f32 = 16.;
+#[allow(dead_code)] // part of the published scale; reserved for 20pt paragraph gaps
+const SPACE_5: f32 = 20.;
+const SPACE_6: f32 = 24.;
+const SPACE_8: f32 = 32.;
+const SPACE_12: f32 = 48.;
+#[allow(dead_code)] // part of the published scale; reserved for 64pt section gaps
+const SPACE_16: f32 = 64.;
+
+// Type scale, (font size, line height). Line boxes are absolute pixels, not a
+// ratio: 16/26 for Chinese body copy at roughly 1.6, 24/32 for H2, 40/48 for
+// H1. UI labels use the small end (Xs for group captions, Sm for controls).
+const TYPE_XS: (f32, f32) = (12., 16.);
+const TYPE_SM: (f32, f32) = (14., 20.);
+const TYPE_BASE: (f32, f32) = (16., 26.);
+const TYPE_CODE: (f32, f32) = (14., 20.);
+const TYPE_LG: (f32, f32) = (20., 30.);
+const TYPE_H2: (f32, f32) = (24., 32.);
+const TYPE_H1: (f32, f32) = (40., 48.);
 
 /// How long a receipt stays up.
 ///
@@ -349,7 +378,12 @@ impl Render for EditorBlockDragPreview {
                 .border_1()
                 .border_color(self.border)
                 .bg(self.background)
-                .shadow_lg()
+                .shadow(vec![BoxShadow {
+                    color: Palette::color("#000000").opacity(0.45),
+                    offset: point(px(0.), px(12.)),
+                    blur_radius: px(28.),
+                    spread_radius: px(-4.),
+                }])
                 .child(rail_button(18., muted).child(crate::icons::icon(
                     "grip-vertical",
                     12.,
@@ -844,26 +878,28 @@ fn board_shape_label(shape: BoardShape) -> &'static str {
     }
 }
 
-// Quiet.md 0.2.20's shared popover: a 256 wide document/editor menu, a 224 wide
-// sidebar-row menu, 32 tall rows at 14/20 typography, p-1 (4) around the rows,
-// 4 corner on a row and 8 on the surface. The old GPUI numbers were 252/38,
-// 13.5 text, 8 padding, 2 gaps and 14/9 radii — visibly heavier than the
-// reference even though the colours were similar.
+// Shared popover geometry from the spacing scale: 256/224 wide surfaces,
+// 36pt rows at 14/20 typography, 12pt horizontal padding, 8pt corner on both
+// rows and surface, 8pt panel padding, and 8pt above/below every rule.
 const MENU_WIDTH: f32 = 256.;
 const MENU_WIDTH_SM: f32 = 224.;
-const MENU_ROW_HEIGHT: f32 = 32.;
-const MENU_PANEL_PADDING: f32 = 4.;
+const MENU_ROW_HEIGHT: f32 = 36.;
+const MENU_ROW_PADDING: f32 = SPACE_3;
+const MENU_PANEL_PADDING: f32 = SPACE_2;
+const MENU_RADIUS: f32 = SPACE_2;
 const MENU_GAP: f32 = 0.;
-const MENU_RULE_HEIGHT: f32 = 8.5;
-/// Quiet's desktop header: a 40pt drag strip with 32pt ghost actions, 18pt
-/// left inset, and the native caption buttons reserved on the right (163pt:
-/// the divider plus three 32pt buttons with their outer hit padding). The
-/// header carries no bottom rule; the page begins directly below it.
-const HEADER_HEIGHT: f32 = 40.;
-const HEADER_ACTION_SIZE: f32 = 32.;
-const HEADER_ACTION_GAP: f32 = 2.;
-const HEADER_INSET_LEFT: f32 = 18.;
-const WINDOW_CONTROLS_WIDTH: f32 = 163.;
+/// 0.5pt hairline with 8pt of air above and below it.
+const MENU_RULE_HEIGHT: f32 = 0.5 + SPACE_2 * 2.;
+/// The desktop header: a 56pt drag strip with 36pt ghost actions, a 16pt left
+/// inset, and the native caption buttons reserved on the right (the divider
+/// plus three 36pt buttons with their outer hit padding). The header carries
+/// no bottom rule.
+const HEADER_HEIGHT: f32 = 56.;
+const HEADER_ACTION_SIZE: f32 = 36.;
+const HEADER_ACTION_GAP: f32 = SPACE_2;
+const HEADER_INSET_LEFT: f32 = SPACE_4;
+const WINDOW_CONTROLS_WIDTH: f32 =
+    SPACE_3 + 1. + SPACE_3 + (HEADER_ACTION_SIZE + SPACE_2 * 2.) * 3. /* 181 */;
 /// Submenus of the document menu are the roomy 288pt popovers; the short
 /// copy/export lists keep the 224pt row-menu width.
 const DOC_SUBMENU_WIDTH: f32 = 288.;
@@ -872,7 +908,7 @@ const DOC_MENU_SUB_OFFSET: f32 = 4.;
 /// Document widths behind the page-setup cards. `full_width` remains the
 /// core-owned field; the intermediate width is a shell-local preference, so a
 /// page set to 全宽 on another device still opens there as 全宽.
-const DOC_WIDTH_STANDARD: f32 = 760.;
+const DOC_WIDTH_STANDARD: f32 = 720.;
 const DOC_WIDTH_WIDE: f32 = 920.;
 const DOC_WIDTH_FULL: f32 = 1120.;
 
@@ -976,17 +1012,58 @@ const PAGE_CONTEXT_ACTION_ORDER: [usize; 11] = [0, 1, 10, 2, 3, 4, 5, 6, 7, 8, 9
 /// elevated card, inset pill rows with a leading glyph, hairline rules and a
 /// red destructive row — the look of the reference menus. `px()` already
 /// applies the app zoom, so these are 100% values.
+///
+/// GPUI's `shadow_lg` is Tailwind's 10%-black, short drop; on the dark
+/// palette it all but disappears. Quiet's popover is a deep soft drop instead
+/// (dark: black 60%, 12/32 blur, -8 spread; light: 14%, 8/24, -6; plus a
+/// second closer contact shadow). Use that drop for every floating surface so
+/// menus read as raised, not as flat outlined rectangles.
+fn popover_shadow(palette: &Palette) -> Vec<BoxShadow> {
+    let ink = Palette::color("#000000");
+    if palette.light {
+        vec![
+            BoxShadow {
+                color: ink.opacity(0.14),
+                offset: point(px(0.), px(8.)),
+                blur_radius: px(24.),
+                spread_radius: px(-6.),
+            },
+            BoxShadow {
+                color: ink.opacity(0.06),
+                offset: point(px(0.), px(2.)),
+                blur_radius: px(6.),
+                spread_radius: px(-2.),
+            },
+        ]
+    } else {
+        vec![
+            BoxShadow {
+                color: ink.opacity(0.60),
+                offset: point(px(0.), px(12.)),
+                blur_radius: px(32.),
+                spread_radius: px(-8.),
+            },
+            BoxShadow {
+                color: ink.opacity(0.35),
+                offset: point(px(0.), px(4.)),
+                blur_radius: px(10.),
+                spread_radius: px(-4.),
+            },
+        ]
+    }
+}
+
 fn menu_panel(palette: &Palette) -> Div {
     div()
         .p(px(MENU_PANEL_PADDING))
         .flex()
         .flex_col()
         .gap(px(MENU_GAP))
-        .rounded(px(8.))
+        .rounded(px(MENU_RADIUS))
         .border_1()
         .border_color(Palette::color(&palette.border))
         .bg(Palette::color(&palette.elevated))
-        .shadow_lg()
+        .shadow(popover_shadow(palette))
 }
 
 /// Height of a fully visible menu, including the panel padding and every
@@ -1129,11 +1206,11 @@ fn menu_row(selected: bool, danger: bool, palette: &Palette) -> Div {
     div()
         .w_full()
         .h(px(MENU_ROW_HEIGHT))
-        .px(px(8.))
+        .px(px(MENU_ROW_PADDING))
         .flex()
         .items_center()
-        .gap(px(8.))
-        .rounded(px(4.))
+        .gap(px(SPACE_2))
+        .rounded(px(MENU_RADIUS))
         .cursor_pointer()
         .text_size(px(14.))
         .line_height(px(20.))
@@ -1336,8 +1413,8 @@ fn elevated_for_page_card(palette: &Palette) -> Hsla {
 fn menu_rule(palette: &Palette) -> Div {
     div()
         .h(px(0.5))
-        .mx(px(8.))
-        .my(px(4.))
+        .mx(px(MENU_ROW_PADDING))
+        .my(px(SPACE_2))
         .bg(Palette::color(&palette.border))
 }
 
@@ -1353,13 +1430,13 @@ fn row_menu_button(id: impl Into<SharedString>, visible: bool, palette: &Palette
     div()
         .id(id)
         .debug_selector(move || debug_id.to_string())
-        .w(px(26.))
-        .h(px(26.))
+        .w(px(SPACE_6))
+        .h(px(SPACE_6))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.))
+        .rounded(px(SPACE_2))
         .cursor_pointer()
         .opacity(if visible { 1. } else { 0. })
         .hover(move |button| button.bg(hover))
@@ -2163,11 +2240,32 @@ fn gallery_columns_for_width(width: f32) -> usize {
 }
 
 fn centered_document_column(width: Pixels, content: impl IntoElement) -> impl IntoElement {
+    // The scroll list paints under a rectangular content mask, so anything
+    // absolutely positioned left of a full-width row is cut off. Reserve the
+    // rail lane inside the centred column itself: the text keeps its authored
+    // width, while the handle gets a real 44pt gutter that is inside the list
+    // for standard, wide, full and windowed layouts alike.
     div()
         .w_full()
         .flex()
         .justify_center()
-        .child(div().w_full().max_w(width).child(content))
+        .child(
+            div()
+                .w_full()
+                .max_w(width + px(BLOCK_RAIL_LANE))
+                .pl(px(BLOCK_RAIL_LANE))
+                .child(content),
+        )
+}
+
+/// Left edge of the document text inside the reading area: the list's 48pt
+/// side inset, the rail lane, and the centring slack of
+/// `centered_document_column`. The title bar's route uses the same x so the
+/// page title and the copy open on one vertical reading line.
+fn document_text_left(content_width: f32, column_width: f32) -> f32 {
+    let inner = (content_width - SPACE_12 * 2.).max(0.);
+    let centered = (inner - (column_width + BLOCK_RAIL_LANE)).max(0.) / 2.;
+    SPACE_12 + BLOCK_RAIL_LANE + centered
 }
 
 /// One cell of Quiet's outline `block_handle` (26 tall, 24 for the type glyph
@@ -2184,35 +2282,38 @@ fn rail_button(width: f32, muted: Hsla) -> Div {
         .text_color(muted)
 }
 
-/// Quiet's `theme::heading_metrics`: the space above and below each
-/// heading, in points. The numbers hang off the theme, so a theme change
-/// moves them with it.
+/// The reading scale's heading rhythm: H1 opens a 48pt section and sits 32pt
+/// over the copy below it; H2 opens 48pt and closes with 16pt; H3 opens 32pt
+/// and closes with 12pt.
 fn heading_margins(kind: BlockKind) -> (f32, f32) {
     match kind {
-        BlockKind::Heading1 => (48., 16.),
-        BlockKind::Heading2 => (36., 16.),
-        BlockKind::Heading3 => (28., 12.),
-        _ => (13., 13.),
+        BlockKind::Heading1 => (SPACE_12, SPACE_8),
+        BlockKind::Heading2 => (SPACE_12, SPACE_4),
+        BlockKind::Heading3 => (SPACE_8, SPACE_3),
+        _ => (SPACE_4, SPACE_6),
     }
 }
 
-/// Quiet's `editor::render::margins`: the space a block takes above and
-/// below itself. A heading keeps its own, a decorated block (code, an
-/// outdented callout) keeps a little more air than text, and a table
-/// keeps the theme's 16.
+/// The space a block takes above and below itself. Paragraphs are 24pt apart
+/// (16 above, 24 below: with margin collapsing the larger wins), list items
+/// stay tight at 8pt so a list reads as one group, and decorated blocks keep
+/// a 16pt frame. Headings use their own rhythm.
 fn block_margins(kind: BlockKind) -> (f32, f32) {
     match kind {
         BlockKind::Heading1 | BlockKind::Heading2 | BlockKind::Heading3 => heading_margins(kind),
-        BlockKind::Code | BlockKind::Callout => (16., 16.),
-        BlockKind::Table => (16., 16.),
-        _ => (13., 13.),
+        BlockKind::Code | BlockKind::Callout => (SPACE_4, SPACE_4),
+        BlockKind::Table => (SPACE_4, SPACE_4),
+        BlockKind::Bullet
+        | BlockKind::Numbered
+        | BlockKind::Todo
+        | BlockKind::Toggle => (SPACE_2, SPACE_2),
+        _ => (SPACE_4, SPACE_6),
     }
 }
 
-/// Quiet's `editor::render::visible_with_gaps`: the space above a block,
-/// with its neighbour's bottom margin and its own top margin collapsed
-/// into the larger of the two. Two paragraphs sit 13pt apart; a heading
-/// opens its own 48pt without the paragraph under it inheriting it.
+/// The space above a block, with its neighbour's bottom margin and its own
+/// top margin collapsed into the larger of the two. Two paragraphs sit 24pt
+/// apart; an H2 opens its own 48pt above it and keeps only 16pt below.
 ///
 /// The first block of a list has no neighbour to collapse with, so it gets
 /// nothing: its own top margin collapses with the page's, as CSS does.
@@ -2227,10 +2328,9 @@ fn collapsed_gap_above(previous: Option<BlockKind>, kind: BlockKind) -> f32 {
     }
 }
 
-/// Quiet's `editor::render::children_of`: the wrapper around a block's
-/// children carries the theme's block gap, so the first child opens 13pt
-/// below its parent even though it has no sibling to collapse with.
-const CHILD_GAP: f32 = 13.;
+/// The wrapper around a block's children: the first child opens 8pt below its
+/// parent even though it has no sibling to collapse with (in-group spacing).
+const CHILD_GAP: f32 = SPACE_2;
 
 /// The room under a block's text that a click can still land in. Quiet
 /// has no such room — its text owns the whole block — but a caret placed
@@ -2238,6 +2338,39 @@ const CHILD_GAP: f32 = 13.;
 /// margin is measured from one text's edge to the next, so the padding
 /// comes out of the margin that follows it.
 const BLOCK_ROW_PAD: f32 = 4.;
+/// The one quiet lane to the left of every document row. The handle is 42pt
+/// wide plus its hairline rim, so 44pt lets it sit flush against the text
+/// without leaving the scroll viewport (whose paint mask clips horizontally).
+const BLOCK_RAIL_LANE: f32 = 44.;
+/// 26pt rail buttons plus the handle's 1pt top and bottom rim.
+const BLOCK_RAIL_OUTER_HEIGHT: f32 = 28.;
+
+/// The authored line box a block's first line is drawn in. Keep this in step
+/// with `ensure_block_input`: the rail is centred on this box, not on the row,
+/// whose top padding includes the collapsed margin above a heading.
+fn block_line_height(kind: BlockKind, small_text: bool) -> f32 {
+    match kind {
+        BlockKind::Heading1 => TYPE_H1.1,
+        BlockKind::Heading2 => TYPE_H2.1,
+        BlockKind::Heading3 => TYPE_LG.1,
+        BlockKind::Code => TYPE_CODE.1,
+        _ if small_text => TYPE_SM.1,
+        _ => TYPE_BASE.1,
+    }
+}
+
+/// Where the handle's top goes inside a document row, so its 26pt body is
+/// centred on the first line of the block. Most rows draw their content after
+/// `gap_above`; code and callout rows replace that top padding with their own
+/// card padding (6 / 12), which is what their first line actually uses.
+fn block_rail_top(kind: BlockKind, small_text: bool, gap_above: f32) -> f32 {
+    let content_top = match kind {
+        BlockKind::Code => 6.,
+        BlockKind::Callout => 12.,
+        _ => gap_above,
+    };
+    content_top + (block_line_height(kind, small_text) - BLOCK_RAIL_OUTER_HEIGHT) / 2.
+}
 
 /// CSS `ease` (`cubic-bezier(.25, .1, .25, 1)`), Quiet's `design::motion::ease`.
 /// The rail and floating layers use it so chrome feels like it was already
@@ -4297,8 +4430,8 @@ mod view_tests {
             .debug_bounds(static_selector(format!("favorite-nav-{}", favorite_id.0)))
             .expect("an expanded favourites group must lay its row out");
         assert!(
-            (f32::from(favorite.size.height) - 26.).abs() < 0.5,
-            "the favourite row must keep its 26pt row height: {}",
+            (f32::from(favorite.size.height) - 32.).abs() < 0.5,
+            "the favourite row must keep its 32pt row height: {}",
             f32::from(favorite.size.height)
         );
         let header = window
@@ -5233,13 +5366,120 @@ mod view_tests {
     }
 
     #[test]
-    fn menu_metrics_follow_quiets_current_popover() {
+    fn menu_metrics_follow_the_spacing_scale() {
         assert_eq!(super::MENU_WIDTH, 256.);
         assert_eq!(super::MENU_WIDTH_SM, 224.);
-        assert_eq!(super::MENU_ROW_HEIGHT, 32.);
-        assert_eq!(super::MENU_PANEL_PADDING, 4.);
+        assert_eq!(super::MENU_ROW_HEIGHT, 36.);
+        assert_eq!(super::MENU_PANEL_PADDING, 8.);
+        assert_eq!(super::MENU_ROW_PADDING, 12.);
+        assert_eq!(super::MENU_RADIUS, 8.);
         assert_eq!(super::MENU_GAP, 0.);
-        assert_eq!(super::menu_height(4, 1), 144.5);
+        assert_eq!(super::MENU_RULE_HEIGHT, 16.5);
+        assert_eq!(super::menu_height(4, 1), 176.5);
+        let dark = super::popover_shadow(&super::Palette::load("midnight"));
+        assert_eq!(dark.len(), 2, "the dark popover gets a drop plus a contact shadow");
+        assert!(
+            dark[0].color.a > 0.5 && dark[0].blur_radius == px(32.),
+            "Quiet's dark popover drop is 60% black, 32pt blur, not the vague 10% Tailwind lg"
+        );
+        assert_eq!(dark[0].spread_radius, px(-8.));
+        let light = super::popover_shadow(&super::Palette::load("light"));
+        assert!(
+            light[0].color.a <= 0.15 && light[0].blur_radius == px(24.),
+            "the light theme keeps the quieter 14% / 24pt drop"
+        );
+    }
+
+    /// The shell's shared tokens and the geometry they produce: a 256pt
+    /// sidebar with 12pt insets, 32pt rows 8pt apart under a 56pt header, and
+    /// a 720pt reading column whose title and first block open on one edge.
+    #[gpui::test]
+    fn the_shell_follows_the_spacing_scale(cx: &mut TestAppContext) {
+        assert_eq!(super::SIDEBAR_DEFAULT_WIDTH, 256.);
+        assert_eq!(super::DOC_WIDTH_STANDARD, 720.);
+        assert_eq!(super::HEADER_HEIGHT, 56.);
+        assert_eq!(super::HEADER_ACTION_SIZE, 36.);
+        assert_eq!(super::SPACE_1, 4.);
+        assert_eq!(super::SPACE_2, 8.);
+        assert_eq!(super::SPACE_3, 12.);
+        assert_eq!(super::SPACE_4, 16.);
+        assert_eq!(super::SPACE_5, 20.);
+        assert_eq!(super::SPACE_6, 24.);
+        assert_eq!(super::SPACE_8, 32.);
+        assert_eq!(super::SPACE_12, 48.);
+        assert_eq!(super::SPACE_16, 64.);
+        // Every page-level step except the 4pt half-step is a multiple of 8.
+        for step in [
+            super::SPACE_2,
+            super::SPACE_3,
+            super::SPACE_4,
+            super::SPACE_5,
+            super::SPACE_6,
+            super::SPACE_8,
+            super::SPACE_12,
+            super::SPACE_16,
+        ] {
+            assert_eq!(step % 4., 0., "{step} is on the 4pt grid");
+        }
+        // document_text_left matches the 720pt column: 48 inset + 44 lane +
+        // centring slack (1200 content − 96 − (720 + 44)) / 2.
+        assert_eq!(super::document_text_left(1200., 720.), 262.);
+        // Narrower than the column: only the inset and lane remain.
+        assert_eq!(super::document_text_left(768., 720.), 92.);
+
+        let scratch = quire_core::testing::ScratchDir::new("gpui-shell-scale");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        let sidebar = window
+            .debug_bounds("sidebar-panel")
+            .expect("the sidebar is laid out");
+        assert_eq!(f32::from(sidebar.size.width), 256., "default sidebar is 256pt");
+        let notes = window
+            .debug_bounds("sidebar-organizer-notes")
+            .expect("the notes row is laid out");
+        let tasks = window
+            .debug_bounds("sidebar-organizer-tasks")
+            .expect("the tasks row is laid out");
+        let header = window
+            .debug_bounds("sidebar-workspace-header")
+            .expect("the sidebar header is laid out");
+        assert_eq!(f32::from(notes.size.height), 32., "sidebar rows are 32pt");
+        assert_eq!(
+            f32::from(notes.origin.x - sidebar.origin.x),
+            12.,
+            "the sidebar inset is 12pt"
+        );
+        assert_eq!(f32::from(header.size.height), 56., "the header row is 56pt");
+        assert_eq!(
+            f32::from(tasks.origin.y - notes.origin.y),
+            40.,
+            "items in a group are 32pt tall and 8pt apart"
+        );
+        let bar = window
+            .debug_bounds("content-navigation")
+            .expect("the content bar is laid out");
+        assert_eq!(f32::from(bar.size.height), 56., "the top bar is 56pt");
+
+        // Title and first body block share one left edge.
+        let first_block = window.read(|app| workspace.read(app).session.blocks()[0].id);
+        let row = window
+            .debug_bounds(static_selector(format!("doc-row-{first_block:?}")))
+            .expect("the first block row is painted");
+        let title_left = window
+            .read(|app| {
+                workspace
+                    .read(app)
+                    .title_input
+                    .read(app)
+                    .bounds()
+                    .map(|bounds| bounds.origin.x)
+            })
+            .expect("the title is painted");
+        assert_eq!(
+            title_left, row.origin.x,
+            "the page title and the first block open on one left edge"
+        );
     }
 
     #[gpui::test]
@@ -5271,8 +5511,8 @@ mod view_tests {
             ),
         );
         assert!(
-            (f32::from(convert.size.height) - 32.).abs() < 0.5,
-            "menu rows are 32pt, not 38pt: {convert:?}"
+            (f32::from(convert.size.height) - 36.).abs() < 0.5,
+            "menu rows are 36pt: {convert:?}"
         );
         assert!(
             window
@@ -5317,8 +5557,8 @@ mod view_tests {
             "the document menu keeps Quiet's 256pt width, got {menu:?}"
         );
         assert!(
-            (f32::from(menu.origin.y) - 40.).abs() < 0.5,
-            "the menu hangs 4pt below the 32pt button in the 40pt header"
+            (f32::from(menu.origin.y) - 64.).abs() < 0.5,
+            "the menu hangs 8pt below the 56pt header"
         );
         assert!(
             (f32::from(menu.origin.x + menu.size.width) - f32::from(toggle.origin.x + toggle.size.width))
@@ -5343,8 +5583,8 @@ mod view_tests {
         ] {
             let row = required_bounds(window, selector);
             assert!(
-                (f32::from(row.size.height) - 32.).abs() < 0.5,
-                "{selector} must use the shared 32pt Quiet row"
+                (f32::from(row.size.height) - 36.).abs() < 0.5,
+                "{selector} must use the shared 36pt menu row"
             );
         }
         assert!(
@@ -5388,8 +5628,8 @@ mod view_tests {
         for selector in ["page-icon-picker", "page-cover-picker"] {
             let row = required_bounds(window, selector);
             assert!(
-                (f32::from(row.size.height) - 32.).abs() < 0.5,
-                "{selector} stays a 32pt menu row inside the flyout"
+                (f32::from(row.size.height) - 36.).abs() < 0.5,
+                "{selector} stays a 36pt menu row inside the flyout"
             );
         }
         assert!(
@@ -5438,7 +5678,7 @@ mod view_tests {
             let this = workspace.read(app);
             this.page_width_mode() == super::PageWidthMode::Standard
                 && !this.session.page.full_width
-                && this.document_column_width() == 760.
+                && this.document_column_width() == 720.
         }));
 
         // Clicking a sibling opener while a flyout is open swaps the flyout
@@ -5460,8 +5700,8 @@ mod view_tests {
         ] {
             let row = required_bounds(window, selector);
             assert!(
-                (f32::from(row.size.height) - 32.).abs() < 0.5,
-                "{selector} is a 32pt row in the 视图 flyout"
+                (f32::from(row.size.height) - 36.).abs() < 0.5,
+                "{selector} is a 36pt row in the 视图 flyout"
             );
         }
         let before_small = window.read(|app| workspace.read(app).session.page.small_text);
@@ -5594,8 +5834,8 @@ mod view_tests {
         ] {
             let row = required_bounds(window, selector);
             assert!(
-                (f32::from(row.size.height) - 32.).abs() < 0.5,
-                "{selector} must use the shared 32pt Quiet row"
+                (f32::from(row.size.height) - 36.).abs() < 0.5,
+                "{selector} must use the shared 36pt menu row"
             );
         }
         let content_sort = required_bounds(window, "organizer-sort-note-content");
@@ -5807,7 +6047,11 @@ mod view_tests {
         let bounds = cx
             .debug_bounds("document-column-content")
             .expect("document content should have been laid out");
-        assert_eq!(bounds.origin.x, px(132.));
+        assert_eq!(
+            bounds.origin.x,
+            px(154.),
+            "the 44pt rail lane is part of the centred column: (1024 - (760 + 44)) / 2 + 44"
+        );
         assert_eq!(bounds.size.width, px(760.));
     }
 
@@ -5964,43 +6208,48 @@ mod view_tests {
         );
     }
 
-    /// Quiet's `theme::heading_metrics` and `BODY_SIZE`: the sizes and line
-    /// boxes the document is set in. A heading's line box is a third tighter
-    /// than the body's, so these cannot be one ratio.
+    /// The reading scale: heading rhythm and the paragraph/list split between
+    /// groups.
     #[test]
-    fn the_typography_is_quiets_scale() {
-        assert_eq!(heading_margins(BlockKind::Heading1), (48., 16.));
-        assert_eq!(heading_margins(BlockKind::Heading2), (36., 16.));
-        assert_eq!(heading_margins(BlockKind::Heading3), (28., 12.));
-        // A decorated block keeps a little more air than text; a table
-        // keeps the theme's 16.
+    fn the_typography_follows_the_reading_scale() {
+        assert_eq!(heading_margins(BlockKind::Heading1), (48., 32.));
+        assert_eq!(heading_margins(BlockKind::Heading2), (48., 16.));
+        assert_eq!(heading_margins(BlockKind::Heading3), (32., 12.));
+        // A decorated block keeps a 16pt frame; a table keeps the same.
         assert_eq!(block_margins(BlockKind::Code), (16., 16.));
         assert_eq!(block_margins(BlockKind::Callout), (16., 16.));
         assert_eq!(block_margins(BlockKind::Table), (16., 16.));
-        assert_eq!(block_margins(BlockKind::Paragraph), (13., 13.));
+        // Paragraphs are 24pt apart under margin collapsing; list items are
+        // one tight group at 8pt.
+        assert_eq!(block_margins(BlockKind::Paragraph), (16., 24.));
+        assert_eq!(block_margins(BlockKind::Bullet), (8., 8.));
+        assert_eq!(block_margins(BlockKind::Todo), (8., 8.));
     }
 
-    /// Quiet's `editor::render::visible_with_gaps`: the space above a block
-    /// is the larger of the block above's bottom margin and this one's top
-    /// margin.
+    /// The space above a block is the larger of the block above's bottom
+    /// margin and this one's top margin.
     #[test]
-    fn the_block_margins_collapse_the_way_quiet_collapses_them() {
-        // Two paragraphs: 13 and 13, so 13.
+    fn the_block_margins_collapse_to_the_larger_margin() {
+        // Two paragraphs: 24 under, 16 over, so 24.
         assert_eq!(
             collapsed_gap_above(Some(BlockKind::Paragraph), BlockKind::Paragraph),
-            13.
+            24.
         );
-        // A heading opens its own 48; the paragraph under it does not
-        // inherit it, because 16 (the heading's bottom) wins over 13.
+        // H1's 32pt bottom margin wins over the paragraph's 16pt top margin.
         assert_eq!(
             collapsed_gap_above(Some(BlockKind::Heading1), BlockKind::Paragraph),
-            16.
+            32.
         );
-        // The heading after a paragraph takes the larger of the two: its own
-        // 48, not the paragraph's 13.
+        // The heading after a paragraph takes its own 48, not the paragraph's
+        // 24.
         assert_eq!(
             collapsed_gap_above(Some(BlockKind::Paragraph), BlockKind::Heading1),
             48.
+        );
+        // A list item keeps the group tight at 8pt.
+        assert_eq!(
+            collapsed_gap_above(Some(BlockKind::Bullet), BlockKind::Bullet),
+            8.
         );
         // The first block of a list has no neighbour to collapse with, so
         // it gets nothing: its own top margin collapses with the page's.
@@ -6009,7 +6258,7 @@ mod view_tests {
         // Control leg: the collapse is the larger of the pair, not the sum.
         assert_ne!(
             collapsed_gap_above(Some(BlockKind::Heading1), BlockKind::Paragraph),
-            16. + 13.
+            32. + 16.
         );
     }
 
@@ -6041,11 +6290,10 @@ mod view_tests {
         ids
     }
 
-    /// The blocks the document is actually set in: a paragraph at Quiet's
-    /// 15/22 and a heading at its own 21/27. The line box is absolute, so
-    /// the heading's is a third tighter than the body's.
+    /// The blocks the document is actually set in: a paragraph at 16/26 and a
+    /// heading at 40/48.
     #[gpui::test]
-    fn the_document_is_set_in_quiets_scale(cx: &mut TestAppContext) {
+    fn the_document_is_set_in_the_reading_scale(cx: &mut TestAppContext) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-typography-scale");
         let db = scratch.path().join("quire.db");
         let (workspace, window) = mounted_workspace_at(cx, &db, false);
@@ -6085,21 +6333,154 @@ mod view_tests {
         });
         assert_eq!(
             sizes[0],
-            (15., 22.),
-            "the body is Quiet's 15pt on a 22pt line"
+            (16., 26.),
+            "the body is 16pt on a 26pt line"
         );
         assert_eq!(
             sizes[1],
-            (21., 27.),
-            "a first heading is Quiet's 21pt on a 27pt line"
+            (40., 48.),
+            "an H1 is 40pt on a 48pt line"
         );
     }
 
-    /// The space between two blocks is Quiet's collapsed margin: 13pt
-    /// between paragraphs, and a heading opens its own 48pt above it while
-    /// the paragraph under it keeps only the heading's 16.
+    /// The handle belongs to its text line, not to the row box: a heading's
+    /// row carries its 44pt collapsed top margin, and the pill must descend
+    /// with the heading's own line box instead of floating at the row's top.
+    /// The 44pt lane is also inside the scroll list's content mask, and the
+    /// row no longer adds a second 44pt inset after the lane, so the pill
+    /// sits against the text in standard, full and narrow windowed layouts.
     #[gpui::test]
-    fn the_block_gaps_follow_quiets_collapsed_margins(cx: &mut TestAppContext) {
+    fn the_block_rail_hugs_its_first_line_in_full_and_windowed_layouts(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-block-rail-lane");
+        let db = scratch.path().join("quire.db");
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.simulate_resize(size(px(1536.), px(864.)));
+        window.run_until_parked();
+        let ids = window.update(|_, app| {
+            workspace.update(app, |this, _| {
+                let before = this.session.blocks().len();
+                for (kind, text) in [
+                    (BlockKind::Paragraph, "前一段"),
+                    (BlockKind::Heading1, "味觉"),
+                    (BlockKind::Paragraph, "标题之后"),
+                ] {
+                    this.session.execute(super::Command::AppendBlock {
+                        kind,
+                        text: text.to_owned(),
+                    });
+                }
+                this.session.blocks()[before..]
+                    .iter()
+                    .map(|block| block.id)
+                    .collect::<Vec<_>>()
+            })
+        });
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.sync_inputs(window, cx))
+        });
+        window.run_until_parked();
+        let (_previous, heading, paragraph) = (ids[0], ids[1], ids[2]);
+        let small_text = window.read(|app| workspace.read(app).session.page.small_text);
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.set_page_width(super::PageWidthMode::Full, window, cx)
+            })
+        });
+        window.run_until_parked();
+
+        hover_row(window, heading);
+        window.run_until_parked();
+        let full_row = row_bounds(window, heading);
+        let full_handle = rail_bounds(window, "rail-handle", heading)
+            .expect("the heading rail is mounted under the pointer");
+        // The H1 row's top padding is the collapsed margin above it minus the
+        // row's 4pt click pad; the pill is 28 high including its rim.
+        let heading_gap_above = (super::collapsed_gap_above(
+            Some(BlockKind::Paragraph),
+            BlockKind::Heading1,
+        ) - super::BLOCK_ROW_PAD)
+            .max(0.);
+        let full_line_center = full_row.origin.y
+            + px(heading_gap_above + super::block_line_height(BlockKind::Heading1, small_text) / 2.);
+        let full_rail_center = full_handle.origin.y + full_handle.size.height / 2.;
+        assert!(
+            (f32::from(full_rail_center - full_line_center)).abs() <= 1.,
+            "the H1 handle must sit on its first line, not 44pt above it: row {:?}, handle {:?}",
+            full_row,
+            full_handle
+        );
+        let full_scroll = required_bounds(window, "document-list-scroll");
+        let full_list_left = full_scroll.origin.x + px(48.);
+        assert!(
+            full_handle.origin.x >= full_list_left,
+            "full width must keep the handle inside the list's horizontal clip: list left {:?}, handle {:?}",
+            full_list_left,
+            full_handle
+        );
+        assert!(
+            (f32::from(full_row.origin.x - (full_handle.origin.x + full_handle.size.width))).abs()
+                <= 2.,
+            "the handle lane is flush against the row, not another 44pt away: row {:?}, handle {:?}",
+            full_row,
+            full_handle
+        );
+
+        hover_row(window, paragraph);
+        window.run_until_parked();
+        let paragraph_row = row_bounds(window, paragraph);
+        let paragraph_handle = rail_bounds(window, "rail-handle", paragraph)
+            .expect("the paragraph rail is mounted under the pointer");
+        // A paragraph after a heading also uses the collapsed margin above
+        // it, minus the same 4pt click pad, and its own line box.
+        let paragraph_gap_above = (super::collapsed_gap_above(
+            Some(BlockKind::Heading1),
+            BlockKind::Paragraph,
+        ) - super::BLOCK_ROW_PAD)
+            .max(0.);
+        let paragraph_line_center = paragraph_row.origin.y
+            + px(paragraph_gap_above
+                + super::block_line_height(BlockKind::Paragraph, small_text) / 2.);
+        let paragraph_rail_center =
+            paragraph_handle.origin.y + paragraph_handle.size.height / 2.;
+        assert!(
+            (f32::from(paragraph_rail_center - paragraph_line_center)).abs() <= 1.,
+            "a body handle is centred on its 26pt first line: row {:?}, handle {:?}",
+            paragraph_row,
+            paragraph_handle
+        );
+
+        window.simulate_resize(size(px(1000.), px(700.)));
+        window.run_until_parked();
+        hover_row(window, heading);
+        window.run_until_parked();
+        let narrow_row = row_bounds(window, heading);
+        let narrow_handle = rail_bounds(window, "rail-handle", heading)
+            .expect("the rail must stay mounted in a narrow window");
+        let narrow_scroll = required_bounds(window, "document-list-scroll");
+        assert!(
+            narrow_handle.origin.x >= narrow_scroll.origin.x + px(48.),
+            "a windowed column has no room outside the list: scroll {:?}, handle {:?}",
+            narrow_scroll,
+            narrow_handle
+        );
+        assert!(
+            narrow_handle.origin.x + narrow_handle.size.width <= narrow_row.origin.x,
+            "the narrow layout must not paint the handle over the text"
+        );
+        assert!(
+            f32::from(narrow_row.origin.x - (narrow_handle.origin.x + narrow_handle.size.width))
+                <= 2.,
+            "the handle stays next to the text after the window narrows: row {:?}, handle {:?}",
+            narrow_row,
+            narrow_handle
+        );
+    }
+
+    /// The space between two blocks is the collapsed margin: 24pt between
+    /// paragraphs, H1 opens 48pt above itself, and the paragraph under it
+    /// keeps H1's 32pt bottom margin.
+    #[gpui::test]
+    fn the_block_gaps_follow_the_collapsed_margins(cx: &mut TestAppContext) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-block-gaps");
         let db = scratch.path().join("quire.db");
         let (workspace, window) = mounted_workspace_at(cx, &db, false);
@@ -6147,8 +6528,8 @@ mod view_tests {
             f32::from(below.origin.y - (above.origin.y + above.size.height))
         };
         assert!(
-            (gap(ids[0], ids[1]) - 13.).abs() < 0.5,
-            "two paragraphs sit 13pt apart, got {}",
+            (gap(ids[0], ids[1]) - 24.).abs() < 0.5,
+            "two paragraphs sit 24pt apart, got {}",
             gap(ids[0], ids[1])
         );
         assert!(
@@ -6157,8 +6538,8 @@ mod view_tests {
             gap(ids[1], ids[2])
         );
         assert!(
-            (gap(ids[2], ids[3]) - 16.).abs() < 0.5,
-            "the paragraph under a heading keeps only the heading's 16, got {}",
+            (gap(ids[2], ids[3]) - 32.).abs() < 0.5,
+            "the paragraph under H1 keeps H1's 32pt bottom margin, got {}",
             gap(ids[2], ids[3])
         );
     }
@@ -7334,8 +7715,8 @@ mod view_tests {
             .expect("the unified bar is laid out");
         assert_eq!(
             top_bar.size.height,
-            px(40.),
-            "the content header is the 40pt Quiet strip, with no rule below it"
+            px(56.),
+            "the content header is the 56pt strip, with no rule below it"
         );
         assert!(
             route.origin.y >= top_bar.origin.y && route.bottom() <= top_bar.bottom(),
@@ -7358,8 +7739,8 @@ mod view_tests {
             let bounds = required_bounds(window, selector);
             assert_eq!(
                 bounds.size.height,
-                px(32.),
-                "{selector} is one of Quiet's 32pt ghost header actions"
+                px(36.),
+                "{selector} is one of the 36pt ghost header actions"
             );
             assert!(
                 bounds.origin.x > route.origin.x + px(80.),
@@ -7376,6 +7757,24 @@ mod view_tests {
             actions[2].origin.x + actions[2].size.width,
             top_bar.origin.x + top_bar.size.width - px(super::WINDOW_CONTROLS_WIDTH),
             "the ellipsis ends where the native caption buttons begin"
+        );
+        // The route and the page title share one reading line: the root
+        // crumb's text (after its 4pt hover padding) and the title input open
+        // on the same x, and the blocks below it inherit that x.
+        let root_text_left = required_bounds(window, "top-bar-root").origin.x + px(super::SPACE_1);
+        let title_left = window
+            .read(|app| {
+                workspace
+                    .read(app)
+                    .title_input
+                    .read(app)
+                    .bounds()
+                    .map(|bounds| bounds.origin.x)
+            })
+            .expect("the page title is painted");
+        assert_eq!(
+            root_text_left, title_left,
+            "the top-bar route must start on the reading column's text edge"
         );
         let root = window.read(|app| workspace.read(app).session.page.id);
         window.update(|window, app| {
@@ -9671,7 +10070,7 @@ mod view_tests {
     }
 
     /// The unified bar is sized only through `ui_scale::px`, so at the user's
-    /// 150% it keeps its proportions: 40pt header, 24pt history arrows centered
+    /// 150% it keeps its proportions: 56pt header, 32pt history arrows centered
     /// beside the sidebar's mark and toggle. This is the geometry the old
     /// self-drawn title bar buttons got wrong by wrapping bounds in `px` twice.
     #[gpui::test]
@@ -9708,13 +10107,14 @@ mod view_tests {
         // The test module's `px` is GPUI's raw pixel unit; the expected
         // geometry has to go through the UI scale the same way the view does.
         let scaled = quire_gpui::ui_scale::px;
-        assert_eq!(back.size, size(scaled(24.), scaled(24.)));
-        assert_eq!(forward.size, size(scaled(24.), scaled(24.)));
-        // The 40pt header centers the 24px arrows in the sidebar's own row.
-        let nav_y = (scaled(40.) - scaled(24.)) / 2.;
-        // Sidebar padding 8 + header padding 4 + Q tile 18 + gap 6 = 36.
-        assert_eq!(back.origin, point(scaled(36.), nav_y));
-        assert_eq!(forward.origin, point(scaled(62.), nav_y));
+        assert_eq!(back.size, size(scaled(32.), scaled(32.)));
+        assert_eq!(forward.size, size(scaled(32.), scaled(32.)));
+        // The 56pt header centers the 32px arrows in the sidebar's own row.
+        let nav_y = (scaled(56.) - scaled(32.)) / 2.;
+        // Sidebar padding 12 + Q tile 24 + 4pt header gap = 40.
+        assert_eq!(back.origin, point(scaled(40.), nav_y));
+        // The history arrows sit 4pt apart (32 + 4).
+        assert_eq!(forward.origin, point(scaled(76.), nav_y));
         // The scale is process-wide; leave it as the rest of the suite
         // expects to find it.
         quire_gpui::ui_scale::set(1.);
@@ -9744,34 +10144,34 @@ mod view_tests {
             control(window, "window-maximize"),
             control(window, "window-close"),
         );
-        assert_eq!(close.size, size(px(32.), px(32.)));
+        assert_eq!(close.size, size(px(36.), px(36.)));
         assert_eq!(
             maximize.origin,
-            point(close.origin.x - px(46.), close.origin.y)
+            point(close.origin.x - px(52.), close.origin.y)
         );
         assert_eq!(
             minimize.origin,
-            point(maximize.origin.x - px(46.), close.origin.y)
+            point(maximize.origin.x - px(52.), close.origin.y)
         );
         let window_width = window.update(|window, _| window.bounds().size.width);
-        assert_eq!(close.origin.x + close.size.width, window_width - px(7.));
-        // The history arrows share the sidebar's own 40px top row with the
+        assert_eq!(close.origin.x + close.size.width, window_width - px(8.));
+        // The history arrows share the sidebar's own 56px top row with the
         // workspace mark and the toggle; the content bar starts right of it.
         let (back, forward) = (
             control(window, "navigate-back"),
             control(window, "navigate-forward"),
         );
         let bar = control(window, "content-navigation");
-        assert_eq!(back.size, size(px(24.), px(24.)));
-        assert_eq!(forward.size, size(px(24.), px(24.)));
-        assert_eq!(back.origin.y, px(8.));
-        assert_eq!(forward.origin, point(back.origin.x + px(26.), px(8.)));
+        assert_eq!(back.size, size(px(32.), px(32.)));
+        assert_eq!(forward.size, size(px(32.), px(32.)));
+        assert_eq!(back.origin.y, px(12.));
+        assert_eq!(forward.origin, point(back.origin.x + px(36.), px(12.)));
         assert!(
             back.origin.x + back.size.width < bar.origin.x,
             "the arrows are inside the sidebar, not the content bar"
         );
         let toggle = control(window, "sidebar-toggle");
-        assert_eq!(toggle.origin.y, px(8.));
+        assert_eq!(toggle.origin.y, px(12.));
         assert!(
             toggle.origin.x < bar.origin.x,
             "the toggle is inside the sidebar header"
@@ -11581,7 +11981,7 @@ impl Workspace {
             .setting("gpui.sidebar-width")
             .and_then(|value| value.parse::<f32>().ok())
             .filter(|value| value.is_finite())
-            .unwrap_or(260.)
+            .unwrap_or(SIDEBAR_DEFAULT_WIDTH)
             .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
         let sidebar_open = bool_setting(session.setting("gpui.sidebar-open"), true);
         let favorites_collapsed =
@@ -11597,12 +11997,19 @@ impl Workspace {
             .filter_map(|id| id.parse::<u64>().ok())
             .collect::<Vec<_>>();
         quire_gpui::ui_scale::set(ui_zoom);
-        // Quiet's `theme::TITLE`: 34/55.25 bold.
-        let title_input =
-            cx.new(|cx| TextInput::new(session.page.title.clone(), Vec::new(), 34., window, cx));
+        // The page title is the document's H1: 40/48 bold.
+        let title_input = cx.new(|cx| {
+            TextInput::new(
+                session.page.title.clone(),
+                Vec::new(),
+                TYPE_H1.0,
+                window,
+                cx,
+            )
+        });
         title_input.update(cx, |input, _| {
             input.font_weight = FontWeight::BOLD;
-            input.line_height = 55.25;
+            input.line_height = TYPE_H1.1;
         });
         let version_name_input =
             cx.new(|cx| TextInput::new(String::new(), Vec::new(), 12., window, cx));
@@ -14882,20 +15289,19 @@ impl Workspace {
         if !self.session.editable(block.id) {
             return None;
         }
-        // Quiet's `theme::heading_metrics` and `BODY_SIZE`/`body_line`: the
-        // body's 15/22 and each heading's own size and line box. The line
-        // box is absolute, not a ratio: a first heading's 21/27 is a third
-        // tighter than the body's 15/22.
-        let (font, line_height) = match block.kind {
-            BlockKind::Heading1 => (21., 27.),
-            BlockKind::Heading2 => (19., 25.),
-            BlockKind::Heading3 => (18., 24.),
-            // The code block is a `pre`: 13/20, the body's own face at a
-            // step down.
-            BlockKind::Code => (13., 20.),
-            _ if self.session.page.small_text => (13., 18.),
-            _ => (15., 22.),
+        // The reading scale: body 16/26 (about 1.6, readable for dense
+        // Chinese copy), H1 40/48, H2 24/32, H3 20/30. Line boxes are
+        // absolute, not ratios, so the rail's first-line math stays exact.
+        let font = match block.kind {
+            BlockKind::Heading1 => TYPE_H1.0,
+            BlockKind::Heading2 => TYPE_H2.0,
+            BlockKind::Heading3 => TYPE_LG.0,
+            // The code block is a `pre`: the small UI size on a 20pt line.
+            BlockKind::Code => TYPE_CODE.0,
+            _ if self.session.page.small_text => TYPE_SM.0,
+            _ => TYPE_BASE.0,
         };
+        let line_height = block_line_height(block.kind, self.session.page.small_text);
         let weight = match block.kind {
             BlockKind::Heading1 | BlockKind::Heading2 => FontWeight::BOLD,
             // Quiet's `heading_weight`: the first two are bold, the rest
@@ -22848,11 +23254,11 @@ impl Workspace {
             let scale = quire_gpui::ui_scale::get();
             let bounds = window.bounds().size;
             let width = f32::from(bounds.width) / scale;
-            // Quiet hangs the menu from the ellipsis's right edge, 4pt under
-            // the button. The 40pt header makes that y = 40 in logical pixels.
+            // The menu hangs from the ellipsis's right edge, an 8pt gap below
+            // the 56pt header.
             self.page_options_at = (
                 (width - WINDOW_CONTROLS_WIDTH - MENU_WIDTH).max(5.),
-                HEADER_HEIGHT,
+                HEADER_HEIGHT + SPACE_2,
             );
             self.page_options_sub = None;
             self.icon_picker_open = false;
@@ -26317,9 +26723,9 @@ impl Workspace {
                             "backlink-{source_page:?}-{block_id:?}"
                         )))
                         .w_full()
-                        .px(px(9.))
-                        .py(px(6.))
-                        .rounded(px(5.))
+                        .px(px(SPACE_2))
+                        .py(px(SPACE_2))
+                        .rounded(px(SPACE_2))
                         .cursor_pointer()
                         .hover(|row| row.bg(Palette::color(&p.bg).opacity(0.28)))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -26328,7 +26734,13 @@ impl Workspace {
                             this.backlinks_open = false;
                             cx.notify();
                         }))
-                        .child(div().text_size(px(11.)).text_color(muted).child(page_title))
+                        .child(
+                            div()
+                                .text_size(px(TYPE_XS.0))
+                                .line_height(px(TYPE_XS.1))
+                                .text_color(muted)
+                                .child(page_title),
+                        )
                         .child(div().text_color(text).child(preview))
                 })
                 .collect::<Vec<_>>()
@@ -26343,8 +26755,10 @@ impl Workspace {
             .and_then(|cover| self.session.attachment_display_path(cover));
         div()
             .w_full()
-            .pt(px(72.))
-            .pb(px(16.))
+            // The reading column opens with 48pt and closes with the list's
+            // 48pt tail: one page-level rhythm above and below the copy.
+            .pt(px(SPACE_12))
+            .pb(px(0.))
             .flex()
             .flex_col()
             .when_some(cover_path, |page, path| {
@@ -26363,8 +26777,9 @@ impl Workspace {
             .child(
                 div()
                     .w_full()
-                    .mb(px(18.))
-                    .text_size(px(38.))
+                    .mb(px(SPACE_8))
+                    .text_size(px(TYPE_H1.0))
+                    .line_height(px(TYPE_H1.1))
                     .font_weight(FontWeight::BOLD)
                     .child(self.title_input.clone()),
             )
@@ -26376,31 +26791,32 @@ impl Workspace {
                     div()
                         .id("page-backlinks-panel")
                         .w_full()
-                        .max_h(px(220.))
-                        .overflow_y_scroll()
-                        .mb(px(12.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(Palette::color(&p.border))
-                        .bg(Palette::color(&p.elevated))
-                        .px(px(8.))
-                        .py(px(6.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .px(px(9.))
-                                .py(px(4.))
-                                .text_size(px(11.))
-                                .text_color(muted)
+                    .max_h(px(220.))
+                    .overflow_y_scroll()
+                    .mb(px(SPACE_4))
+                    .rounded(px(MENU_RADIUS))
+                    .border_1()
+                    .border_color(Palette::color(&p.border))
+                    .bg(Palette::color(&p.elevated))
+                    .px(px(SPACE_2))
+                    .py(px(SPACE_2))
+                    .flex()
+                    .flex_col()
+                    .gap(px(SPACE_1))
+                    .child(
+                        div()
+                            .px(px(SPACE_2))
+                            .py(px(SPACE_1))
+                            .text_size(px(TYPE_XS.0))
+                            .line_height(px(TYPE_XS.1))
+                            .text_color(muted)
                                 .child(format!("引用此页面的内容 · {backlinks_count}")),
                         )
                         .when(backlinks_empty, |panel| {
                             panel.child(
                                 div()
-                                    .px(px(9.))
-                                    .py(px(7.))
+                                    .px(px(SPACE_2))
+                                    .py(px(SPACE_2))
                                     .text_color(muted)
                                     .child("暂无反向链接"),
                             )
@@ -26424,6 +26840,7 @@ impl Workspace {
     fn block_rail(
         &mut self,
         block: &Block,
+        top: f32,
         p: &Palette,
         muted: Hsla,
         cx: &mut Context<Self>,
@@ -26432,10 +26849,10 @@ impl Workspace {
             return None;
         }
         let id = block.id;
-        // The row has 44px left padding; the rail sits at left: -44px in that
-        // gutter. The row's hover hitbox and the rail's hover strip (full row
-        // height) both keep the chrome alive while the pointer crosses between
-        // them.
+        // `centered_document_column` reserves the 44pt lane and the row starts
+        // after it; the rail's -44px left lands in that lane, flush with the
+        // text. The hover strip still spans the whole row height, while the
+        // pill itself is pushed down to the first line by `pt(top)`.
         let hovered = self.document_hover == Some(id.0) || self.document_rail_hover == Some(id.0);
         // The row the live drag started from keeps its rail even though every
         // hover channel goes quiet for the duration of the gesture.
@@ -26467,7 +26884,7 @@ impl Workspace {
             // the text on row two and travel to buttons that sit beside row one.
             .top_0()
             .bottom_0()
-            .pt(px(2.))
+            .pt(px(top.max(0.)))
             .flex()
             .items_start()
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -26821,6 +27238,7 @@ impl Workspace {
             None => 0.,
         };
         let gap_above = (gap - BLOCK_ROW_PAD).max(0.);
+        let rail_top = block_rail_top(kind, self.session.page.small_text, gap_above);
         let embed_editing = kind == BlockKind::Embed
             && input
                 .as_ref()
@@ -27159,7 +27577,7 @@ impl Workspace {
                         .id(SharedString::from(format!("mention-empty-{block_id:?}")))
                         .w_full()
                         .h(px(MENU_ROW_HEIGHT))
-                        .px(px(8.))
+                        .px(px(MENU_ROW_PADDING))
                         .flex()
                         .items_center()
                         .text_size(px(14.))
@@ -27476,7 +27894,6 @@ impl Workspace {
                     ))
                     .w_full()
                     .relative()
-                    .pl(px(44.))
                     .flex()
                     // The text input only covers the shaped text; the row's
                     // 4px top/bottom padding and the prefix gutter around it
@@ -27533,7 +27950,7 @@ impl Workspace {
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         this.track_document_hover(*hovered, block_id.0, cx)
                     }))
-                    .when_some(self.block_rail(block, p, muted, cx), |row, rail| {
+                    .when_some(self.block_rail(block, rail_top, p, muted, cx), |row, rail| {
                         row.child(rail)
                     })
                     .items_start()
@@ -28121,7 +28538,7 @@ impl Workspace {
                                                                                 cx.notify();
                                                                             }
                                                                         });
-                                                                    })).absolute().top(px(33.)).left(px(0.)).min_w(px(140.)).max_h(px(220.)).overflow_y_scroll().flex_col().gap(px(2.)).p(px(5.)).rounded(px(6.)).border_1().border_color(db_border).bg(elevated).shadow_lg();
+                                                                    })).absolute().top(px(33.)).left(px(0.)).min_w(px(140.)).max_h(px(220.)).overflow_y_scroll().flex_col().gap(px(2.)).p(px(5.)).rounded(px(6.)).border_1().border_color(db_border).bg(elevated).shadow(popover_shadow(&_this.palette));
                                                                     menu = menu.child(div().id(SharedString::from(format!("db-choice-clear-{}-{}", row.record, property_id.0))).px(px(7.)).py(px(5.)).rounded(px(4.)).text_size(px(11.)).text_color(muted).hover(|item| item.bg(db_hover)).cursor_pointer().on_click(_cx.listener(move |this, _, window, cx| this.set_database_choice(cell_block, row.record, property_id.0, None, window, cx))).child("清除"));
                                                                     menu = menu.children(options.iter().map(|option| {
                                                                         let option_id = option.id.0.to_string();
@@ -28145,7 +28562,7 @@ impl Workspace {
                                                                                     cx.notify();
                                                                                 }
                                                                             });
-                                                                        })).absolute().top(px(33.)).left(px(0.)).min_w(px(170.)).max_h(px(240.)).overflow_y_scroll().flex_col().gap(px(2.)).p(px(5.)).rounded(px(6.)).border_1().border_color(db_border).bg(elevated).shadow_lg();
+                                                                        })).absolute().top(px(33.)).left(px(0.)).min_w(px(170.)).max_h(px(240.)).overflow_y_scroll().flex_col().gap(px(2.)).p(px(5.)).rounded(px(6.)).border_1().border_color(db_border).bg(elevated).shadow(popover_shadow(&_this.palette));
                                                                         menu = menu.child(div().text_size(px(10.)).text_color(muted).px(px(6.)).py(px(3.)).child(format!("{} · 搜索结果最多 40 条", _this.session.databases.database(target_db).map(|db| db.name.as_str()).unwrap_or("目标数据库"))));
                                                                         menu = menu.child(div().w(px(218.)).h(px(28.)).px(px(5.)).rounded(px(4.)).border_1().border_color(db_border).child(_this.database_relation_search_input.clone()));
                                                                         menu = menu.child(div().id(SharedString::from(format!("db-relation-clear-{}-{property_id}", row.record))).px(px(7.)).py(px(5.)).rounded(px(4.)).text_size(px(11.)).text_color(muted).hover(|item| item.bg(db_hover)).cursor_pointer().on_click(_cx.listener(move |this, _, window, cx| this.clear_database_relation(cell_block, row.record, property_id.0, window, cx))).child("清除全部关联"));
@@ -28167,7 +28584,7 @@ impl Workspace {
                                                                             cx.notify();
                                                                         }
                                                                     });
-                                                                })).absolute().top(px(33.)).left(px(0.)).min_w(px(180.)).max_h(px(240.)).overflow_y_scroll().flex_col().gap(px(2.)).p(px(5.)).rounded(px(6.)).border_1().border_color(db_border).bg(elevated).shadow_lg();
+                                                                })).absolute().top(px(33.)).left(px(0.)).min_w(px(180.)).max_h(px(240.)).overflow_y_scroll().flex_col().gap(px(2.)).p(px(5.)).rounded(px(6.)).border_1().border_color(db_border).bg(elevated).shadow(popover_shadow(&_this.palette));
                                                                 menu = menu.child(div().id(SharedString::from(format!("db-files-add-{}-{}", row.record, property_id.0))).px(px(7.)).py(px(5.)).rounded(px(4.)).text_size(px(11.)).text_color(accent).hover(|item| item.bg(db_hover)).cursor_pointer().on_click(_cx.listener(move |this, _, window, cx| this.pick_database_file(cell_block, row.record, property_id.0, window, cx))).child("＋ 添加文件…"));
                                                                 for file_id in ids.iter().filter_map(|id| id.parse::<u64>().ok()) {
                                                                     let name = database_attachments.get(&file_id).map(|attachment| attachment.name.clone()).unwrap_or_else(|| "附件不可用".into());
@@ -28595,7 +29012,7 @@ impl Workspace {
                                                 .border_1()
                                                 .border_color(db_border)
                                                 .bg(elevated)
-                                                .shadow_lg()
+                                                .shadow(popover_shadow(&p))
                                                 .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()));
                                             if date_options.is_empty() {
                                                 menu = menu.child(div().px(px(7.)).py(px(6.)).text_size(px(10.)).text_color(muted).child("请先添加 Date 属性"));
@@ -28911,7 +29328,7 @@ impl Workspace {
                                             }));
                                         }
                                         if start_picker_open {
-                                            let mut menu = div().id(SharedString::from(format!("db-timeline-start-menu-{}", db_id.0))).absolute().top(px(28.)).left(px(0.)).min_w(px(170.)).max_h(px(200.)).overflow_y_scroll().flex().flex_col().gap(px(2.)).p(px(5.)).rounded(px(6.)).border_1().border_color(db_border).bg(elevated).shadow_lg().on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()));
+                                            let mut menu = div().id(SharedString::from(format!("db-timeline-start-menu-{}", db_id.0))).absolute().top(px(28.)).left(px(0.)).min_w(px(170.)).max_h(px(200.)).overflow_y_scroll().flex().flex_col().gap(px(2.)).p(px(5.)).rounded(px(6.)).border_1().border_color(db_border).bg(elevated).shadow(popover_shadow(&p)).on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()));
                                             if date_options.is_empty() {
                                                 menu = menu.child(div().px(px(7.)).py(px(6.)).text_size(px(10.)).text_color(muted).child("请先添加 Date 属性"));
                                             } else {
@@ -28953,7 +29370,7 @@ impl Workspace {
                                             }));
                                         }
                                         if end_picker_open {
-                                            let mut menu = div().id(SharedString::from(format!("db-timeline-end-menu-{}", db_id.0))).absolute().top(px(28.)).left(px(0.)).min_w(px(170.)).max_h(px(200.)).overflow_y_scroll().flex().flex_col().gap(px(2.)).p(px(5.)).rounded(px(6.)).border_1().border_color(db_border).bg(elevated).shadow_lg().on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()));
+                                            let mut menu = div().id(SharedString::from(format!("db-timeline-end-menu-{}", db_id.0))).absolute().top(px(28.)).left(px(0.)).min_w(px(170.)).max_h(px(200.)).overflow_y_scroll().flex().flex_col().gap(px(2.)).p(px(5.)).rounded(px(6.)).border_1().border_color(db_border).bg(elevated).shadow(popover_shadow(&p)).on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()));
                                             let clear_selected = end_property.is_none();
                                             menu = menu.child(div().id(SharedString::from(format!("db-timeline-end-clear-{}", db_id.0))).w_full().px(px(7.)).py(px(5.)).rounded(px(4.)).text_size(px(11.)).text_color(if clear_selected { accent } else { text }).when(clear_selected, |item| item.bg(accent.opacity(0.16))).hover(|item| item.bg(db_hover)).cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                                                 if let Some(view) = this.session.databases.views.iter().find(|view| view.id == active_view_id && view.db == db_id) {
@@ -29415,7 +29832,7 @@ impl Workspace {
                                                                                             cx.notify();
                                                                                         }
                                                                                     });
-                                                                                })).absolute().top(px(14.)).left(px(0.)).min_w(px(132.)).max_h(px(160.)).overflow_y_scroll().flex_col().gap(px(2.)).p(px(4.)).rounded(px(5.)).border_1().border_color(db_border).bg(Palette::color(&this.palette.elevated)).shadow_lg();
+                    })).absolute().top(px(14.)).left(px(0.)).min_w(px(132.)).max_h(px(160.)).overflow_y_scroll().flex_col().gap(px(2.)).p(px(4.)).rounded(px(5.)).border_1().border_color(db_border).bg(Palette::color(&this.palette.elevated)).shadow(popover_shadow(&this.palette));
                                                                                 menu = menu.child(div().id(SharedString::from(format!("db-board-choice-clear-{}-{record}-{property_id}", card_db.0))).px(px(6.)).py(px(4.)).rounded(px(3.)).text_size(px(10.)).text_color(Palette::color(&this.palette.muted)).hover(|item| item.bg(db_hover)).cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.set_database_choice(card_block.0, record, property_id, None, window, cx))).child("清除"));
                                                                                 menu = menu.children(options.iter().map(|option| {
                                                                                     let option_id = option.id.0.to_string();
@@ -32334,11 +32751,11 @@ impl Workspace {
                         .max_h(px(520.))
                         .flex()
                         .flex_col()
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(elevated2)
-                        .shadow_lg()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(border)
+            .bg(elevated2)
+            .shadow(popover_shadow(&p))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|_, _, _, cx| cx.stop_propagation()),
@@ -33563,13 +33980,15 @@ impl Render for Workspace {
                 };
                 div()
                     .id(ElementId::named_usize("page", page_id.0 as usize))
-                    .h(px(26.))
-                    .pl(px(8. + depth as f32 * 12.))
-                    .pr(px(8.))
+                    .h(px(SPACE_8))
+                    .pl(px(SPACE_3 + depth as f32 * SPACE_3))
+                    .pr(px(SPACE_3))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .rounded(px(6.))
+                    .gap(px(SPACE_2))
+                    .rounded(px(SPACE_2))
+                    .text_size(px(TYPE_SM.0))
+                    .line_height(px(TYPE_SM.1))
                     .when(selected, |row| row.bg(sidebar_active).text_color(text))
                     .when(!selected, |row| row.text_color(muted))
                     .hover(|row| row.bg(sidebar_hover))
@@ -33707,13 +34126,17 @@ impl Render for Workspace {
                 div()
                     .id(SharedString::from(format!("favorite-nav-{}", page_id.0)))
                     .debug_selector(move || format!("favorite-nav-{}", page_id.0))
-                    .h(px(26.))
-                    .pl(px(32.))
-                    .pr(px(8.))
+                    .h(px(SPACE_8))
+                    // A blank 16pt icon slot keeps the title on the same x as
+                    // a page-tree title (12 pad + 16 slot + 8 gap).
+                    .pl(px(SPACE_3))
+                    .pr(px(SPACE_3))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .rounded(px(6.))
+                    .gap(px(SPACE_2))
+                    .rounded(px(SPACE_2))
+                    .text_size(px(TYPE_SM.0))
+                    .line_height(px(TYPE_SM.1))
                     .cursor_pointer()
                     .when(selected, |row| row.bg(sidebar_active).text_color(text))
                     .when(!selected, |row| row.text_color(muted))
@@ -33735,6 +34158,12 @@ impl Render for Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_page(page_id, window, cx)
                     }))
+                    .child(
+                        div()
+                            .w(px(SPACE_4))
+                            .h(px(SPACE_4))
+                            .flex_shrink_0(),
+                    )
                     .child(div().flex_1().min_w_0().child(page.title.clone()))
                     .when(has_board, |row| {
                         row.child(crate::icons::icon("board", 12., muted.opacity(0.72)))
@@ -33785,13 +34214,15 @@ impl Render for Workspace {
                 div()
                     .id(SharedString::from(format!("recent-nav-{}", page_id.0)))
                     .debug_selector(move || format!("recent-nav-{}", page_id.0))
-                    .h(px(26.))
-                    .pl(px(32.))
-                    .pr(px(8.))
+                    .h(px(SPACE_8))
+                    .pl(px(SPACE_3))
+                    .pr(px(SPACE_3))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .rounded(px(6.))
+                    .gap(px(SPACE_2))
+                    .rounded(px(SPACE_2))
+                    .text_size(px(TYPE_SM.0))
+                    .line_height(px(TYPE_SM.1))
                     .cursor_pointer()
                     .text_color(muted)
                     .hover(|row| row.bg(sidebar_hover))
@@ -33812,6 +34243,12 @@ impl Render for Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_page(page_id, window, cx)
                     }))
+                    .child(
+                        div()
+                            .w(px(SPACE_4))
+                            .h(px(SPACE_4))
+                            .flex_shrink_0(),
+                    )
                     .child(div().flex_1().min_w_0().child(title))
                     .when(has_board, |row| {
                         row.child(crate::icons::icon("board", 12., muted.opacity(0.72)))
@@ -33937,7 +34374,7 @@ impl Render for Workspace {
                         .border_1()
                         .border_color(Palette::color(&p.border))
                         .bg(Palette::color(&p.elevated2))
-                        .shadow_lg()
+                        .shadow(popover_shadow(&p))
                         .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
                         .flex()
                         .flex_col()
@@ -34174,7 +34611,7 @@ impl Render for Workspace {
                     .border_1()
                     .border_color(Palette::color(&p.border))
                     .bg(Palette::color(&p.elevated))
-                    .shadow_lg()
+                    .shadow(popover_shadow(&p))
                     .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
                     .flex()
                     .flex_col()
@@ -34369,7 +34806,7 @@ impl Render for Workspace {
                     div()
                         .w_full()
                         .h(px(MENU_ROW_HEIGHT))
-                        .px(px(8.))
+                        .px(px(MENU_ROW_PADDING))
                         .flex()
                         .items_center()
                         .text_size(px(14.))
@@ -34645,7 +35082,7 @@ impl Render for Workspace {
                             linear_color_stop(Palette::color(&p.bg), 0.),
                             linear_color_stop(Palette::color(&p.grad2), 1.),
                         ).color_space(ColorSpace::Srgb))
-                        .shadow_lg()
+                        .shadow(popover_shadow(&p))
                         .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
                         .child(div().h(px(24.)).text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(text)
                             .child(if self.organizer_command_tasks { "批量操作指令（任务）" } else { "批量操作指令（笔记）" }))
@@ -35044,7 +35481,7 @@ impl Render for Workspace {
                             .border_1()
                             .border_color(border)
                             .bg(Palette::color(&p.elevated))
-                            .shadow_lg()
+                            .shadow(popover_shadow(&p))
                             .on_mouse_down_out(cx.listener(|this, event, window, cx| {
                                 this.dismiss_document_submenu_after_mouse_down(event, window, cx);
                             }))
@@ -38062,7 +38499,7 @@ impl Render for Workspace {
                                         .bg(accent)
                                         .text_color(Palette::color(&p.bg))
                                         .text_size(px(24.))
-                                        .shadow_lg()
+                                        .shadow(popover_shadow(&p))
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_organizer_capture(window, cx);
@@ -38118,7 +38555,7 @@ impl Render for Workspace {
                                         .bg(accent)
                                         .text_color(Palette::color(&p.bg))
                                         .text_size(px(24.))
-                                        .shadow_lg()
+                                        .shadow(popover_shadow(&p))
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.create_task(window, cx);
@@ -38518,11 +38955,23 @@ impl Render for Workspace {
                                             .flex_col()
                                             .items_center()
                                             .justify_center()
-                                            .gap(px(10.))
+                                            .gap(px(SPACE_2))
                                             .cursor_pointer()
                                             .on_click(click)
-                                            .child(div().text_size(px(25.)).text_color(row_text).child("此页面为空"))
-                                            .child(div().text_size(px(13.)).text_color(row_muted).child("点击这里开始写作，或在上方标题中按 Enter。")),
+                                            .child(
+                                                div()
+                                                    .text_size(px(TYPE_H2.0))
+                                                    .line_height(px(TYPE_H2.1))
+                                                    .text_color(row_text)
+                                                    .child("此页面为空"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(TYPE_SM.0))
+                                                    .line_height(px(TYPE_SM.1))
+                                                    .text_color(row_muted)
+                                                    .child("点击这里开始写作，或在上方标题中按 Enter。"),
+                                            ),
                                     )
                                     .into_any_element()
                             } else {
@@ -38539,7 +38988,9 @@ impl Render for Workspace {
                             let enabled = !this.session.page.locked && !this.closing;
                             div()
                                 .id("document-drop-tail")
-                                .h(px(128.))
+                                // Bottom padding of the reading column: 48pt,
+                                // and still the drop target for the list end.
+                                .h(px(SPACE_12))
                                 .can_drop(move |value, _, _| {
                                     enabled
                                         && value
@@ -38556,7 +39007,7 @@ impl Render for Workspace {
                                 ))
                                 .into_any_element()
                         })
-                        .unwrap_or_else(|_| div().h(px(128.)).into_any_element());
+                        .unwrap_or_else(|_| div().h(px(SPACE_12)).into_any_element());
                 }
                 let (index, id) = document_blocks[list_index - 1];
                 let weak = row_weak.clone();
@@ -38609,10 +39060,11 @@ impl Render for Workspace {
                 .child(
                     div()
                         .id("document-list-scroll")
+                        .debug_selector(|| "document-list-scroll".to_owned())
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
-                        .px(px(48.))
+                        .px(px(SPACE_12))
                         .flex()
                         .flex_col()
                         .child(document_rows.flex_1().min_h_0()),
@@ -38779,6 +39231,21 @@ impl Render for Workspace {
         // The content chrome (top bar, format bar, find bar...) belongs to the
         // right-hand column only, so the sidebar is a full-height rail from
         // y=0 and is never cut by a window-wide bar.
+        //
+        // The route opens on the same x as the reading column's text, so the
+        // page title is not stranded left of the copy it names. The sidebar's
+        // inset and the optional reopen button are subtracted from that x.
+        let logical_window_width =
+            f32::from(window.bounds().size.width) / quire_gpui::ui_scale::get();
+        let reading_left = document_text_left(
+            logical_window_width - if self.sidebar_open { self.sidebar_width } else { 0. },
+            self.document_column_width(),
+        );
+        let route_base = HEADER_INSET_LEFT
+            + if self.sidebar_open { 0. } else { HEADER_ACTION_SIZE };
+        // The root crumb carries 4pt of its own horizontal padding; put its
+        // text, not its hover box, on the reading edge.
+        let route_pad = (reading_left - SPACE_1 - route_base).max(0.);
         let content_bars = div()
             .flex_col()
             .flex_shrink_0()
@@ -38829,6 +39296,7 @@ impl Render for Workspace {
                             .min_w_0()
                             .flex_1()
                             .overflow_hidden()
+                            .pl(px(route_pad))
                             .child(
                                 div()
                                     .id("page-breadcrumb")
@@ -38837,7 +39305,7 @@ impl Render for Workspace {
                                     .flex()
                                     .items_center()
                                     .overflow_hidden()
-                                    .text_size(px(14.))
+                                    .text_size(px(13.))
                                     .line_height(px(20.))
                                     // The library root is the path's anchor,
                                     // as Quiet Notes is in the reference.
@@ -38846,14 +39314,14 @@ impl Render for Workspace {
                                             .id("top-bar-root")
                                             .debug_selector(|| "top-bar-root".to_owned())
                                             .flex_none()
-                                            .px(px(4.))
+                                            .px(px(SPACE_1))
                                             .whitespace_nowrap()
                                             .text_color(muted)
                                             .child("Quire"),
                                     )
                                     .child(
                                         div()
-                                            .mx(px(3.))
+                                            .mx(px(SPACE_1))
                                             .flex_none()
                                             .child(crate::icons::icon("chevron-right", 12., muted)),
                                     )
@@ -38875,14 +39343,14 @@ impl Render for Workspace {
                                                                     "top-bar-crumb-more".to_owned()
                                                                 })
                                                                 .flex_none()
-                                                                .px(px(4.))
+                                                                .px(px(SPACE_1))
                                                                 .text_color(muted)
                                                                 .child("…")
                                                                 .into_any_element(),
                                                         );
                                                         crumbs.push(
                                                             div()
-                                                                .mx(px(3.))
+                                                                .mx(px(SPACE_1))
                                                                 .flex_none()
                                                                 .child(crate::icons::icon(
                                                                     "chevron-right", 12., muted,
@@ -38903,8 +39371,8 @@ impl Render for Workspace {
                                                         .flex_none()
                                                         .min_w(px(28.))
                                                         .max_w(px(200.))
-                                                        .px(px(4.))
-                                                        .rounded(px(4.))
+                                                        .px(px(SPACE_1))
+                                                        .rounded(px(MENU_RADIUS))
                                                         .flex()
                                                         .items_center()
                                                         .cursor_pointer()
@@ -38929,7 +39397,7 @@ impl Render for Workspace {
                                                 );
                                                 crumbs.push(
                                                     div()
-                                                        .mx(px(3.))
+                                                        .mx(px(SPACE_1))
                                                         .flex_none()
                                                         .child(crate::icons::icon(
                                                             "chevron-right", 12., muted,
@@ -38945,7 +39413,7 @@ impl Render for Workspace {
                                             .debug_selector(|| "top-bar-current".to_owned())
                                             .min_w(px(80.))
                                             .flex_1()
-                                            .px(px(4.))
+                                            .px(px(SPACE_1))
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .text_ellipsis()
@@ -38987,7 +39455,7 @@ impl Render for Workspace {
                                             this.open_fixed_context_menu_at(
                                                 5,
                                                 (plus_right - MENU_WIDTH_SM).max(5.) * scale,
-                                                (HEADER_HEIGHT + 4.) * scale,
+                                                 (HEADER_HEIGHT + SPACE_2) * scale,
                                                 window,
                                                 cx,
                                             );
@@ -39049,14 +39517,14 @@ impl Render for Workspace {
                             .items_center()
                             .child(
                                 div()
-                                    .mx(px(12.))
+                                    .mx(px(SPACE_3))
                                     .w(px(1.))
-                                    .h(px(18.))
+                                    .h(px(SPACE_4))
                                     .flex_none()
                                     .bg(Palette::color(&p.border)),
                             )
                             .child(
-                                div().mx(px(7.)).child(chrome_button(
+                                div().mx(px(SPACE_2)).child(chrome_button(
                                     "window-minimize",
                                     "minus",
                                     "最小化",
@@ -39070,7 +39538,7 @@ impl Render for Workspace {
                                 )),
                             )
                             .child(
-                                div().mx(px(7.)).child(chrome_button(
+                                div().mx(px(SPACE_2)).child(chrome_button(
                                     "window-maximize",
                                     if maximized { "copy" } else { "expand" },
                                     if maximized { "还原" } else { "最大化" },
@@ -39102,14 +39570,14 @@ impl Render for Workspace {
                                         .flex_none()
                                         .flex()
                                         .items_center()
-                                        .mx(px(7.))
+                                        .mx(px(SPACE_2))
                                         .occlude()
                                         .window_control_area(WindowControlArea::Close)
                                         .child(close)
                                         .into_any_element()
                                 } else {
                                     div()
-                                        .mx(px(7.))
+                                        .mx(px(SPACE_2))
                                         .flex_none()
                                         .child(close)
                                         .into_any_element()
@@ -39333,7 +39801,7 @@ impl Render for Workspace {
                             .h_full()
                             .overflow_hidden()
                             .bg(Palette::color(&p.elevated))
-                            .px(px(8.))
+                            .px(px(SPACE_3))
                             .py(px(0.))
                             .flex()
                             .flex_col()
@@ -39341,46 +39809,49 @@ impl Render for Workspace {
                             .child(
                                 div()
                                     .id("sidebar-workspace-header")
+                                    .debug_selector(|| "sidebar-workspace-header".to_owned())
                                     .h(px(HEADER_HEIGHT))
-                                    .px(px(4.))
-                                    .mb(px(4.))
+                                    .mb(px(SPACE_2))
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.))
+                                    // 4pt keeps the 32pt header buttons inside
+                                    // the 200pt minimum sidebar width.
+                                    .gap(px(SPACE_1))
                                     .window_control_area(WindowControlArea::Drag)
                                     // ZCode's left rail top row: the app mark,
                                     // the history arrows, then the sidebar
                                     // toggle on the right. The sidebar is a
                                     // full-height rail, so this row is its own
-                                    // 32px head rather than a slice of a
+                                    // 56pt head rather than a slice of a
                                     // window-wide bar.
                                     .child(
                                         div()
-                                            .size(px(18.))
-                                            .rounded(px(5.))
+                                            .size(px(SPACE_6))
+                                            .rounded(px(SPACE_2))
                                             .bg(Palette::color(&p.fg).opacity(0.92))
                                             .flex()
                                             .items_center()
                                             .justify_center()
                                             .text_color(Palette::color(&p.bg))
                                             .font_weight(FontWeight::BOLD)
-                                            .text_size(px(10.))
+                                            .text_size(px(TYPE_XS.0))
+                                            .line_height(px(TYPE_XS.1))
                                             .child("Q"),
                                     )
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(px(2.))
+                                            .gap(px(SPACE_1))
                                             .child(
                                                 chrome_button(
                                                     "navigate-back",
                                                     "chevron-left",
                                                     "返回 · Alt+←",
-                                                    24.,
-                                                    13.,
+                                                    SPACE_8,
+                                                    16.,
                                                     muted,
-                                                    5.,
+                                                    SPACE_2,
                                                     can_go_back,
                                                     &p,
                                                     None,
@@ -39394,10 +39865,10 @@ impl Render for Workspace {
                                                     "navigate-forward",
                                                     "chevron-right",
                                                     "前进 · Alt+→",
-                                                    24.,
-                                                    13.,
+                                                    SPACE_8,
+                                                    16.,
                                                     muted,
-                                                    5.,
+                                                    SPACE_2,
                                                     can_go_forward,
                                                     &p,
                                                     None,
@@ -39413,10 +39884,10 @@ impl Render for Workspace {
                                             "new-page-or-board",
                                             "plus",
                                             "新建页面或画板",
-                                            24.,
-                                            13.,
+                                            SPACE_8,
+                                            16.,
                                             muted,
-                                            5.,
+                                            SPACE_2,
                                             true,
                                             &p,
                                             None,
@@ -39443,10 +39914,10 @@ impl Render for Workspace {
                                             "sidebar-toggle",
                                             "sidebar",
                                             "收起侧栏",
-                                            24.,
-                                            13.,
+                                            SPACE_8,
+                                            16.,
                                             muted,
-                                            5.,
+                                            SPACE_2,
                                             true,
                                             &p,
                                             None,
@@ -39469,13 +39940,16 @@ impl Render for Workspace {
                                 div()
                                     .id("sidebar-organizer-notes")
                                     .debug_selector(|| "sidebar-organizer-notes".to_owned())
-                                    .h(px(26.))
-                                    .px(px(8.))
+                                    .h(px(SPACE_8))
+                                    .px(px(SPACE_3))
+                                    .mb(px(SPACE_2))
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.))
-                                    .rounded(px(6.))
+                                    .gap(px(SPACE_2))
+                                    .rounded(px(SPACE_2))
                                     .cursor_pointer()
+                                    .text_size(px(TYPE_SM.0))
+                                    .line_height(px(TYPE_SM.1))
                                     .text_color(if sidebar_selection == SidebarSelection::Notes {
                                         text
                                     } else {
@@ -39509,22 +39983,24 @@ impl Render for Workspace {
                                                 } else {
                                                     muted
                                                 },
-                                                px(13.),
+                                                px(16.),
                                             )),
                                     )
-                                    .child(div().text_size(px(13.)).child("笔记")),
+                                    .child(div().child("笔记")),
                             )
                             .child(
                                 div()
                                     .id("sidebar-organizer-tasks")
                                     .debug_selector(|| "sidebar-organizer-tasks".to_owned())
-                                    .h(px(26.))
-                                    .px(px(8.))
+                                    .h(px(SPACE_8))
+                                    .px(px(SPACE_3))
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.))
-                                    .rounded(px(6.))
+                                    .gap(px(SPACE_2))
+                                    .rounded(px(SPACE_2))
                                     .cursor_pointer()
+                                    .text_size(px(TYPE_SM.0))
+                                    .line_height(px(TYPE_SM.1))
                                     .text_color(if sidebar_selection == SidebarSelection::Tasks {
                                         text
                                     } else {
@@ -39558,109 +40034,137 @@ impl Render for Workspace {
                                                 } else {
                                                     muted
                                                 },
-                                                px(13.),
+                                                px(16.),
                                             )),
                                     )
-                                    .child(div().text_size(px(13.)).child("任务")),
+                                    .child(div().child("任务")),
                             )
                             .child(
                                 div()
                                     .id("page-list-scroll")
-                                    .mt(px(10.))
+                                    .mt(px(0.))
                                     .flex_1()
                                     .h_full()
+                                    .flex()
+                                    .flex_col()
                                     .overflow_y_scroll()
                                     .when(!favorite_rows.is_empty(), |list| {
                                         list.child(
                                             div()
-                                                .id("sidebar-favorites-toggle")
-                                            .debug_selector(|| {
-                                                "sidebar-favorites-toggle".to_owned()
-                                            })
-                                                .h(px(26.))
-                                                .px(px(8.))
                                                 .flex()
-                                                .items_center()
-                                                .gap(px(8.))
-                                                .rounded(px(6.))
-                                                .cursor_pointer()
-                                                .text_color(muted)
-                                                .hover(|row| row.bg(sidebar_hover))
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.toggle_favorites_collapsed(window, cx);
-                                                }))
+                                                .flex_col()
+                                                .gap(px(SPACE_2))
+                                                .mt(px(SPACE_6))
                                                 .child(
                                                     div()
-                                                        .w(px(16.))
-                                                        .h(px(16.))
+                                                        .id("sidebar-favorites-toggle")
+                                                        .debug_selector(|| {
+                                                            "sidebar-favorites-toggle".to_owned()
+                                                        })
+                                                        .h(px(SPACE_6))
+                                                        .px(px(SPACE_3))
                                                         .flex()
-                                                        .flex_shrink_0()
                                                         .items_center()
-                                                        .justify_center()
-                                                        .child(sidebar_glyph(
-                                                            if favorites_collapsed {
-                                                                SidebarGlyph::ChevronRight
-                                                            } else {
-                                                                SidebarGlyph::ChevronDown
-                                                            },
-                                                            muted,
-                                                            px(12.),
-                                                        )),
+                                                        .gap(px(SPACE_2))
+                                                        .rounded(px(SPACE_2))
+                                                        .cursor_pointer()
+                                                        .text_size(px(TYPE_XS.0))
+                                                        .line_height(px(TYPE_XS.1))
+                                                        .text_color(muted)
+                                                        .hover(|row| row.bg(sidebar_hover))
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.toggle_favorites_collapsed(window, cx);
+                                                        }))
+                                                        .child(
+                                                            div()
+                                                                .w(px(SPACE_4))
+                                                                .h(px(SPACE_4))
+                                                                .flex()
+                                                                .flex_shrink_0()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .child(sidebar_glyph(
+                                                                    if favorites_collapsed {
+                                                                        SidebarGlyph::ChevronRight
+                                                                    } else {
+                                                                        SidebarGlyph::ChevronDown
+                                                                    },
+                                                                    muted,
+                                                                    px(12.),
+                                                                )),
+                                                        )
+                                                        .child(div().child("收藏")),
                                                 )
-                                                .child(div().text_size(px(11.)).child("收藏")),
+                                                .when(
+                                                    !favorites_collapsed,
+                                                    |group| group.children(favorite_rows),
+                                                ),
                                         )
-                                        .when(!favorites_collapsed, |list| list.children(favorite_rows))
                                     })
                                     .when(!recent_rows.is_empty(), |list| {
                                         list.child(
                                             div()
-                                                .id("sidebar-recents-toggle")
-                                                .debug_selector(|| "sidebar-recents-toggle".to_owned())
-                                                .h(px(26.))
-                                                .px(px(8.))
                                                 .flex()
-                                                .items_center()
-                                                .gap(px(8.))
-                                                .rounded(px(6.))
-                                                .cursor_pointer()
-                                                .text_color(muted)
-                                                .hover(|row| row.bg(sidebar_hover))
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.toggle_recents_collapsed(window, cx);
-                                                }))
+                                                .flex_col()
+                                                .gap(px(SPACE_2))
+                                                .mt(px(SPACE_6))
                                                 .child(
                                                     div()
-                                                        .w(px(16.))
-                                                        .h(px(16.))
+                                                        .id("sidebar-recents-toggle")
+                                                        .debug_selector(|| "sidebar-recents-toggle".to_owned())
+                                                        .h(px(SPACE_6))
+                                                        .px(px(SPACE_3))
                                                         .flex()
-                                                        .flex_shrink_0()
                                                         .items_center()
-                                                        .justify_center()
-                                                        .child(sidebar_glyph(
-                                                            if recents_collapsed {
-                                                                SidebarGlyph::ChevronRight
-                                                            } else {
-                                                                SidebarGlyph::ChevronDown
-                                                            },
-                                                            muted,
-                                                            px(12.),
-                                                        )),
+                                                        .gap(px(SPACE_2))
+                                                        .rounded(px(SPACE_2))
+                                                        .cursor_pointer()
+                                                        .text_size(px(TYPE_XS.0))
+                                                        .line_height(px(TYPE_XS.1))
+                                                        .text_color(muted)
+                                                        .hover(|row| row.bg(sidebar_hover))
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.toggle_recents_collapsed(window, cx);
+                                                        }))
+                                                        .child(
+                                                            div()
+                                                                .w(px(SPACE_4))
+                                                                .h(px(SPACE_4))
+                                                                .flex()
+                                                                .flex_shrink_0()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .child(sidebar_glyph(
+                                                                    if recents_collapsed {
+                                                                        SidebarGlyph::ChevronRight
+                                                                    } else {
+                                                                        SidebarGlyph::ChevronDown
+                                                                    },
+                                                                    muted,
+                                                                    px(12.),
+                                                                )),
+                                                        )
+                                                        .child(div().child("最近")),
                                                 )
-                                                .child(div().text_size(px(11.)).child("最近")),
+                                                .when(!recents_collapsed, |group| {
+                                                    group.children(recent_rows)
+                                                }),
                                         )
-                                        .when(!recents_collapsed, |list| list.children(recent_rows))
                                     })
                                     .child(
                                         div()
                                             .id("sidebar-search")
                                             .debug_selector(|| "sidebar-search".to_owned())
-                                            .h(px(26.))
-                                            .px(px(8.))
+                                            .mt(px(SPACE_6))
+                                            .h(px(SPACE_8))
+                                            .px(px(SPACE_3))
                                             .flex()
                                             .items_center()
-                                            .gap(px(8.))
-                                            .rounded(px(6.))
+                                            .gap(px(SPACE_2))
+                                            .rounded(px(SPACE_2))
                                             .cursor_pointer()
+                                            .text_size(px(TYPE_SM.0))
+                                            .line_height(px(TYPE_SM.1))
                                             .text_color(muted)
                                             .hover(|row| row.bg(sidebar_hover))
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -39683,10 +40187,10 @@ impl Render for Workspace {
                                                     .child(sidebar_glyph(
                                                         SidebarGlyph::Search,
                                                         muted,
-                                                        px(13.),
+                                                        px(16.),
                                                     )),
                                             )
-                                            .child(div().text_size(px(13.)).child("搜索"))
+                                            .child(div().child("搜索"))
                                             .child(div().flex_1()),
                                     )
                                     // Page tree section header (non-clickable)
@@ -39694,12 +40198,14 @@ impl Render for Workspace {
                                         div()
                                             .id("workspace-root-drop-target")
                                             .debug_selector(|| "workspace-root-drop-target".to_owned())
-                                            .h(px(24.))
-                                            .px(px(8.))
-                                            .mt(px(10.))
+                                            .h(px(SPACE_6))
+                                            .px(px(SPACE_3))
+                                            .mt(px(SPACE_6))
+                                            .mb(px(SPACE_2))
                                             .flex()
                                             .items_center()
-                                            .text_size(px(11.))
+                                            .text_size(px(TYPE_XS.0))
+                                            .line_height(px(TYPE_XS.1))
                                             .text_color(muted)
                                             .when(root_accepts_drops, |target| {
                                                 target
@@ -39722,21 +40228,29 @@ impl Render for Workspace {
                                             })
                                             .child("工作区"),
                                     )
-                                    .children(page_rows),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(SPACE_2))
+                                            .children(page_rows),
+                                    ),
                             )
                             // Settings sits at the very bottom (Notion /
                             // FlowUs placement), pinned under the tree scroll.
                             .child(
                                 div()
                                     .id("sidebar-settings")
-                                    .h(px(26.))
-                                    .px(px(8.))
-                                    .mb(px(4.))
+                                    .h(px(SPACE_8))
+                                    .px(px(SPACE_3))
+                                    .mb(px(SPACE_2))
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.))
-                                    .rounded(px(6.))
+                                    .gap(px(SPACE_2))
+                                    .rounded(px(SPACE_2))
                                     .cursor_pointer()
+                                    .text_size(px(TYPE_SM.0))
+                                    .line_height(px(TYPE_SM.1))
                                     .text_color(if sidebar_selection == SidebarSelection::Settings {
                                         text
                                     } else {
@@ -39766,10 +40280,10 @@ impl Render for Workspace {
                                             .child(sidebar_glyph(
                                                 SidebarGlyph::Settings,
                                                 muted,
-                                                px(13.),
+                                                px(16.),
                                             )),
                                     )
-                                    .child(div().text_size(px(13.)).child("设置")),
+                                    .child(div().child("设置")),
                             )
                             .child(
                                 div()
@@ -39849,7 +40363,7 @@ impl Render for Workspace {
                         .border_1()
                         .border_color(rgb(0x287a57))
                         .bg(rgb(0x153d2d))
-                        .shadow_lg()
+                        .shadow(popover_shadow(&p))
                         .child(
                             div()
                                 .w(px(30.))
@@ -39940,7 +40454,7 @@ impl Render for Workspace {
                                     linear_color_stop(Palette::color(&p.grad2), 1.),
                                 )
                                 .color_space(ColorSpace::Srgb))
-                                .shadow_lg()
+                                .shadow(popover_shadow(&p))
                                 .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
                                     cx.stop_propagation();
                                 }))
@@ -40267,7 +40781,7 @@ impl Render for Workspace {
                                 .border_1()
                                 .border_color(Palette::color(&p.border))
                                 .bg(elevated)
-                                .shadow_lg()
+                                .shadow(popover_shadow(&p))
                                 .child(
                                     div().w_full().flex().items_center().gap(px(8.))
                                         .child(div().flex_1().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD)
@@ -40373,7 +40887,7 @@ impl Render for Workspace {
                         .border_1()
                         .border_color(rgb(0xd99b38))
                         .bg(rgb(0x4b351b))
-                        .shadow_lg()
+                        .shadow(popover_shadow(&p))
                         .child(
                             div()
                                 .flex_1()
@@ -40415,7 +40929,7 @@ impl Render for Workspace {
                         .border_1()
                         .border_color(rgb(0xd99b38))
                         .bg(rgb(0x4b351b))
-                        .shadow_lg()
+                        .shadow(popover_shadow(&p))
                         .child(
                             div()
                                 .flex_1()
@@ -40863,7 +41377,7 @@ impl Render for QuickNoteWindow {
                         .border_1()
                         .border_color(rgb(0x287a57))
                         .bg(rgb(0x153d2d))
-                        .shadow_lg()
+                        .shadow(popover_shadow(&palette))
                         .child(
                             div()
                                 .w(px(22.))
