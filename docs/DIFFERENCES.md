@@ -575,3 +575,17 @@
 - 迁移与同步：SQLite schema 升到 32，`pages.kind` 以带列存在性检查的 backfill 添加（重复运行/老测试回放不报 duplicate），并把已有 `boards.page` 对应页面回填为 board；repository load 再按 board 行校正旧壳写入的形状。同步 `SPage` 增加带 serde 默认值的 kind，旧端缺省时由 board 行反推，合并结果和 `from_json` 都做同一归一化。这使得 `v31` 旧库升级、旧端同步、全新库创建三条路都不会把 board 当作普通页面。
 - 理由：用户 2027-01-02 再次强调画板要与页面同等处理，而不是“某个页面里面是否含有画板”。仅把画板显示在目录里不够；必须消除页面可挂/可切的 board 语义、独立决定页面类型，并让旧数据迁移到同一模型。
 - 验收：core 的 `PageKind` 结构与读写、迁移 32 的 v31 回填 `v31_libraries_backfill_board_pages_as_the_board_kind`、板面复制 `duplicating_a_board_copies_nodes_and_edges_with_fresh_identities` 全通过；core 全量 335 lib + 20 backup + 4 board + 9 find + 70 markdown + 18 search + 52 storage 通过（原有 ignored 保留）。GPUI 的 `a_board_page_opens_as_a_board_and_the_document_has_no_board_switch` 验证画板页直接打开 board、顶栏无 board 开关、切到文档页恢复文档再切回 board；`duplicating_a_board_page_copies_its_kind_and_canvas` 验证复制页仍是 Board 且节点/边保留；`the_board_renders_fixed_nodes_and_persists_links`、`a_board_outline_is_the_same_graph_in_wrapping_rows`、`a_board_is_created_as_a_page_from_the_workspace_add_menu` 等回归通过。真实 0.1.89 窗口截图确认“高性价比”以独立画布页面打开，顶栏无“返回文档/画板”开关。
+
+## 顶栏改为 Quiet.md 的无分割线布局，文档“…”菜单带你所说的页面设置弹窗（2027-01-02）
+
+- 旧行为：内容顶栏 32pt 高、底部有 1px 分割线；左侧是文件夹图标 + 当前页标题，`…` 紧贴标题；右侧窗口按钮是 28×28、无竖线；页面菜单虽然已收窄成 256pt 纵向列表，但打开后仍是平铺的图标/封面/字体/宽度/小字/反链行，没有 Quiet 的“页面设置 / 视图 / 复制 / 导出”子菜单，也没有三张页宽选择卡。
+- 新行为：顶栏按 Quiet 的 `HEADER_H=40` 规格实现，无底部分割线；左侧 `Quire › 祖先 › 当前` 面包屑（祖先可点击，长链折叠中间），右侧 `+ · 搜索 · …` 32×32 按钮在 163pt 窗口控制区之前；侧栏顶部行同步 40pt；窗口控制区改成 1pt×18pt 竖线 + 三个 32×32 按钮（7pt 外边距）。`…` 主菜单 256pt，页面设置 288pt 左侧子菜单含“为当前窗口选择合适页宽”的 66pt 标准/较宽/全宽三卡与设置图标/封面行；视图 288pt 子菜单含字体、小号文字、显示反向链接；复制/导出 224pt；子菜单首行与打开它的行平齐、距主菜单 4pt，左边放不下时翻到右侧。较宽为 920pt 本地偏好，全宽继续写 core `full_width`，标准为 760pt。
+- 理由：用户 2027-01-02 上传 Quiet Notes 截图，直接要求 GPUI 画面向其靠拢，并点名三点在右、顶部无分割线、页面设置等以弹窗形式呈现。这是明确的视觉与交互方向变更；旧平铺菜单既不符合参考图，也把“页面设置”和页面身份/视图开关混成同一层。保留 GPUI 已有的图标、封面、字体、小字、反链、版本历史、收藏/锁定、子页面、副本、模板、复制 Markdown、导出、设置与删除能力，只是按 Quiet 的信息层级重新归组。
+- 验收：`view_tests::the_document_menu_hangs_right_and_opens_page_setup_beside_it` 从真实渲染点击验证锚点/宽度/高度/子菜单 4pt 间距与首行齐平、三张宽度卡、宽 920/全宽 1120/标准 760、视图开关与 Esc 分层、复制动作；`the_top_bar_names_the_current_page` 验证 40pt、面包屑根/祖先/当前、右侧按钮及 163pt 保留区、祖先点击回页；`the_content_navigation_bar_follows_the_ui_scale`、`the_title_bar_window_buttons_are_the_systems_and_close_saves_first` 同步验证缩放与 32pt 窗口按钮几何。隔离 1280×800 深色真窗实拍确认顶栏无分割线、右侧 `+ 搜索 …`、主菜单与页面设置左右两栏、三张宽度卡及选择“较宽”后的正文列宽变化（图存 `.scratch/quiet-header-page-settings.png`）。`cargo check --all-targets` 通过；GPUI lib 83 项全过；bin 并行 175 过 / 7 失败，其中 6 项为既有跨块拖选/导轨断言，另一项为 `the_content_navigation_bar_follows_the_ui_scale` 在并行套件中读到全局缩放 1.0（单独运行通过）。`--smoke-test` 两次均在既有 MCP 响应等待处超时，未覆盖到本轮菜单段。
+
+## 历史混合页迁回正文页并拆出同级画板（2027-01-02）
+
+- 旧行为：迁移 32 把旧库里所有带 board 行的页面都标记为 Board；如果该页同时存有历史正文块（0.1.85 前“页面里的画板”可以把两者并存），正文仍在数据库中但画板页不显示，用户的关键内容不可见。
+- 新行为：迁移 33 只对“kind=board、有 board 行、且有真实正文内容（存在非空文本/非段落块，或多于一个占位块）”的历史页做拆分：原 Page 的 kind 改回 Document，原 blocks 原样保留；board 行迁到一个新建同父级 Page（kind=Board），标题保留原名或追加“ 画板”，board uuid、节点与连线不变；`gpui.board.layout` 本地偏好随 page id 迁到新画板页，旧 board.view 偏好移除。只有单个空白占位段的旧画板页继续作为 Board。
+- 理由：用户确认“要迁移，目前的画板没那么重要，但原本的正文比较重要，原本的画板都是随手创建的”。因此不能隐藏原正文，也不能丢掉原画板数据；拆成正文页和同级画板页最稳妥。此迁移在 core 中执行，使 0.1.89 已迁移过的真实库也能在 0.1.90 自动修复。
+- 验收：core `board_test::legacy_hybrid_pages_keep_their_body_and_move_the_board_to_a_peer` 从 v32 混合夹具断言原页恢复 Document、正文块仍在原页、board 移到新 Board 页并指向其 page id；真实 0.1.90 启动后旧页“高性价比”直接显示其原正文，同时目录出现同级“高性价比 画板”。核心测试 `board_test` 5/5 通过；GPUI lib 83 全过，bin 182 项中 176 过 / 6 既有失败。
