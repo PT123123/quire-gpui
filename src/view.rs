@@ -67,12 +67,17 @@ const SPACE_16: f32 = 64.;
 // ratio: 16/26 for Chinese body copy at roughly 1.6, 24/32 for H2, 40/48 for
 // H1. UI labels use the small end (Xs for group captions, Sm for controls).
 const TYPE_XS: (f32, f32) = (12., 16.);
-const TYPE_SM: (f32, f32) = (14., 20.);
-const TYPE_BASE: (f32, f32) = (16., 26.);
-const TYPE_CODE: (f32, f32) = (14., 20.);
-const TYPE_LG: (f32, f32) = (20., 30.);
-const TYPE_H2: (f32, f32) = (24., 32.);
-const TYPE_H1: (f32, f32) = (40., 48.);
+/// UI labels, breadcrumbs and the sidebar: Fluent's 13/20 control text.
+const TYPE_SM: (f32, f32) = (13., 20.);
+/// Small-text pages: the compact reading body.
+const TYPE_BODY_SM: (f32, f32) = (14., 20.);
+/// Long-form Chinese body copy on the compact desktop ramp.
+const TYPE_BASE: (f32, f32) = (16., 24.);
+const TYPE_CODE: (f32, f32) = (13., 20.);
+/// H3 sits on the body size and separates itself by weight.
+const TYPE_LG: (f32, f32) = (16., 24.);
+const TYPE_H2: (f32, f32) = (20., 28.);
+const TYPE_H1: (f32, f32) = (28., 36.);
 
 /// How long a receipt stays up.
 ///
@@ -935,22 +940,22 @@ fn board_shape_label(shape: BoardShape) -> &'static str {
 }
 
 // Shared popover geometry from the spacing scale: 256/224 wide surfaces,
-// 36pt rows at 14/20 typography, 12pt horizontal padding, 8pt corner on both
+// 32pt rows at 14/20 typography, 12pt horizontal padding, 8pt corner on both
 // rows and surface, 8pt panel padding, and 8pt above/below every rule.
 const MENU_WIDTH: f32 = 256.;
 const MENU_WIDTH_SM: f32 = 224.;
-const MENU_ROW_HEIGHT: f32 = 36.;
+const MENU_ROW_HEIGHT: f32 = 32.;
 const MENU_ROW_PADDING: f32 = SPACE_3;
 const MENU_PANEL_PADDING: f32 = SPACE_2;
 const MENU_RADIUS: f32 = SPACE_2;
 const MENU_GAP: f32 = 0.;
 /// 0.5pt hairline with 8pt of air above and below it.
 const MENU_RULE_HEIGHT: f32 = 0.5 + SPACE_2 * 2.;
-/// The content header: a 56pt drag area with 36pt ghost actions and a 16pt
+/// The content header: a 48pt drag area with 32pt ghost actions and a 16pt
 /// left inset. It carries no bottom rule. The caption strip is separate
 /// system chrome and is reserved in raw pixels (see the caption constants).
-const HEADER_HEIGHT: f32 = 56.;
-const HEADER_ACTION_SIZE: f32 = 36.;
+const HEADER_HEIGHT: f32 = 48.;
+const HEADER_ACTION_SIZE: f32 = 32.;
 const HEADER_ACTION_GAP: f32 = SPACE_2;
 const HEADER_INSET_LEFT: f32 = SPACE_4;
 /// Windows 11 caption buttons at 100% DPI: 46×32 each, three in a row with no
@@ -2368,20 +2373,20 @@ fn rail_button(width: f32, muted: Hsla) -> Div {
         .text_color(muted)
 }
 
-/// The reading scale's heading rhythm: H1 opens a 48pt section and sits 32pt
-/// over the copy below it; H2 opens 48pt and closes with 16pt; H3 opens 32pt
-/// and closes with 12pt.
+/// The compact reading scale's heading rhythm: H1 opens a 32pt section and
+/// sits 16pt over the copy below it; H2 opens 32pt and closes with 12pt; H3
+/// opens 24pt and closes with 12pt.
 fn heading_margins(kind: BlockKind) -> (f32, f32) {
     match kind {
-        BlockKind::Heading1 => (SPACE_12, SPACE_8),
-        BlockKind::Heading2 => (SPACE_12, SPACE_4),
-        BlockKind::Heading3 => (SPACE_8, SPACE_3),
-        _ => (SPACE_4, SPACE_6),
+        BlockKind::Heading1 => (SPACE_8, SPACE_4),
+        BlockKind::Heading2 => (SPACE_8, SPACE_3),
+        BlockKind::Heading3 => (SPACE_6, SPACE_3),
+        _ => (SPACE_2, SPACE_4),
     }
 }
 
-/// The space a block takes above and below itself. Paragraphs are 24pt apart
-/// (16 above, 24 below: with margin collapsing the larger wins), list items
+/// The space a block takes above and below itself. Paragraphs are 16pt apart
+/// (8 above, 16 below: with margin collapsing the larger wins), list items
 /// stay tight at 8pt so a list reads as one group, and decorated blocks keep
 /// a 16pt frame. Headings use their own rhythm.
 fn block_margins(kind: BlockKind) -> (f32, f32) {
@@ -2393,13 +2398,13 @@ fn block_margins(kind: BlockKind) -> (f32, f32) {
         | BlockKind::Numbered
         | BlockKind::Todo
         | BlockKind::Toggle => (SPACE_2, SPACE_2),
-        _ => (SPACE_4, SPACE_6),
+        _ => (SPACE_2, SPACE_4),
     }
 }
 
 /// The space above a block, with its neighbour's bottom margin and its own
-/// top margin collapsed into the larger of the two. Two paragraphs sit 24pt
-/// apart; an H2 opens its own 48pt above it and keeps only 16pt below.
+/// top margin collapsed into the larger of the two. Two paragraphs sit 16pt
+/// apart; an H2 opens its own 32pt above it and keeps only 12pt below.
 ///
 /// The first block of a list has no neighbour to collapse with, so it gets
 /// nothing: its own top margin collapses with the page's, as CSS does.
@@ -2440,7 +2445,7 @@ fn block_line_height(kind: BlockKind, small_text: bool) -> f32 {
         BlockKind::Heading2 => TYPE_H2.1,
         BlockKind::Heading3 => TYPE_LG.1,
         BlockKind::Code => TYPE_CODE.1,
-        _ if small_text => TYPE_SM.1,
+        _ if small_text => TYPE_BODY_SM.1,
         _ => TYPE_BASE.1,
     }
 }
@@ -3778,7 +3783,28 @@ mod view_tests {
         });
         assert!(picker.0);
         assert_eq!(picker.1, super::BoardPickerMode::Add);
-        assert!(window.debug_bounds("board-new-node-row").is_some());
+        // A fresh picker adds existing pages only. The new-page form is a
+        // secondary action and must not be open, nor create anything, by
+        // default.
+        assert!(
+            window.debug_bounds("board-new-node-row").is_none(),
+            "the new-page form must start closed"
+        );
+        let pages_before = window.read(|app| workspace.read(app).session.pages.len());
+        let toggle = window
+            .debug_bounds("board-new-page-toggle")
+            .expect("the picker offers an explicit new-page action");
+        window.simulate_click(center(toggle), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(
+            window.debug_bounds("board-new-node-row").is_some(),
+            "opening the secondary form reveals the page-title input"
+        );
+        assert_eq!(
+            window.read(|app| workspace.read(app).session.pages.len()),
+            pages_before,
+            "opening the new-page form itself creates no page"
+        );
 
         let title = "研究节点";
         window.update(|_, app| {
@@ -3905,6 +3931,71 @@ mod view_tests {
         assert_eq!(after.1.len(), 1, "rebinding keeps every existing edge");
         assert_eq!(after.2, owner);
         assert!(!after.3);
+    }
+
+    /// Adding a node from an existing page is the default: opening the picker
+    /// creates nothing, and picking a page adds a node without a new page.
+    #[gpui::test]
+    fn binding_an_existing_page_as_a_node_creates_no_page(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-board-existing-node");
+        let (spare, owner) = window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                let spare = this.session.create_page(None);
+                this.session.select_page(spare);
+                this.session.set_page_title("已有页面".into());
+                this.add_board_page(None, window, cx);
+                (spare, this.session.page.id)
+            })
+        });
+        window.run_until_parked();
+        let board = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .boards
+                .board_for_page(owner)
+                .unwrap()
+                .uuid
+                .clone()
+        });
+        let pages_before = window.read(|app| workspace.read(app).session.pages.len());
+        let add = required_bounds(window, "board-add-node");
+        window.simulate_click(center(add), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(window.read(|app| workspace.read(app).board_picker_open));
+        assert!(
+            window.debug_bounds("board-new-page-toggle-row").is_some()
+                && !window.read(|app| workspace.read(app).board_new_page_form_open),
+            "the picker defaults to existing pages"
+        );
+        assert_eq!(
+            window.read(|app| workspace.read(app).session.pages.len()),
+            pages_before,
+            "opening the picker creates no page"
+        );
+        let spare_row = required_bounds(
+            window,
+            static_selector(format!("board-pick-page-{}", spare.0)),
+        );
+        window.simulate_click(center(spare_row), gpui::Modifiers::none());
+        window.run_until_parked();
+        let (pages_after, picker_open, nodes) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.session.pages.len(),
+                this.board_picker_open,
+                this.session.boards.board(&board).unwrap().nodes.clone(),
+            )
+        });
+        assert_eq!(
+            pages_after, pages_before,
+            "binding an existing page as a node must not create a page"
+        );
+        assert!(!picker_open);
+        assert!(
+            nodes.iter().any(|node| node.page == spare),
+            "the existing page became a node"
+        );
     }
 
     #[gpui::test]
@@ -5475,13 +5566,13 @@ mod view_tests {
     fn menu_metrics_follow_the_spacing_scale() {
         assert_eq!(super::MENU_WIDTH, 256.);
         assert_eq!(super::MENU_WIDTH_SM, 224.);
-        assert_eq!(super::MENU_ROW_HEIGHT, 36.);
+        assert_eq!(super::MENU_ROW_HEIGHT, 32.);
         assert_eq!(super::MENU_PANEL_PADDING, 8.);
         assert_eq!(super::MENU_ROW_PADDING, 12.);
         assert_eq!(super::MENU_RADIUS, 8.);
         assert_eq!(super::MENU_GAP, 0.);
         assert_eq!(super::MENU_RULE_HEIGHT, 16.5);
-        assert_eq!(super::menu_height(4, 1), 176.5);
+        assert_eq!(super::menu_height(4, 1), 160.5);
         let dark = super::popover_shadow(&super::Palette::load("midnight"));
         assert_eq!(dark.len(), 2, "the dark popover gets a drop plus a contact shadow");
         assert!(
@@ -5498,7 +5589,7 @@ mod view_tests {
 
     /// The shell's shared tokens and the geometry they produce: a 240pt
     /// sidebar (200–244 range) with 12pt insets, 32pt rows 8pt apart under a
-    /// 56pt header, and a 720pt reading column whose title and first block
+    /// 48pt header, and a 720pt reading column whose title and first block
     /// open on one edge.
     #[gpui::test]
     fn the_shell_follows_the_spacing_scale(cx: &mut TestAppContext) {
@@ -5507,8 +5598,15 @@ mod view_tests {
         assert_eq!(super::SIDEBAR_MAX_WIDTH, 244.);
         assert_eq!(super::SIDEBAR_RAIL_WIDTH, 72.);
         assert_eq!(super::DOC_WIDTH_STANDARD, 720.);
-        assert_eq!(super::HEADER_HEIGHT, 56.);
-        assert_eq!(super::HEADER_ACTION_SIZE, 36.);
+        assert_eq!(super::HEADER_HEIGHT, 48.);
+        assert_eq!(super::HEADER_ACTION_SIZE, 32.);
+        // The compact desktop type ramp.
+        assert_eq!(super::TYPE_H1, (28., 36.));
+        assert_eq!(super::TYPE_H2, (20., 28.));
+        assert_eq!(super::TYPE_BASE, (16., 24.));
+        assert_eq!(super::TYPE_BODY_SM, (14., 20.));
+        assert_eq!(super::TYPE_SM, (13., 20.));
+        assert_eq!(super::TYPE_XS, (12., 16.));
         assert_eq!(super::SPACE_1, 4.);
         assert_eq!(super::SPACE_2, 8.);
         assert_eq!(super::SPACE_3, 12.);
@@ -5564,7 +5662,7 @@ mod view_tests {
             12.,
             "the sidebar inset is 12pt"
         );
-        assert_eq!(f32::from(header.size.height), 56., "the header row is 56pt");
+        assert_eq!(f32::from(header.size.height), 48., "the header row is 48pt");
         assert_eq!(
             f32::from(tasks.origin.y - notes.origin.y),
             40.,
@@ -5573,7 +5671,7 @@ mod view_tests {
         let bar = window
             .debug_bounds("content-navigation")
             .expect("the content bar is laid out");
-        assert_eq!(f32::from(bar.size.height), 56., "the top bar is 56pt");
+        assert_eq!(f32::from(bar.size.height), 48., "the top bar is 48pt");
 
         // Title and first body block share one left edge.
         let first_block = window.read(|app| workspace.read(app).session.blocks()[0].id);
@@ -5606,25 +5704,6 @@ mod view_tests {
         assert_eq!(shell_mode_for_width(1007.), ShellMode::Rail);
         assert_eq!(shell_mode_for_width(1008.), ShellMode::Wide);
         assert_eq!(shell_mode_for_width(1920.), ShellMode::Wide);
-    }
-
-    /// Flat dark themes open their workspace on pure black; the light theme
-    /// and the four gradient themes keep their authored backgrounds.
-    #[test]
-    fn flat_dark_themes_open_on_a_black_canvas() {
-        let black = Palette::color("#000000");
-        let light = Palette::load("light");
-        assert_eq!(light.canvas(), Palette::color(&light.bg));
-        for id in [
-            "midnight", "graphite", "violet", "emerald", "amber", "ocean", "rose",
-        ] {
-            let palette = Palette::load(id);
-            assert_eq!(palette.canvas(), black, "{id} opens on pure black");
-            assert_eq!(palette.canvas_end(), black, "{id} has a flat black canvas");
-        }
-        let jade = Palette::load("jade");
-        assert_eq!(jade.canvas(), Palette::color("#0f4938"));
-        assert_eq!(jade.canvas_end(), Palette::color("#0a2442"));
     }
 
     /// The three shell layouts reflow with the window, keeping the icon rail
@@ -5726,8 +5805,8 @@ mod view_tests {
             ),
         );
         assert!(
-            (f32::from(convert.size.height) - 36.).abs() < 0.5,
-            "menu rows are 36pt: {convert:?}"
+            (f32::from(convert.size.height) - 32.).abs() < 0.5,
+            "menu rows are 32pt: {convert:?}"
         );
         assert!(
             window
@@ -5772,8 +5851,8 @@ mod view_tests {
             "the document menu keeps Quiet's 256pt width, got {menu:?}"
         );
         assert!(
-            (f32::from(menu.origin.y) - 64.).abs() < 0.5,
-            "the menu hangs 8pt below the 56pt header"
+            (f32::from(menu.origin.y) - 56.).abs() < 0.5,
+            "the menu hangs 8pt below the 48pt header"
         );
         assert!(
             (f32::from(menu.origin.x + menu.size.width) - f32::from(toggle.origin.x + toggle.size.width))
@@ -5798,8 +5877,8 @@ mod view_tests {
         ] {
             let row = required_bounds(window, selector);
             assert!(
-                (f32::from(row.size.height) - 36.).abs() < 0.5,
-                "{selector} must use the shared 36pt menu row"
+                (f32::from(row.size.height) - 32.).abs() < 0.5,
+                "{selector} must use the shared 32pt menu row"
             );
         }
         assert!(
@@ -5843,8 +5922,8 @@ mod view_tests {
         for selector in ["page-icon-picker", "page-cover-picker"] {
             let row = required_bounds(window, selector);
             assert!(
-                (f32::from(row.size.height) - 36.).abs() < 0.5,
-                "{selector} stays a 36pt menu row inside the flyout"
+                (f32::from(row.size.height) - 32.).abs() < 0.5,
+                "{selector} stays a 32pt menu row inside the flyout"
             );
         }
         assert!(
@@ -5915,8 +5994,8 @@ mod view_tests {
         ] {
             let row = required_bounds(window, selector);
             assert!(
-                (f32::from(row.size.height) - 36.).abs() < 0.5,
-                "{selector} is a 36pt row in the 视图 flyout"
+                (f32::from(row.size.height) - 32.).abs() < 0.5,
+                "{selector} is a 32pt row in the 视图 flyout"
             );
         }
         let before_small = window.read(|app| workspace.read(app).session.page.small_text);
@@ -6049,8 +6128,8 @@ mod view_tests {
         ] {
             let row = required_bounds(window, selector);
             assert!(
-                (f32::from(row.size.height) - 36.).abs() < 0.5,
-                "{selector} must use the shared 36pt menu row"
+                (f32::from(row.size.height) - 32.).abs() < 0.5,
+                "{selector} must use the shared 32pt menu row"
             );
         }
         let content_sort = required_bounds(window, "organizer-sort-note-content");
@@ -6427,16 +6506,16 @@ mod view_tests {
     /// groups.
     #[test]
     fn the_typography_follows_the_reading_scale() {
-        assert_eq!(heading_margins(BlockKind::Heading1), (48., 32.));
-        assert_eq!(heading_margins(BlockKind::Heading2), (48., 16.));
-        assert_eq!(heading_margins(BlockKind::Heading3), (32., 12.));
+        assert_eq!(heading_margins(BlockKind::Heading1), (32., 16.));
+        assert_eq!(heading_margins(BlockKind::Heading2), (32., 12.));
+        assert_eq!(heading_margins(BlockKind::Heading3), (24., 12.));
         // A decorated block keeps a 16pt frame; a table keeps the same.
         assert_eq!(block_margins(BlockKind::Code), (16., 16.));
         assert_eq!(block_margins(BlockKind::Callout), (16., 16.));
         assert_eq!(block_margins(BlockKind::Table), (16., 16.));
-        // Paragraphs are 24pt apart under margin collapsing; list items are
+        // Paragraphs are 16pt apart under margin collapsing; list items are
         // one tight group at 8pt.
-        assert_eq!(block_margins(BlockKind::Paragraph), (16., 24.));
+        assert_eq!(block_margins(BlockKind::Paragraph), (8., 16.));
         assert_eq!(block_margins(BlockKind::Bullet), (8., 8.));
         assert_eq!(block_margins(BlockKind::Todo), (8., 8.));
     }
@@ -6445,21 +6524,21 @@ mod view_tests {
     /// margin and this one's top margin.
     #[test]
     fn the_block_margins_collapse_to_the_larger_margin() {
-        // Two paragraphs: 24 under, 16 over, so 24.
+        // Two paragraphs: 16 under, 8 over, so 16.
         assert_eq!(
             collapsed_gap_above(Some(BlockKind::Paragraph), BlockKind::Paragraph),
-            24.
+            16.
         );
-        // H1's 32pt bottom margin wins over the paragraph's 16pt top margin.
+        // H1's 16pt bottom margin wins over the paragraph's 8pt top margin.
         assert_eq!(
             collapsed_gap_above(Some(BlockKind::Heading1), BlockKind::Paragraph),
-            32.
+            16.
         );
-        // The heading after a paragraph takes its own 48, not the paragraph's
-        // 24.
+        // The heading after a paragraph takes its own 32, not the paragraph's
+        // 16.
         assert_eq!(
             collapsed_gap_above(Some(BlockKind::Paragraph), BlockKind::Heading1),
-            48.
+            32.
         );
         // A list item keeps the group tight at 8pt.
         assert_eq!(
@@ -6473,7 +6552,7 @@ mod view_tests {
         // Control leg: the collapse is the larger of the pair, not the sum.
         assert_ne!(
             collapsed_gap_above(Some(BlockKind::Heading1), BlockKind::Paragraph),
-            32. + 16.
+            16. + 8.
         );
     }
 
@@ -6548,13 +6627,13 @@ mod view_tests {
         });
         assert_eq!(
             sizes[0],
-            (16., 26.),
-            "the body is 16pt on a 26pt line"
+            (16., 24.),
+            "the body is 16pt on a 24pt line"
         );
         assert_eq!(
             sizes[1],
-            (40., 48.),
-            "an H1 is 40pt on a 48pt line"
+            (28., 36.),
+            "an H1 is 28pt on a 36pt line"
         );
     }
 
@@ -6659,7 +6738,7 @@ mod view_tests {
             paragraph_handle.origin.y + paragraph_handle.size.height / 2.;
         assert!(
             (f32::from(paragraph_rail_center - paragraph_line_center)).abs() <= 1.,
-            "a body handle is centred on its 26pt first line: row {:?}, handle {:?}",
+            "a body handle is centred on its 24pt first line: row {:?}, handle {:?}",
             paragraph_row,
             paragraph_handle
         );
@@ -6691,9 +6770,9 @@ mod view_tests {
         );
     }
 
-    /// The space between two blocks is the collapsed margin: 24pt between
-    /// paragraphs, H1 opens 48pt above itself, and the paragraph under it
-    /// keeps H1's 32pt bottom margin.
+    /// The space between two blocks is the collapsed margin: 16pt between
+    /// paragraphs, H1 opens 32pt above itself, and the paragraph under it
+    /// keeps H1's 16pt bottom margin.
     #[gpui::test]
     fn the_block_gaps_follow_the_collapsed_margins(cx: &mut TestAppContext) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-block-gaps");
@@ -6743,18 +6822,18 @@ mod view_tests {
             f32::from(below.origin.y - (above.origin.y + above.size.height))
         };
         assert!(
-            (gap(ids[0], ids[1]) - 24.).abs() < 0.5,
-            "two paragraphs sit 24pt apart, got {}",
+            (gap(ids[0], ids[1]) - 16.).abs() < 0.5,
+            "two paragraphs sit 16pt apart, got {}",
             gap(ids[0], ids[1])
         );
         assert!(
-            (gap(ids[1], ids[2]) - 48.).abs() < 0.5,
-            "a heading opens its own 48pt, got {}",
+            (gap(ids[1], ids[2]) - 32.).abs() < 0.5,
+            "a heading opens its own 32pt, got {}",
             gap(ids[1], ids[2])
         );
         assert!(
-            (gap(ids[2], ids[3]) - 32.).abs() < 0.5,
-            "the paragraph under H1 keeps H1's 32pt bottom margin, got {}",
+            (gap(ids[2], ids[3]) - 16.).abs() < 0.5,
+            "the paragraph under H1 keeps H1's 16pt bottom margin, got {}",
             gap(ids[2], ids[3])
         );
     }
@@ -7930,8 +8009,8 @@ mod view_tests {
             .expect("the unified bar is laid out");
         assert_eq!(
             top_bar.size.height,
-            px(56.),
-            "the content header is the 56pt strip, with no rule below it"
+            px(48.),
+            "the content header is the 48pt strip, with no rule below it"
         );
         assert!(
             route.origin.y >= top_bar.origin.y && route.bottom() <= top_bar.bottom(),
@@ -7954,8 +8033,8 @@ mod view_tests {
             let bounds = required_bounds(window, selector);
             assert_eq!(
                 bounds.size.height,
-                px(36.),
-                "{selector} is one of the 36pt ghost header actions"
+                px(32.),
+                "{selector} is one of the 32pt ghost header actions"
             );
             assert!(
                 bounds.origin.x > route.origin.x + px(80.),
@@ -10324,8 +10403,8 @@ mod view_tests {
         let scaled = quire_gpui::ui_scale::px;
         assert_eq!(back.size, size(scaled(32.), scaled(32.)));
         assert_eq!(forward.size, size(scaled(32.), scaled(32.)));
-        // The 56pt header centers the 32px arrows in the sidebar's own row.
-        let nav_y = (scaled(56.) - scaled(32.)) / 2.;
+        // The 48pt header centers the 32px arrows in the sidebar's own row.
+        let nav_y = (scaled(48.) - scaled(32.)) / 2.;
         // Sidebar padding 12 + Q tile 24 + 4pt header gap = 40.
         assert_eq!(back.origin, point(scaled(40.), nav_y));
         // The history arrows sit 4pt apart (32 + 4).
@@ -10396,7 +10475,7 @@ mod view_tests {
             window_width,
             "the close hit area reaches the window corner (no outer gap)"
         );
-        // The history arrows share the sidebar's own 56px top row with the
+        // The history arrows share the sidebar's own 48px top row with the
         // workspace mark and the toggle; the content bar starts right of it.
         let (back, forward) = (
             control(window, "navigate-back"),
@@ -10405,14 +10484,14 @@ mod view_tests {
         let bar = control(window, "content-navigation");
         assert_eq!(back.size, size(px(32.), px(32.)));
         assert_eq!(forward.size, size(px(32.), px(32.)));
-        assert_eq!(back.origin.y, px(12.));
-        assert_eq!(forward.origin, point(back.origin.x + px(36.), px(12.)));
+        assert_eq!(back.origin.y, px(8.));
+        assert_eq!(forward.origin, point(back.origin.x + px(36.), px(8.)));
         assert!(
             back.origin.x + back.size.width < bar.origin.x,
             "the arrows are inside the sidebar, not the content bar"
         );
         let toggle = control(window, "sidebar-toggle");
-        assert_eq!(toggle.origin.y, px(12.));
+        assert_eq!(toggle.origin.y, px(8.));
         assert!(
             toggle.origin.x < bar.origin.x,
             "the toggle is inside the sidebar header"
@@ -11549,25 +11628,6 @@ impl Palette {
     fn color(value: &str) -> Hsla {
         rgb(u32::from_str_radix(value.trim_start_matches('#'), 16).expect("palette hex")).into()
     }
-    /// The workspace canvas behind the reading view and the top bar. Flat
-    /// dark themes open on pure black; the light theme and the four gradient
-    /// themes keep their authored background (a gradient theme's two stops
-    /// still ramp top to bottom).
-    fn canvas(&self) -> Hsla {
-        if !self.light && self.bg == self.grad2 {
-            gpui::rgb(0x000000).into()
-        } else {
-            Self::color(&self.bg)
-        }
-    }
-    /// The far stop of the canvas ramp (identical to `canvas` on flat themes).
-    fn canvas_end(&self) -> Hsla {
-        if !self.light && self.bg == self.grad2 {
-            gpui::rgb(0x000000).into()
-        } else {
-            Self::color(&self.grad2)
-        }
-    }
     fn block_text(&self, slot: i32) -> Hsla {
         let dark = !self.light;
         let values = if dark {
@@ -11870,6 +11930,10 @@ pub struct Workspace {
     subtask_title_subscription: Option<Subscription>,
     board_node_title_subscription: Option<Subscription>,
     board_node_title_draft: String,
+    /// The "create a page and bind it" form is secondary and closed by
+    /// default: adding a board node picks an existing page unless the user
+    /// explicitly opens this form.
+    board_new_page_form_open: bool,
     database_cell_subscription: Option<Subscription>,
     database_formula_subscription: Option<Subscription>,
     database_option_subscription: Option<Subscription>,
@@ -12323,7 +12387,7 @@ impl Workspace {
         let board_node_title_input =
             cx.new(|cx| TextInput::new(String::new(), Vec::new(), 13., window, cx));
         board_node_title_input.update(cx, |input, _| {
-            input.placeholder = Some("新节点名称，例如：竞品分析".into())
+            input.placeholder = Some("新页面标题（会创建页面）".into())
         });
         let task_list_name_input =
             cx.new(|cx| TextInput::new(String::new(), Vec::new(), 12., window, cx));
@@ -12568,6 +12632,7 @@ impl Workspace {
             subtask_title_subscription: None,
             board_node_title_subscription: None,
             board_node_title_draft: String::new(),
+            board_new_page_form_open: false,
             database_cell_subscription: None,
             database_formula_subscription: None,
             database_option_subscription: None,
@@ -15552,8 +15617,8 @@ impl Workspace {
         if !self.session.editable(block.id) {
             return None;
         }
-        // The reading scale: body 16/26 (about 1.6, readable for dense
-        // Chinese copy), H1 40/48, H2 24/32, H3 20/30. Line boxes are
+        // The compact reading scale: body 16/24 for long Chinese copy (small
+        // text 14/20), H1 28/36, H2 20/28, H3 16/24. Line boxes are
         // absolute, not ratios, so the rail's first-line math stays exact.
         let font = match block.kind {
             BlockKind::Heading1 => TYPE_H1.0,
@@ -15561,7 +15626,7 @@ impl Workspace {
             BlockKind::Heading3 => TYPE_LG.0,
             // The code block is a `pre`: the small UI size on a 20pt line.
             BlockKind::Code => TYPE_CODE.0,
-            _ if self.session.page.small_text => TYPE_SM.0,
+            _ if self.session.page.small_text => TYPE_BODY_SM.0,
             _ => TYPE_BASE.0,
         };
         let line_height = block_line_height(block.kind, self.session.page.small_text);
@@ -22932,6 +22997,7 @@ impl Workspace {
         self.board_connect_from = None;
         self.board_picker_open = false;
         self.board_picker_mode = BoardPickerMode::Add;
+        self.board_new_page_form_open = false;
         self.board_drag = None;
         self.board_edge_dashed = false;
         self.board_edge_arrow = true;
@@ -22987,6 +23053,7 @@ impl Workspace {
         }
         self.board_picker_mode = BoardPickerMode::Add;
         self.board_picker_open = true;
+        self.board_new_page_form_open = false;
         self.board_connect_from = None;
         self.board_drag = None;
         self.board_node_title_draft.clear();
@@ -23015,6 +23082,7 @@ impl Workspace {
     fn close_board_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.board_picker_open = false;
         self.board_picker_mode = BoardPickerMode::Add;
+        self.board_new_page_form_open = false;
         self.board_node_title_draft.clear();
         self.board_node_title_input.update(cx, |input, cx| {
             input.reset(String::new(), Vec::new(), 0, cx);
@@ -23022,10 +23090,29 @@ impl Workspace {
         window.focus(&self.board_focus);
         cx.notify();
     }
+    /// Reveal the explicit "new page + node" form. It stays closed by default
+    /// because a board node is just a card in the graph; it only becomes a
+    /// page when the user asks for one.
+    fn open_board_new_page_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.page.locked
+            || !self.board_picker_open
+            || self.board_picker_mode != BoardPickerMode::Add
+        {
+            return;
+        }
+        self.board_new_page_form_open = true;
+        self.board_node_title_draft.clear();
+        self.board_node_title_input.update(cx, |input, cx| {
+            input.reset(String::new(), Vec::new(), 0, cx);
+        });
+        window.focus(&self.board_node_title_input.read(cx).focus);
+        cx.notify();
+    }
     fn create_board_node_from_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session.page.locked
             || !self.board_picker_open
             || self.board_picker_mode != BoardPickerMode::Add
+            || !self.board_new_page_form_open
         {
             return;
         }
@@ -25375,6 +25462,7 @@ impl Workspace {
         self.board_connect_from = None;
         self.board_picker_open = false;
         self.board_picker_mode = BoardPickerMode::Add;
+        self.board_new_page_form_open = false;
         self.board_drag = None;
         self.sync_inputs(window, cx);
         window.focus(&self.board_focus);
@@ -27040,7 +27128,7 @@ impl Workspace {
             .child(
                 div()
                     .w_full()
-                    .mb(px(SPACE_8))
+                    .mb(px(SPACE_6))
                     .text_size(px(TYPE_H1.0))
                     .line_height(px(TYPE_H1.1))
                     .font_weight(FontWeight::BOLD)
@@ -32903,9 +32991,9 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(muted)
-                            .child("新建节点页面，或绑定已有页面；节点同时是页面目录中的页面。"),
+                                    .text_size(px(12.))
+                                    .text_color(muted)
+                                    .child("选择一个已有页面作为节点；需要新页面时再单独创建。"),
                     )
                     .child(
                         board_tool_button("board-empty-add", "＋ 新建节点", false, !locked, &p)
@@ -33043,7 +33131,7 @@ impl Workspace {
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(text)
                                                 .child(if add_mode {
-                                                    "新建或绑定节点"
+                                                    "添加节点"
                                                 } else {
                                                     "更换节点绑定的页面"
                                                 }),
@@ -33053,7 +33141,7 @@ impl Workspace {
                                                 .text_size(px(11.))
                                                 .text_color(muted)
                                                 .child(if add_mode {
-                                                    "新节点会以页面形式加入目录；也可以选一个已有页面作为节点。"
+                                                    "先选一个已有页面作为节点；需要新页面时再点“新建页面并绑定…”。"
                                                 } else {
                                                     "节点 UUID、形状、位置和已有连线都会保留。"
                                                 }),
@@ -33080,46 +33168,93 @@ impl Workspace {
                                 ),
                         )
                         .when(add_mode, |card| {
-                            card.child(
-                                div()
-                                    .id("board-new-node-row")
-                                    .debug_selector(|| "board-new-node-row".to_owned())
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .px(px(14.))
-                                    .py(px(10.))
-                                    .border_b_1()
-                                    .border_color(border)
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .h(px(34.))
-                                            .px(px(10.))
-                                            .rounded(px(7.))
-                                            .border_1()
-                                            .border_color(border)
-                                            .bg(Palette::color(&p.bg).opacity(0.28))
-                                            .flex()
-                                            .items_center()
-                                            .child(self.board_node_title_input.clone()),
-                                    )
-                                    .child(
-                                        board_tool_button(
-                                            "board-create-node-submit",
-                                            "新建并绑定",
-                                            false,
-                                            !locked,
-                                            &p,
+                            if self.board_new_page_form_open {
+                                card.child(
+                                    div()
+                                        .id("board-new-node-row")
+                                        .debug_selector(|| "board-new-node-row".to_owned())
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(8.))
+                                        .px(px(14.))
+                                        .py(px(10.))
+                                        .border_b_1()
+                                        .border_color(border)
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(muted)
+                                                .child("将新建一个子页面并把它绑定为节点。"),
                                         )
-                                        .on_click(cx.listener(
-                                            |this, _, window, cx| {
-                                                this.create_board_node_from_draft(window, cx)
-                                            },
-                                        )),
-                                    ),
-                            )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .h(px(34.))
+                                                        .px(px(10.))
+                                                        .rounded(px(7.))
+                                                        .border_1()
+                                                        .border_color(border)
+                                                        .bg(Palette::color(&p.bg).opacity(0.28))
+                                                        .flex()
+                                                        .items_center()
+                                                        .child(self.board_node_title_input.clone()),
+                                                )
+                                                .child(
+                                                    board_tool_button(
+                                                        "board-create-node-submit",
+                                                        "创建页面并绑定",
+                                                        false,
+                                                        !locked,
+                                                        &p,
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.create_board_node_from_draft(window, cx)
+                                                        },
+                                                    )),
+                                                ),
+                                        ),
+                                )
+                            } else {
+                                card.child(
+                                    div()
+                                        .id("board-new-page-toggle-row")
+                                        .debug_selector(|| "board-new-page-toggle-row".to_owned())
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .px(px(14.))
+                                        .py(px(10.))
+                                        .border_b_1()
+                                        .border_color(border)
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(12.))
+                                                .text_color(muted)
+                                                .child("默认只添加已有页面，不会自动创建新页面。"),
+                                        )
+                                        .child(
+                                            board_tool_button(
+                                                "board-new-page-toggle",
+                                                "新建页面并绑定…",
+                                                false,
+                                                !locked,
+                                                &p,
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_board_new_page_form(window, cx)
+                                            })),
+                                        ),
+                                )
+                            }
                         })
                         .child(
                             div()
@@ -39381,7 +39516,7 @@ impl Render for Workspace {
                 13.
             }))
             .text_color(text)
-            .bg(p.canvas())
+            .bg(Palette::color(&p.bg))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::quick_note))
             .on_action(cx.listener(Self::open_palette_action))
@@ -39462,8 +39597,8 @@ impl Render for Workspace {
                     .left_0()
                     .bg(linear_gradient(
                         180.,
-                        linear_color_stop(p.canvas(), 0.),
-                        linear_color_stop(p.canvas_end(), 1.),
+                        linear_color_stop(Palette::color(&p.bg), 0.),
+                        linear_color_stop(Palette::color(&p.grad2), 1.),
                     )
                     .color_space(ColorSpace::Srgb)),
             )
@@ -39478,8 +39613,8 @@ impl Render for Workspace {
                         .left_0()
                         .bg(linear_gradient(
                             180.,
-                            linear_color_stop(old_palette.canvas(), 0.),
-                            linear_color_stop(old_palette.canvas_end(), 1.),
+                            linear_color_stop(Palette::color(&old_palette.bg), 0.),
+                            linear_color_stop(Palette::color(&old_palette.grad2), 1.),
                         )
                         .color_space(ColorSpace::Srgb))
                         .with_animation(
