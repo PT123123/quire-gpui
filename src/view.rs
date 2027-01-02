@@ -2550,6 +2550,31 @@ fn settings_matches(query: &str, keywords: &str) -> bool {
     query.is_empty() || keywords.to_lowercase().contains(&query)
 }
 
+/// The settings navigation, one entry per group builder. While settings is
+/// open the sidebar is this list — the work-mode rows and the page tree give
+/// way, as in editors that keep their settings navigation in the same rail —
+/// and the content column builds only the active group. The keywords are the
+/// cross-tab search's map: a query filters every group at once, then the
+/// active tab resumes when the query clears. The index doubles as the stored
+/// `gpui.settings-tab` value.
+const SETTINGS_TABS: &[(&str, &str, &str)] = &[
+    ("palette", "外观", "外观 主题 缩放 界面 theme palette zoom"),
+    (
+        "zap",
+        "启动与快捷操作",
+        "启动 快捷 速记 新建笔记 hotkey alt+n alt+m",
+    ),
+    ("swap", "局域网同步", "同步 局域网 设备 端口 广播 sync lan"),
+    ("terminal", "MCP", "mcp agent 服务 端口 令牌 ai"),
+    ("keyboard", "快捷键", "快捷键 键盘 命令 shortcuts keyboard"),
+    (
+        "database",
+        "数据与备份",
+        "存储 备份 附件 数据 目录 backup storage",
+    ),
+    ("info", "关于", "关于 版本 about version"),
+];
+
 fn theme_palettes() -> Vec<(String, String)> {
     std::iter::once(("system".to_owned(), "跟随系统".to_owned()))
         .chain(Palette::all().iter().map(|palette| {
@@ -2633,11 +2658,12 @@ fn settings_group(
 #[inline(never)]
 fn settings_row(
     palette: &Palette,
-    id: &'static str,
+    id: impl Into<SharedString>,
     title: impl Into<SharedString>,
     description: impl Into<SharedString>,
     control: impl IntoElement,
 ) -> AnyElement {
+    let id = id.into();
     let row_debug = format!("settings-row-{id}");
     div()
         .id(SharedString::from(format!("settings-row-{id}")))
@@ -4269,8 +4295,8 @@ mod view_tests {
                 .count()
         });
         let plus = window
-            .debug_bounds("new-page-or-board")
-            .expect("the workspace heading must expose one add menu");
+            .debug_bounds("sidebar-new-page")
+            .expect("the sidebar's create row must expose the add menu");
         window.simulate_mouse_down(
             center(plus),
             gpui::MouseButton::Left,
@@ -6937,8 +6963,8 @@ mod view_tests {
     }
 
     #[gpui::test]
-    fn settings_uses_grouped_cards_with_right_aligned_controls(cx: &mut TestAppContext) {
-        let scratch = quire_core::testing::ScratchDir::new("gpui-settings-groups");
+    fn settings_tabs_live_in_the_sidebar_and_one_group_builds_at_a_time(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-settings-tabs");
         let (workspace, window) = mounted_workspace_at(cx, &scratch.path().join("quire.db"), false);
         window.simulate_resize(size(px(1200.), px(800.)));
         window.update(|_, cx| cx.refresh_windows());
@@ -6948,53 +6974,41 @@ mod view_tests {
         });
         window.run_until_parked();
 
-        for removed in [
-            "settings-tabs",
-            "settings-tab-0",
-            "settings-sidebar",
-            "settings-theme-grid",
-            "theme-option-midnight",
-        ] {
-            assert!(
-                window.debug_bounds(removed).is_none(),
-                "{removed} must not exist in the grouped settings page"
-            );
-        }
-        for card in [
-            "settings-card-appearance",
-            "settings-card-startup",
-            "settings-card-sync",
-            "settings-card-mcp",
-            "settings-card-shortcuts",
-            "settings-card-about",
-        ] {
-            assert!(
-                window.debug_bounds(card).is_some(),
-                "{card} must be present as a grouped container"
-            );
-        }
+        // The sidebar is the settings navigation now: the tab list takes the
+        // work-mode rows' and the page tree's place, in the same rail. (The
+        // harness's debug_bounds map keeps stale entries from earlier frames,
+        // so a selector is only asserted *absent* when no frame of this
+        // window ever painted it.)
+        assert!(window.debug_bounds("settings-sidebar").is_some());
+        assert!(window.debug_bounds("settings-tab-0").is_some());
+        assert!(window.debug_bounds("settings-tab-6").is_some());
+
+        // Only the active tab's group builds; the other cards are not in the
+        // element tree at all — none of them was ever painted in this window.
+        assert!(window.debug_bounds("settings-card-appearance").is_some());
+        assert!(window.debug_bounds("settings-card-sync").is_none());
+        assert!(window.debug_bounds("settings-card-mcp").is_none());
+        assert!(window.debug_bounds("settings-card-shortcuts").is_none());
+        assert!(window.debug_bounds("settings-card-storage").is_none());
+        assert!(window.debug_bounds("settings-card-about").is_none());
         let content = required_bounds(window, "settings-page-content");
         assert!(
             content.size.width <= px(760.) + px(0.5),
             "the grouped column keeps a readable maximum width, got {:?}",
             content.size
         );
-        let appearance = required_bounds(window, "settings-card-appearance");
-        let startup = required_bounds(window, "settings-card-startup");
-        let sync = required_bounds(window, "settings-card-sync");
-        let mcp = required_bounds(window, "settings-card-mcp");
+        let theme_row = required_bounds(window, "settings-row-appearance-theme");
+        let theme_select = required_bounds(window, "settings-theme-select");
         assert!(
-            (f32::from(appearance.size.width) - f32::from(startup.size.width)).abs() <= 0.5
-                && (f32::from(sync.size.width) - f32::from(mcp.size.width)).abs() <= 0.5,
-            "group cards share one column width"
-        );
-        assert!(
-            appearance.origin.y < startup.origin.y
-                && startup.origin.y < sync.origin.y
-                && sync.origin.y < mcp.origin.y,
-            "groups stack vertically instead of switching through tabs"
+            theme_select.origin.x > theme_row.origin.x + theme_row.size.width / 2.,
+            "the theme picker is a right-aligned dropdown control"
         );
 
+        // The 启动与快捷操作 tab: its switch sits right-aligned like every row.
+        let startup_tab = required_bounds(window, "settings-tab-1");
+        window.simulate_click(center(startup_tab), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(window.debug_bounds("settings-card-startup").is_some());
         let row = required_bounds(window, "settings-row-startup-quick-note");
         let toggle = required_bounds(window, "quick-note-on-start");
         assert!(
@@ -7005,14 +7019,28 @@ mod view_tests {
             toggle.origin.x + toggle.size.width <= row.origin.x + row.size.width + px(1.),
             "the control stays inside its row"
         );
-        let theme_row = required_bounds(window, "settings-row-appearance-theme");
-        let theme_select = required_bounds(window, "settings-theme-select");
-        assert!(
-            theme_select.origin.x > theme_row.origin.x + theme_row.size.width / 2.,
-            "the theme picker is a right-aligned dropdown control"
-        );
 
-        // Search narrows the same grouped page; it never switches to a tab.
+        // The 同步 tab stores its choice; the content column swaps to it.
+        let sync_tab = required_bounds(window, "settings-tab-2");
+        window.simulate_click(center(sync_tab), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(window.debug_bounds("settings-card-sync").is_some());
+        assert!(
+            window
+                .debug_bounds("settings-footer-sync-no-peers")
+                .is_some(),
+            "the sync tab builds its own empty state, not the startup card"
+        );
+        let stored_tab = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .setting("gpui.settings-tab")
+                .map(str::to_owned)
+        });
+        assert_eq!(stored_tab.as_deref(), Some("2"));
+
+        // A query sweeps every tab at once — it never switches the tab.
         window.update(|_, app| {
             workspace.update(app, |this, cx| {
                 this.search_query = "mcp".into();
@@ -7032,6 +7060,58 @@ mod view_tests {
             window.debug_bounds("settings-no-results").is_some(),
             "an unmatched search shows an explicit empty state"
         );
+
+        // Clearing the query returns to the active tab's single group.
+        window.update(|_, app| {
+            workspace.update(app, |this, cx| {
+                this.search_query.clear();
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        assert!(window.debug_bounds("settings-card-sync").is_some());
+
+        // The sidebar footer returns to the workspace: the normal sidebar's
+        // work-mode row is painted again.
+        let done = required_bounds(window, "settings-sidebar-done");
+        window.simulate_click(center(done), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(window.debug_bounds("sidebar-organizer-notes").is_some());
+        window.update(|_, app| {
+            workspace.update(app, |this, _cx| {
+                this.session
+                    .persistence
+                    .force_flush()
+                    .expect("the tab choice reaches disk");
+            });
+        });
+
+        // A fresh workspace over a library that already carries the stored
+        // tab resumes it — and this window never painted 外观, so its absence
+        // here is the real one-group-at-a-time proof. (The first workspace
+        // still holds the SQLite lock, so the resume seeds a second scratch
+        // library instead of reopening the first one.)
+        {
+            let seed_scratch = quire_core::testing::ScratchDir::new("gpui-settings-tabs-resume");
+            let seed_db = seed_scratch.path().join("quire.db");
+            {
+                let mut seed = Session::open(&seed_db).expect("seed session");
+                seed.set_setting("gpui.settings-tab", "2");
+                seed.persistence
+                    .force_flush()
+                    .expect("the stored tab reaches disk");
+            }
+            let (workspace2, window2) = mounted_workspace_at(cx, &seed_db, false);
+            window2.simulate_resize(size(px(1200.), px(800.)));
+            window2.update(|_, cx| cx.refresh_windows());
+            window2.run_until_parked();
+            window2.update(|window, app| {
+                workspace2.update(app, |this, cx| this.toggle_theme_picker(window, cx));
+            });
+            window2.run_until_parked();
+            assert!(window2.debug_bounds("settings-card-sync").is_some());
+            assert!(window2.debug_bounds("settings-card-appearance").is_none());
+        }
     }
 
     #[gpui::test]
@@ -14063,6 +14143,9 @@ pub struct Workspace {
     theme_choice: String,
     ui_zoom: f32,
     theme_picker_open: bool,
+    /// The settings group the sidebar's tab list has selected. Persisted as
+    /// `gpui.settings-tab` so a reopen resumes where the user left off.
+    settings_tab: usize,
     settings_focus_return: Option<FocusHandle>,
     settings_theme_open: bool,
     settings_theme_anchor: Rc<RefCell<Option<Bounds<Pixels>>>>,
@@ -14738,6 +14821,7 @@ impl Workspace {
             theme_choice,
             ui_zoom,
             theme_picker_open: false,
+            settings_tab: 0,
             settings_focus_return: None,
             settings_theme_open: false,
             settings_theme_anchor: Rc::new(RefCell::new(None)),
@@ -16270,8 +16354,15 @@ impl Workspace {
                         &mut this.mcp_status,
                         "隔离 smoke：MCP listener has a longer diagnostic message that must wrap inside the settings dialog".into(),
                     );
+                    // One group builds per tab now: render the 同步 tab for
+                    // its status line, then the MCP tab for its own.
+                    this.settings_tab = 2;
                     let settings_frame = this.render(window, cx);
                     drop(settings_frame);
+                    this.settings_tab = 3;
+                    let settings_frame = this.render(window, cx);
+                    drop(settings_frame);
+                    this.settings_tab = 0;
                     this.sync_status = saved_sync_status;
                     this.sync_listener_warning = saved_sync_warning;
                     this.mcp_status = saved_mcp_status;
@@ -16280,7 +16371,7 @@ impl Workspace {
                         assert!(focus.is_focused(window), "closing settings restores its previous focus");
                     }
                     eprintln!("SMOKE: Ctrl+K command palette filtering and settings action passed");
-                    eprintln!("SMOKE: long sync and MCP diagnostics render in the grouped settings page");
+                    eprintln!("SMOKE: long sync and MCP diagnostics render inside their settings tabs");
                     let search_return_focus = window.focused(cx);
                     this.open_search(&SearchPages, window, cx);
                     assert!(this.search_input.read(cx).focus.is_focused(window));
@@ -22408,8 +22499,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let raw_x = f32::from(event.position.x);
         let zoom = quire_gpui::ui_scale::get();
-        let x = f32::from(event.position.x) / zoom;
+        let x = raw_x / zoom;
         if self.sidebar_resizing {
             self.sidebar_resizing = false;
             self.session
@@ -24739,6 +24831,12 @@ impl Workspace {
         }
         self.settings_focus_return = window.focused(cx);
         self.theme_picker_open = true;
+        self.settings_tab = self
+            .session
+            .setting("gpui.settings-tab")
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|tab| *tab < SETTINGS_TABS.len())
+            .unwrap_or(0);
         self.settings_theme_open = false;
         *self.settings_theme_anchor.borrow_mut() = None;
         self.search_query.clear();
@@ -24777,6 +24875,21 @@ impl Workspace {
         }
         cx.notify();
     }
+
+    /// A sidebar tab press: the content column swaps to that one group and
+    /// the choice outlives the settings visit.
+    fn select_settings_tab(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = tab.min(SETTINGS_TABS.len().saturating_sub(1));
+        if self.settings_tab == tab {
+            return;
+        }
+        self.settings_tab = tab;
+        self.session
+            .set_setting("gpui.settings-tab", tab.to_string());
+        self.schedule_save(false, window, cx);
+        cx.notify();
+    }
+
     fn mark_current_area(
         &mut self,
         area: &'static str,
@@ -29275,18 +29388,6 @@ impl Workspace {
         // this used to read is retired; the 同步 page names modes now.
         let now = quire_core::services::sync::engine::now_unix();
 
-        // The book's dead rows leave on the next tick: two weeks of silence
-        // takes anything, a day takes a hello-only stranger that never earned
-        // a round. Saving only on change keeps a quiet book from rewriting
-        // itself every second.
-        {
-            let peers = self.session.sync_peers();
-            let pruned = quire_core::services::sync::engine::prune_peers(peers, now);
-            if pruned.len() != self.session.sync_peers().len() {
-                self.session.sync_peers_save(pruned);
-            }
-        }
-
         // The startup reconciliation: the engine's first tick does one full
         // pull-merge-push with every dialable peer, right now. A restart used
         // to wait out the reconciliation minute before it pulled what the
@@ -29333,6 +29434,20 @@ impl Workspace {
         let was_write = write_due;
         self.sync_last_auto = std::time::Instant::now();
         self.session.persistence.clear_content_dirty();
+        // The book's dead rows leave on the next round — not on the 40 ms
+        // pump this tick used to ride: two weeks of silence takes anything,
+        // a day takes a hello-only stranger, and the compaction collapses
+        // the same-address generations a reinstall leaves behind. One parse
+        // per round instead of two per 40 ms keeps a fat book off the UI
+        // thread between rounds; saving only on change keeps a quiet book
+        // from rewriting itself.
+        let book_before = self.session.sync_peers();
+        let book_kept = quire_gpui::session::sync_compact_book(
+            quire_core::services::sync::engine::prune_peers(book_before.clone(), now),
+        );
+        if book_kept.len() != book_before.len() {
+            self.session.sync_peers_save(book_kept.clone());
+        }
         // A settled write goes to every address the book holds — the push this
         // side owes the peer does not depend on the peer having spoken recently,
         // and a filtered broadcast (or a firewalled listener on this side)
@@ -29345,12 +29460,12 @@ impl Workspace {
         // keeps the announcing window: a peer that has not spoken for a minute
         // is one the worker should not dial every minute for nothing.
         let peers = if was_write {
-            sync_targets_any_address(self.session.sync_peers(), &self.sync_pending)
+            sync_targets_any_address(book_kept, &self.sync_pending)
                 .into_iter()
                 .filter(|p| quire_core::services::sync::engine::auto_round_eligible(p, now))
                 .collect()
         } else {
-            sync_targets(self.session.sync_peers(), now, &self.sync_pending)
+            sync_targets(book_kept, now, &self.sync_pending)
         };
         let mut queued = 0usize;
         let mut changed = false;
@@ -31506,7 +31621,7 @@ impl Workspace {
                                                             .w(px(6.))
                                                             .h_full()
                                                             .flex_shrink_0()
-                                                            .cursor(CursorStyle::ResizeLeftRight)
+                            .cursor(CursorStyle::ResizeLeftRight)
                                                             .hover(|handle| {
                                                                 handle.bg(accent.opacity(0.55))
                                                             })
@@ -36925,7 +37040,15 @@ impl Workspace {
             ));
         }
         if visible("设备 同步 立即同步 清理 离线 忘记 局域网 配对") {
-            for peer in &sync_peers {
+            // A book past the compaction's cap still lists every row it
+            // keeps, but a settings frame of peer rows ×2 buttons is the
+            // jank the report named: the freshest rows render, the older
+            // ones wait behind a footer line until the list shrinks.
+            const SYNC_PEER_ROWS_MAX: usize = 30;
+            for (peer_index, peer) in sync_peers.iter().enumerate() {
+                if peer_index >= SYNC_PEER_ROWS_MAX {
+                    break;
+                }
                 let peer_for_sync = peer.clone();
                 let peer_key = peer.id.clone();
                 let peer_id_for_sync = peer.id.clone();
@@ -36997,10 +37120,22 @@ impl Workspace {
                     );
                 rows.push(settings_row(
                     &p,
-                    "sync-peer-row",
+                    format!("sync-peer-row-{}", peer.id),
                     format!("{}  {}", if online { "●" } else { "○" }, peer.name),
                     format!("{}:{} · {}", peer.ip, peer.port, last_sync),
                     control,
+                ));
+            }
+            let hidden_peers = sync_peers.len().saturating_sub(SYNC_PEER_ROWS_MAX);
+            if hidden_peers > 0 {
+                rows.push(settings_footer(
+                    "sync-peer-overflow",
+                    vec![settings_footer_line(
+                        &p,
+                        format!(
+                            "已显示最近的 {SYNC_PEER_ROWS_MAX} 台，其余 {hidden_peers} 台未列出；同一地址只保留最新的一行，超过 14 天未广播的设备会自动移除"
+                        ),
+                    )],
                 ));
             }
             if sync_peers.is_empty() {
@@ -37432,26 +37567,48 @@ impl Workspace {
         let settings_query = self.search_query.clone();
         let theme_anchor = self.settings_theme_anchor.borrow().clone();
         let mut groups = Vec::new();
-        if let Some(group) = self.settings_appearance_group(&p, &settings_query, cx) {
-            groups.push(group);
+        // One tab owns the page: the sidebar picks the group and the page
+        // stops building the other six — the settings frame that built every
+        // group (and every peer row) per notify was the reported 卡顿. A
+        // query still sweeps every tab at once, then the active tab resumes
+        // when it clears.
+        // A query sweeps every tab at once (each group filters itself by its
+        // own keywords); without one only the active tab's builder runs.
+        let searching = !settings_query.trim().is_empty();
+        if searching || self.settings_tab == 0 {
+            if let Some(group) = self.settings_appearance_group(&p, &settings_query, cx) {
+                groups.push(group);
+            }
         }
-        if let Some(group) = self.settings_startup_group(&p, &settings_query, cx) {
-            groups.push(group);
+        if searching || self.settings_tab == 1 {
+            if let Some(group) = self.settings_startup_group(&p, &settings_query, cx) {
+                groups.push(group);
+            }
         }
-        if let Some(group) = self.settings_sync_group(&p, &settings_query, cx) {
-            groups.push(group);
+        if searching || self.settings_tab == 2 {
+            if let Some(group) = self.settings_sync_group(&p, &settings_query, cx) {
+                groups.push(group);
+            }
         }
-        if let Some(group) = self.settings_mcp_group(&p, &settings_query, cx) {
-            groups.push(group);
+        if searching || self.settings_tab == 3 {
+            if let Some(group) = self.settings_mcp_group(&p, &settings_query, cx) {
+                groups.push(group);
+            }
         }
-        if let Some(group) = self.settings_shortcuts_group(&p, &settings_query) {
-            groups.push(group);
+        if searching || self.settings_tab == 4 {
+            if let Some(group) = self.settings_shortcuts_group(&p, &settings_query) {
+                groups.push(group);
+            }
         }
-        if let Some(group) = self.settings_storage_group(&p, &settings_query, cx) {
-            groups.push(group);
+        if searching || self.settings_tab == 5 {
+            if let Some(group) = self.settings_storage_group(&p, &settings_query, cx) {
+                groups.push(group);
+            }
         }
-        if let Some(group) = self.settings_about_group(&p, &settings_query) {
-            groups.push(group);
+        if searching || self.settings_tab == 6 {
+            if let Some(group) = self.settings_about_group(&p, &settings_query) {
+                groups.push(group);
+            }
         }
 
         let has_groups = !groups.is_empty();
@@ -37613,6 +37770,210 @@ impl Workspace {
             page
         }
         .into_any_element()
+    }
+
+    /// The sidebar while settings is open: the tab list takes the work-mode
+    /// rows' and the page tree's place, so the settings navigation lives in
+    /// the same rail the app navigates by (the pattern the user asked for).
+    /// Rows reuse the work-mode style; the footer returns to the workspace.
+    #[inline(never)]
+    fn render_settings_sidebar(&self, sidebar_width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = self.palette.clone();
+        let text = Palette::color(&p.fg);
+        let muted = Palette::color(&p.muted);
+        let accent = Palette::color(&p.accent);
+        let sidebar_hover = Palette::color(&p.fg).opacity(if p.light { 0.045 } else { 0.07 });
+        let active_tab = self.settings_tab;
+        let rows = SETTINGS_TABS
+            .iter()
+            .enumerate()
+            .map(|(index, (icon, label, _))| {
+                let selected = index == active_tab;
+                let debug = format!("settings-tab-{index}");
+                div()
+                    .id(SharedString::from(debug.clone()))
+                    .debug_selector(move || debug.clone())
+                    .relative()
+                    .h(px(SPACE_8))
+                    .mx(px(SPACE_2))
+                    .px(px(SPACE_3))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .line_height(px(18.))
+                    .text_color(if selected {
+                        text
+                    } else {
+                        Palette::color(&p.fg).opacity(0.78)
+                    })
+                    .when(selected, |row| row.bg(accent.opacity(0.10)))
+                    .hover(move |row| row.bg(sidebar_hover).text_color(text))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_settings_tab(index, window, cx);
+                    }))
+                    .when(selected, |row| {
+                        row.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(7.))
+                                .w(px(3.))
+                                .h(px(18.))
+                                .rounded_r(px(2.))
+                                .bg(accent),
+                        )
+                    })
+                    .child(
+                        div()
+                            .w(px(15.))
+                            .h(px(15.))
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .child(crate::icons::icon(
+                                icon,
+                                15.,
+                                if selected { accent } else { muted },
+                            )),
+                    )
+                    .child(*label)
+            })
+            .collect::<Vec<_>>();
+        div()
+            .id("sidebar-panel")
+            .debug_selector(|| "settings-sidebar".to_owned())
+            .relative()
+            .w(px(sidebar_width))
+            .flex_shrink_0()
+            .h_full()
+            .overflow_hidden()
+            .bg(Palette::color(&p.elevated))
+            .border_r_1()
+            .border_color(Palette::color(&p.border))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("settings-sidebar-header")
+                    .debug_selector(|| "settings-sidebar-header".to_owned())
+                    .h(px(SIDEBAR_HEADER_HEIGHT))
+                    .px(px(SPACE_3))
+                    .flex()
+                    .items_center()
+                    .gap(px(SPACE_1))
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(
+                        chrome_button(
+                            "sidebar",
+                            "sidebar",
+                            "收起侧栏",
+                            28.,
+                            15.,
+                            muted,
+                            6.,
+                            true,
+                            &p,
+                            None,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_sidebar(window, cx);
+                        })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(px(TYPE_SM.0))
+                            .line_height(px(TYPE_SM.1))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text)
+                            .child("设置"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("settings-tab-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .pt(px(SPACE_2))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .id("settings-sidebar-footer")
+                    .debug_selector(|| "settings-sidebar-footer".to_owned())
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(Palette::color(&p.border))
+                    .px(px(SPACE_3))
+                    .pt(px(SPACE_2))
+                    .pb(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .id("settings-sidebar-done")
+                            .debug_selector(|| "settings-sidebar-done".to_owned())
+                            .h(px(28.))
+                            .px(px(SPACE_2))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .text_color(muted)
+                            .hover(|row| row.bg(sidebar_hover).text_color(text))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_settings(window, cx);
+                            }))
+                            .child(crate::icons::icon("chevron-left", 14., muted))
+                            .child("返回工作区 · Esc"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .line_height(px(16.))
+                            .text_color(muted.opacity(0.8))
+                            .child(format!("Quire GPUI {}", env!("CARGO_PKG_VERSION"))),
+                    ),
+            )
+            .child(self.sidebar_resize_handle(cx))
+    }
+
+    /// The drag handle both sidebars share: six unscaled pixels on the rail's
+    /// inner edge, writing the panel's width while the pointer moves.
+    fn sidebar_resize_handle(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("sidebar-resize-handle")
+            .debug_selector(|| "sidebar-resize-handle".to_owned())
+            .absolute()
+            .top_0()
+            .right_0()
+            .bottom_0()
+            .w(px(6.))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .hover(|handle| handle.bg(Palette::color(&self.palette.border).opacity(0.8)))
+            .when(self.sidebar_resizing, |handle| {
+                handle.bg(Palette::color(&self.palette.border).opacity(0.8))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.sidebar_drag_offset = this.sidebar_width - f32::from(event.position.x);
+                    this.sidebar_resizing = true;
+                    cx.notify();
+                }),
+            )
     }
 }
 
@@ -37809,7 +38170,10 @@ impl Render for Workspace {
         // used to run for every row against every page, each time walking the
         // list again — O(pages³) a frame, with the sidebar closed as well.
         let sidebar_mounted = self.sidebar_open || sidebar_transition.is_some();
-        let page_forest = sidebar_mounted
+        // While settings is open the sidebar is the settings navigation; the
+        // page tree (and the O(pages) row build below) is not mounted at all.
+        let tree_mounted = sidebar_mounted && !self.theme_picker_open;
+        let page_forest = tree_mounted
             .then(|| Arc::new(PageForest::build(&self.session.pages, &self.hidden_pages())));
         let root_accepts_drops = page_forest
             .as_ref()
@@ -37825,7 +38189,12 @@ impl Render for Workspace {
         // the content zoom.
         let favorites_collapsed = self.favorites_collapsed;
         let recents_collapsed = self.recents_collapsed;
-        let (page_rows, favorite_rows, recent_rows) = {
+        let (page_rows, favorite_rows, recent_rows) = if self.theme_picker_open {
+            // Settings owns the sidebar; the tree's rows are not built — a
+            // big library's frame also painted every settings group, which
+            // together was the reported 卡顿.
+            (Vec::new(), Vec::new(), Vec::new())
+        } else {
             let _sidebar_scale = quire_gpui::ui_scale::scope(1.0);
             let page_rows = listed
                 .into_iter()
@@ -38176,6 +38545,8 @@ impl Render for Workspace {
                 .collect::<Vec<_>>();
             (page_rows, favorite_rows, recent_rows)
         };
+        // The search overlay is main-panel chrome, not the sidebar, so its
+        // rows are built after the 1.0 sidebar scope has ended.
         let search_result_rows = self
             .search_result_ids()
             .into_iter()
@@ -43825,747 +44196,707 @@ impl Render for Workspace {
             });
         let workspace_row = div().flex().flex_1().min_h_0();
         let workspace_row = if self.sidebar_open || sidebar_transition.is_some() {
-            let sidebar =
-                {
-                    let _sidebar_scale = quire_gpui::ui_scale::scope(1.0);
-                    div()
-                .id("sidebar-panel")
-                .debug_selector(|| "sidebar-panel".to_owned())
-                .relative()
-                .w(px(sidebar_drag_width))
-                .flex_shrink_0()
-                .h_full()
-                .overflow_hidden()
-                .bg(Palette::color(&p.elevated))
-                .border_r_1()
-                .border_color(Palette::color(&p.border))
-                .flex()
-                .flex_col()
-                .gap(px(0.))
-                .child(
-                    div()
-                        .id("sidebar-workspace-header")
-                        .debug_selector(|| "sidebar-workspace-header".to_owned())
-                        .h(px(SIDEBAR_HEADER_HEIGHT))
-                        .px(px(SPACE_3))
-                        .flex()
-                        .items_center()
-                        .gap(px(SPACE_1))
-                        .window_control_area(WindowControlArea::Drag)
-                        .child(
-                            chrome_button(
-                                "sidebar-toggle",
-                                "sidebar",
-                                "收起侧栏",
-                                28.,
-                                15.,
-                                muted,
-                                6.,
-                                true,
-                                &p,
-                                None,
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.toggle_sidebar(window, cx);
-                                },
-                            )),
-                        )
-                        .child(
-                            div()
-                                .id("sidebar-workspace-brand")
-                                .debug_selector(|| "sidebar-workspace-brand".to_owned())
-                                .h(px(28.))
-                                .px(px(SPACE_1))
-                                .flex()
-                                .items_center()
-                                .gap(px(3.))
-                                .flex_none()
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .text_size(px(TYPE_SM.0))
-                                .line_height(px(TYPE_SM.1))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(text)
-                                .hover(|brand| brand.bg(sidebar_hover))
-                                .occlude()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                        this.open_fixed_context_menu(0, event, window, cx)
-                                    }),
+            let sidebar = {
+                let _sidebar_scale = quire_gpui::ui_scale::scope(1.0);
+                div()
+                    .id("sidebar-panel")
+                    .debug_selector(|| "sidebar-panel".to_owned())
+                    .relative()
+                    .w(px(sidebar_drag_width))
+                    .flex_shrink_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .bg(Palette::color(&p.elevated))
+                    .border_r_1()
+                    .border_color(Palette::color(&p.border))
+                    .flex()
+                    .flex_col()
+                    .gap(px(0.))
+                    .child(
+                        div()
+                            .id("sidebar-workspace-header")
+                            .debug_selector(|| "sidebar-workspace-header".to_owned())
+                            .h(px(SIDEBAR_HEADER_HEIGHT))
+                            .px(px(SPACE_3))
+                            .flex()
+                            .items_center()
+                            .gap(px(SPACE_1))
+                            .window_control_area(WindowControlArea::Drag)
+                            .child(
+                                chrome_button(
+                                    "sidebar-toggle",
+                                    "sidebar",
+                                    "收起侧栏",
+                                    28.,
+                                    15.,
+                                    muted,
+                                    6.,
+                                    true,
+                                    &p,
+                                    None,
                                 )
-                                .child("Quire")
-                                .child(crate::icons::icon("caret-down", 12., muted)),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            chrome_button(
-                                "navigate-back",
-                                "chevron-left",
-                                "返回 · Alt+←",
-                                28.,
-                                16.,
-                                muted,
-                                6.,
-                                can_go_back,
-                                &p,
-                                None,
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.toggle_sidebar(window, cx);
+                                    },
+                                )),
                             )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.navigate_page_history(false, window, cx);
-                                },
-                            )),
-                        )
-                        .child(
-                            chrome_button(
-                                "navigate-forward",
-                                "chevron-right",
-                                "前进 · Alt+→",
-                                28.,
-                                16.,
-                                muted,
-                                6.,
-                                can_go_forward,
-                                &p,
-                                None,
+                            .child(
+                                div()
+                                    .id("sidebar-workspace-brand")
+                                    .debug_selector(|| "sidebar-workspace-brand".to_owned())
+                                    .h(px(28.))
+                                    .px(px(SPACE_1))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(3.))
+                                    .flex_none()
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .text_size(px(TYPE_SM.0))
+                                    .line_height(px(TYPE_SM.1))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text)
+                                    .hover(|brand| brand.bg(sidebar_hover))
+                                    .occlude()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                            this.open_fixed_context_menu(0, event, window, cx)
+                                        }),
+                                    )
+                                    .child("Quire")
+                                    .child(crate::icons::icon("caret-down", 12., muted)),
                             )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.navigate_page_history(true, window, cx);
-                                },
-                            )),
-                        )
-                        .child(
-                            chrome_button(
-                                "new-page-or-board",
-                                "plus",
-                                "新建页面或画板",
-                                28.,
-                                16.,
-                                muted,
-                                6.,
-                                true,
-                                &p,
-                                None,
+                            .child(div().flex_1())
+                            .child(
+                                chrome_button(
+                                    "navigate-back",
+                                    "chevron-left",
+                                    "返回 · Alt+←",
+                                    28.,
+                                    16.,
+                                    muted,
+                                    6.,
+                                    can_go_back,
+                                    &p,
+                                    None,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.navigate_page_history(false, window, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                chrome_button(
+                                    "navigate-forward",
+                                    "chevron-right",
+                                    "前进 · Alt+→",
+                                    28.,
+                                    16.,
+                                    muted,
+                                    6.,
+                                    can_go_forward,
+                                    &p,
+                                    None,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.navigate_page_history(true, window, cx);
+                                    },
+                                )),
                             )
                             .on_mouse_down(
-                                MouseButton::Left,
+                                MouseButton::Right,
                                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                    let position = event.position;
-                                    let scale = quire_gpui::ui_scale::get();
-                                    this.open_fixed_context_menu_at(
-                                        5,
-                                        f32::from(position.x) - 12. * scale,
-                                        f32::from(position.y) + 18. * scale,
-                                        window,
-                                        cx,
-                                    )
+                                    this.open_fixed_context_menu(0, event, window, cx)
                                 }),
                             ),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                this.open_fixed_context_menu(0, event, window, cx)
-                            }),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("sidebar-search")
-                        .debug_selector(|| "sidebar-search".to_owned())
-                        .mx(px(SPACE_3))
-                        .mb(px(10.))
-                        .h(px(SPACE_8))
-                        .px(px(9.))
-                        .flex()
-                        .items_center()
-                        .gap(px(SPACE_2))
-                        .rounded(px(7.))
-                        .border_1()
-                        .border_color(Palette::color(&p.border))
-                        .bg(Palette::color(&p.bg).opacity(if p.light { 0.75 } else { 0.62 }))
-                        .cursor_pointer()
-                        .hover(|field| field.border_color(Palette::color(&p.fg).opacity(0.24)))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_search(&SearchPages, window, cx);
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                this.open_fixed_context_menu(3, event, window, cx)
-                            }),
-                        )
-                        .child(crate::icons::icon("search", 14., muted))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .line_height(px(18.))
-                                .text_color(muted)
-                                .child("搜索…"),
-                        )
-                        .child(
-                            div()
-                                .id("sidebar-notes-today")
-                                .debug_selector(|| "sidebar-notes-today".to_owned())
-                                .ml_auto()
-                                .px(px(5.))
-                                .py(px(1.))
-                                .rounded(px(4.))
-                                .border_1()
-                                .border_color(Palette::color(&p.fg).opacity(0.08))
-                                .bg(Palette::color(&p.fg).opacity(0.055))
-                                .text_size(px(10.))
-                                .line_height(px(14.))
-                                .text_color(muted)
-                                .child("Ctrl P"),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("sidebar-mode-heading")
-                        .debug_selector(|| "sidebar-mode-heading".to_owned())
-                        .h(px(24.))
-                        .px(px(18.))
-                        .mt(px(SPACE_1))
-                        .flex()
-                        .items_center()
-                        .gap(px(SPACE_2))
-                        .text_size(px(10.5))
-                        .line_height(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(muted.opacity(0.68))
-                        .child("工作模式")
-                        .child(div().flex_1().h(px(1.)).bg(Palette::color(&p.border))),
-                )
-                .child(
-                    div()
-                        .id("sidebar-organizer-notes")
-                        .debug_selector(|| "sidebar-organizer-notes".to_owned())
-                        .relative()
-                        .h(px(SPACE_8))
-                        .mx(px(SPACE_2))
-                        .px(px(SPACE_3))
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_size(px(12.5))
-                        .line_height(px(18.))
-                        .text_color(if sidebar_selection == SidebarSelection::Notes {
-                            text
-                        } else {
-                            Palette::color(&p.fg).opacity(0.78)
-                        })
-                        .when(sidebar_selection == SidebarSelection::Notes, |row| {
-                            row.bg(accent.opacity(0.10))
-                        })
-                        .hover(|row| row.bg(sidebar_hover).text_color(text))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.organizer_trash {
-                                this.toggle_organizer_trash(window, cx);
-                            }
-                            this.open_organizer_tab(false, true, window, cx)
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                this.open_fixed_context_menu(1, event, window, cx)
-                            }),
-                        )
-                        .when(sidebar_selection == SidebarSelection::Notes, |row| {
-                            row.child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .top(px(7.))
-                                    .w(px(3.))
-                                    .h(px(18.))
-                                    .rounded_r(px(2.))
-                                    .bg(accent),
+                    )
+                    .child(
+                        div()
+                            .id("sidebar-search")
+                            .debug_selector(|| "sidebar-search".to_owned())
+                            .mx(px(SPACE_3))
+                            .mb(px(10.))
+                            .h(px(SPACE_8))
+                            .px(px(9.))
+                            .flex()
+                            .items_center()
+                            .gap(px(SPACE_2))
+                            .rounded(px(7.))
+                            .border_1()
+                            .border_color(Palette::color(&p.border))
+                            .bg(Palette::color(&p.bg).opacity(if p.light { 0.75 } else { 0.62 }))
+                            .cursor_pointer()
+                            .hover(|field| field.border_color(Palette::color(&p.fg).opacity(0.24)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_search(&SearchPages, window, cx);
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                    this.open_fixed_context_menu(3, event, window, cx)
+                                }),
                             )
-                        })
-                        .child(
-                            div()
-                                .w(px(15.))
-                                .h(px(15.))
-                                .flex()
-                                .flex_shrink_0()
-                                .items_center()
-                                .justify_center()
-                                .child(crate::icons::icon(
-                                    "note",
-                                    15.,
-                                    if sidebar_selection == SidebarSelection::Notes {
-                                        accent
-                                    } else {
-                                        muted
-                                    },
-                                )),
-                        )
-                        .child("笔记")
-                        .child(
-                            div()
-                                .id("sidebar-tasks-today")
-                                .debug_selector(|| "sidebar-tasks-today".to_owned())
-                                .ml_auto()
-                                .px(px(7.))
-                                .py(px(1.))
-                                .rounded(px(9.))
-                                .bg(Palette::color(&p.fg).opacity(0.06))
-                                .text_size(px(10.5))
-                                .line_height(px(16.))
-                                .text_color(muted)
-                                .child(format!("今日 +{notes_today}")),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("sidebar-organizer-tasks")
-                        .debug_selector(|| "sidebar-organizer-tasks".to_owned())
-                        .relative()
-                        .h(px(SPACE_8))
-                        .mx(px(SPACE_2))
-                        .mt(px(2.))
-                        .px(px(SPACE_3))
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_size(px(12.5))
-                        .line_height(px(18.))
-                        .text_color(if sidebar_selection == SidebarSelection::Tasks {
-                            text
-                        } else {
-                            Palette::color(&p.fg).opacity(0.78)
-                        })
-                        .when(sidebar_selection == SidebarSelection::Tasks, |row| {
-                            row.bg(accent.opacity(0.10))
-                        })
-                        .hover(|row| row.bg(sidebar_hover).text_color(text))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.organizer_trash {
-                                this.toggle_organizer_trash(window, cx);
-                            }
-                            this.open_organizer_tab(true, true, window, cx)
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                this.open_fixed_context_menu(2, event, window, cx)
-                            }),
-                        )
-                        .when(sidebar_selection == SidebarSelection::Tasks, |row| {
-                            row.child(
+                            .child(crate::icons::icon("search", 14., muted))
+                            .child(
                                 div()
-                                    .absolute()
-                                    .left_0()
-                                    .top(px(7.))
-                                    .w(px(3.))
-                                    .h(px(18.))
-                                    .rounded_r(px(2.))
-                                    .bg(accent),
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .text_color(muted)
+                                    .child("搜索…"),
                             )
-                        })
-                        .child(
-                            div()
-                                .w(px(15.))
-                                .h(px(15.))
-                                .flex()
-                                .flex_shrink_0()
-                                .items_center()
-                                .justify_center()
-                                .child(crate::icons::icon(
-                                    "todo",
-                                    15.,
-                                    if sidebar_selection == SidebarSelection::Tasks {
-                                        accent
-                                    } else {
-                                        muted
-                                    },
-                                )),
-                        )
-                        .child("任务")
-                        .child(
-                            div()
-                                .ml_auto()
-                                .px(px(7.))
-                                .py(px(1.))
-                                .rounded(px(9.))
-                                .bg(Palette::color(&p.fg).opacity(0.06))
-                                .text_size(px(10.5))
-                                .line_height(px(16.))
-                                .text_color(muted)
-                                .child(format!("今日 {tasks_today}")),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("sidebar-mode-divider")
-                        .debug_selector(|| "sidebar-mode-divider".to_owned())
-                        .h(px(1.))
-                        .mx(px(SPACE_4))
-                        .mt(px(11.))
-                        .mb(px(14.))
-                        .bg(Palette::color(&p.border)),
-                )
-                .child(
-                    div()
-                        .id("page-list-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .overflow_y_scroll()
-                        .pb(px(SPACE_2))
-                        .when(!favorite_rows.is_empty(), |list| {
-                            list.child(
+                            .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .id("sidebar-favorites-toggle")
-                                            .debug_selector(|| {
-                                                "sidebar-favorites-toggle".to_owned()
-                                            })
-                                            .h(px(24.))
-                                            .mx(px(SPACE_2))
-                                            .px(px(10.))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .rounded(px(6.))
-                                            .cursor_pointer()
-                                            .text_size(px(10.5))
-                                            .line_height(px(16.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(muted.opacity(0.68))
-                                            .hover(|row| row.bg(sidebar_hover))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.toggle_favorites_collapsed(window, cx);
-                                            }))
-                                            .child(crate::icons::icon(
-                                                if favorites_collapsed {
-                                                    "chevron-right"
-                                                } else {
-                                                    "chevron-down"
-                                                },
-                                                12.,
-                                                muted,
-                                            ))
-                                            .child("收藏")
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .h(px(1.))
-                                                    .bg(Palette::color(&p.border)),
-                                            ),
-                                    )
-                                    .when(!favorites_collapsed, |group| {
-                                        group.children(favorite_rows)
-                                    }),
+                                    .id("sidebar-notes-today")
+                                    .debug_selector(|| "sidebar-notes-today".to_owned())
+                                    .ml_auto()
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(Palette::color(&p.fg).opacity(0.08))
+                                    .bg(Palette::color(&p.fg).opacity(0.055))
+                                    .text_size(px(10.))
+                                    .line_height(px(14.))
+                                    .text_color(muted)
+                                    .child("Ctrl P"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("sidebar-mode-heading")
+                            .debug_selector(|| "sidebar-mode-heading".to_owned())
+                            .h(px(24.))
+                            .px(px(18.))
+                            .mt(px(SPACE_1))
+                            .flex()
+                            .items_center()
+                            .gap(px(SPACE_2))
+                            .text_size(px(10.5))
+                            .line_height(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted.opacity(0.68))
+                            .child("工作模式")
+                            .child(div().flex_1().h(px(1.)).bg(Palette::color(&p.border))),
+                    )
+                    .child(
+                        div()
+                            .id("sidebar-organizer-notes")
+                            .debug_selector(|| "sidebar-organizer-notes".to_owned())
+                            .relative()
+                            .h(px(SPACE_8))
+                            .mx(px(SPACE_2))
+                            .px(px(SPACE_3))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(12.5))
+                            .line_height(px(18.))
+                            .text_color(if sidebar_selection == SidebarSelection::Notes {
+                                text
+                            } else {
+                                Palette::color(&p.fg).opacity(0.78)
+                            })
+                            .when(sidebar_selection == SidebarSelection::Notes, |row| {
+                                row.bg(accent.opacity(0.10))
+                            })
+                            .hover(|row| row.bg(sidebar_hover).text_color(text))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.organizer_trash {
+                                    this.toggle_organizer_trash(window, cx);
+                                }
+                                this.open_organizer_tab(false, true, window, cx)
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                    this.open_fixed_context_menu(1, event, window, cx)
+                                }),
                             )
-                        })
-                        .when(!recent_rows.is_empty(), |list| {
-                            list.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .mt(px(SPACE_2))
-                                    .child(
-                                        div()
-                                            .id("sidebar-recents-toggle")
-                                            .debug_selector(|| "sidebar-recents-toggle".to_owned())
-                                            .h(px(24.))
-                                            .mx(px(SPACE_2))
-                                            .px(px(10.))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .rounded(px(6.))
-                                            .cursor_pointer()
-                                            .text_size(px(10.5))
-                                            .line_height(px(16.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(muted.opacity(0.68))
-                                            .hover(|row| row.bg(sidebar_hover))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.toggle_recents_collapsed(window, cx);
-                                            }))
-                                            .child(crate::icons::icon(
-                                                if recents_collapsed {
-                                                    "chevron-right"
-                                                } else {
-                                                    "chevron-down"
-                                                },
-                                                12.,
-                                                muted,
-                                            ))
-                                            .child("最近")
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .h(px(1.))
-                                                    .bg(Palette::color(&p.border)),
-                                            ),
-                                    )
-                                    .when(!recents_collapsed, |group| group.children(recent_rows)),
-                            )
-                        })
-                        // The content caption is the root drop target
-                        // and carries the reference's trailing plus.
-                        .child(
-                            div()
-                                .id("workspace-root-drop-target")
-                                .debug_selector(|| "workspace-root-drop-target".to_owned())
-                                .h(px(24.))
-                                .mx(px(SPACE_2))
-                                .mt(px(SPACE_2))
-                                .mb(px(2.))
-                                .px(px(10.))
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .text_size(px(10.5))
-                                .line_height(px(16.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(muted.opacity(0.68))
-                                .when(root_accepts_drops, |target| {
-                                    target
-                                        .can_drop(move |value, _, _| {
-                                            value.downcast_ref::<PageTreeDrag>().is_some_and(
-                                                |drag| {
-                                                    root_forest.as_ref().is_some_and(|forest| {
-                                                        forest.can_drop(drag.page, None)
-                                                    })
-                                                },
-                                            )
-                                        })
-                                        .on_drop(cx.listener(
-                                            |this, drag: &PageTreeDrag, window, cx| {
-                                                this.drop_page_under(drag.page, None, window, cx)
-                                            },
-                                        ))
-                                })
-                                .child("内容")
-                                .child(div().flex_1().h(px(1.)).bg(Palette::color(&p.border)))
-                                .child(
+                            .when(sidebar_selection == SidebarSelection::Notes, |row| {
+                                row.child(
                                     div()
-                                        .id("sidebar-new-page-header")
-                                        .debug_selector(|| "sidebar-new-page-header".to_owned())
-                                        .w(px(20.))
-                                        .h(px(20.))
-                                        .flex_none()
+                                        .absolute()
+                                        .left_0()
+                                        .top(px(7.))
+                                        .w(px(3.))
+                                        .h(px(18.))
+                                        .rounded_r(px(2.))
+                                        .bg(accent),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .w(px(15.))
+                                    .h(px(15.))
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(crate::icons::icon(
+                                        "note",
+                                        15.,
+                                        if sidebar_selection == SidebarSelection::Notes {
+                                            accent
+                                        } else {
+                                            muted
+                                        },
+                                    )),
+                            )
+                            .child("笔记")
+                            .child(
+                                div()
+                                    .id("sidebar-tasks-today")
+                                    .debug_selector(|| "sidebar-tasks-today".to_owned())
+                                    .ml_auto()
+                                    .px(px(7.))
+                                    .py(px(1.))
+                                    .rounded(px(9.))
+                                    .bg(Palette::color(&p.fg).opacity(0.06))
+                                    .text_size(px(10.5))
+                                    .line_height(px(16.))
+                                    .text_color(muted)
+                                    .child(format!("今日 +{notes_today}")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("sidebar-organizer-tasks")
+                            .debug_selector(|| "sidebar-organizer-tasks".to_owned())
+                            .relative()
+                            .h(px(SPACE_8))
+                            .mx(px(SPACE_2))
+                            .mt(px(2.))
+                            .px(px(SPACE_3))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(12.5))
+                            .line_height(px(18.))
+                            .text_color(if sidebar_selection == SidebarSelection::Tasks {
+                                text
+                            } else {
+                                Palette::color(&p.fg).opacity(0.78)
+                            })
+                            .when(sidebar_selection == SidebarSelection::Tasks, |row| {
+                                row.bg(accent.opacity(0.10))
+                            })
+                            .hover(|row| row.bg(sidebar_hover).text_color(text))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.organizer_trash {
+                                    this.toggle_organizer_trash(window, cx);
+                                }
+                                this.open_organizer_tab(true, true, window, cx)
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                    this.open_fixed_context_menu(2, event, window, cx)
+                                }),
+                            )
+                            .when(sidebar_selection == SidebarSelection::Tasks, |row| {
+                                row.child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top(px(7.))
+                                        .w(px(3.))
+                                        .h(px(18.))
+                                        .rounded_r(px(2.))
+                                        .bg(accent),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .w(px(15.))
+                                    .h(px(15.))
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(crate::icons::icon(
+                                        "todo",
+                                        15.,
+                                        if sidebar_selection == SidebarSelection::Tasks {
+                                            accent
+                                        } else {
+                                            muted
+                                        },
+                                    )),
+                            )
+                            .child("任务")
+                            .child(
+                                div()
+                                    .ml_auto()
+                                    .px(px(7.))
+                                    .py(px(1.))
+                                    .rounded(px(9.))
+                                    .bg(Palette::color(&p.fg).opacity(0.06))
+                                    .text_size(px(10.5))
+                                    .line_height(px(16.))
+                                    .text_color(muted)
+                                    .child(format!("今日 {tasks_today}")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("sidebar-mode-divider")
+                            .debug_selector(|| "sidebar-mode-divider".to_owned())
+                            .h(px(1.))
+                            .mx(px(SPACE_4))
+                            .mt(px(11.))
+                            .mb(px(14.))
+                            .bg(Palette::color(&p.border)),
+                    )
+                    .child(
+                        div()
+                            .id("page-list-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .overflow_y_scroll()
+                            .pb(px(SPACE_2))
+                            .when(!favorite_rows.is_empty(), |list| {
+                                list.child(
+                                    div()
                                         .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .hover(|button| button.bg(sidebar_hover))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(
-                                                |this, event: &MouseDownEvent, window, cx| {
-                                                    let position = event.position;
-                                                    let scale = quire_gpui::ui_scale::get();
-                                                    this.open_fixed_context_menu_at(
-                                                        5,
-                                                        f32::from(position.x) - 12. * scale,
-                                                        f32::from(position.y) + 18. * scale,
-                                                        window,
-                                                        cx,
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .child(
+                                            div()
+                                                .id("sidebar-favorites-toggle")
+                                                .debug_selector(|| {
+                                                    "sidebar-favorites-toggle".to_owned()
+                                                })
+                                                .h(px(24.))
+                                                .mx(px(SPACE_2))
+                                                .px(px(10.))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.))
+                                                .rounded(px(6.))
+                                                .cursor_pointer()
+                                                .text_size(px(10.5))
+                                                .line_height(px(16.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(muted.opacity(0.68))
+                                                .hover(|row| row.bg(sidebar_hover))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.toggle_favorites_collapsed(window, cx);
+                                                }))
+                                                .child(crate::icons::icon(
+                                                    if favorites_collapsed {
+                                                        "chevron-right"
+                                                    } else {
+                                                        "chevron-down"
+                                                    },
+                                                    12.,
+                                                    muted,
+                                                ))
+                                                .child("收藏")
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .h(px(1.))
+                                                        .bg(Palette::color(&p.border)),
+                                                ),
+                                        )
+                                        .when(!favorites_collapsed, |group| {
+                                            group.children(favorite_rows)
+                                        }),
+                                )
+                            })
+                            .when(!recent_rows.is_empty(), |list| {
+                                list.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .mt(px(SPACE_2))
+                                        .child(
+                                            div()
+                                                .id("sidebar-recents-toggle")
+                                                .debug_selector(|| {
+                                                    "sidebar-recents-toggle".to_owned()
+                                                })
+                                                .h(px(24.))
+                                                .mx(px(SPACE_2))
+                                                .px(px(10.))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.))
+                                                .rounded(px(6.))
+                                                .cursor_pointer()
+                                                .text_size(px(10.5))
+                                                .line_height(px(16.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(muted.opacity(0.68))
+                                                .hover(|row| row.bg(sidebar_hover))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.toggle_recents_collapsed(window, cx);
+                                                }))
+                                                .child(crate::icons::icon(
+                                                    if recents_collapsed {
+                                                        "chevron-right"
+                                                    } else {
+                                                        "chevron-down"
+                                                    },
+                                                    12.,
+                                                    muted,
+                                                ))
+                                                .child("最近")
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .h(px(1.))
+                                                        .bg(Palette::color(&p.border)),
+                                                ),
+                                        )
+                                        .when(!recents_collapsed, |group| {
+                                            group.children(recent_rows)
+                                        }),
+                                )
+                            })
+                            // The content caption is the root drop target. The
+                            // trailing plus is gone: the labelled 新建页面 row
+                            // below the tree is the one create affordance (the
+                            // header plus and this plus were two more triggers of
+                            // the same menu).
+                            .child(
+                                div()
+                                    .id("workspace-root-drop-target")
+                                    .debug_selector(|| "workspace-root-drop-target".to_owned())
+                                    .h(px(24.))
+                                    .mx(px(SPACE_2))
+                                    .mt(px(SPACE_2))
+                                    .mb(px(2.))
+                                    .px(px(10.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .text_size(px(10.5))
+                                    .line_height(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(muted.opacity(0.68))
+                                    .when(root_accepts_drops, |target| {
+                                        target
+                                            .can_drop(move |value, _, _| {
+                                                value.downcast_ref::<PageTreeDrag>().is_some_and(
+                                                    |drag| {
+                                                        root_forest.as_ref().is_some_and(|forest| {
+                                                            forest.can_drop(drag.page, None)
+                                                        })
+                                                    },
+                                                )
+                                            })
+                                            .on_drop(cx.listener(
+                                                |this, drag: &PageTreeDrag, window, cx| {
+                                                    this.drop_page_under(
+                                                        drag.page, None, window, cx,
                                                     )
                                                 },
-                                            ),
-                                        )
-                                        .child(crate::icons::icon("plus", 13., muted)),
-                                ),
-                        )
-                        .child(div().flex().flex_col().gap(px(2.)).children(page_rows))
-                        .child(
-                            div()
-                                .id("sidebar-new-page")
-                                .debug_selector(|| "sidebar-new-page".to_owned())
-                                .h(px(28.))
-                                .mx(px(SPACE_2))
-                                .mt(px(2.))
-                                .px(px(SPACE_3))
-                                .flex()
-                                .items_center()
-                                .gap(px(9.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .text_size(px(12.))
-                                .line_height(px(18.))
-                                .text_color(muted.opacity(0.8))
-                                .hover(|row| row.bg(sidebar_hover).text_color(text))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                        let position = event.position;
-                                        let scale = quire_gpui::ui_scale::get();
-                                        this.open_fixed_context_menu_at(
-                                            5,
-                                            f32::from(position.x) - 12. * scale,
-                                            f32::from(position.y) + 18. * scale,
-                                            window,
-                                            cx,
-                                        )
-                                    }),
-                                )
-                                .child(crate::icons::icon("plus", 13., muted))
-                                .child("新建页面"),
-                        ),
-                )
-                // The reference footer is a single bottom strip:
-                // 回收站 and 设置 are destinations, the trailing
-                // monogram keeps the workspace's app mark nearby.
-                .child(
-                    div()
-                        .id("sidebar-footer")
-                        .debug_selector(|| "sidebar-footer".to_owned())
-                        .flex_shrink_0()
-                        .border_t_1()
-                        .border_color(Palette::color(&p.border))
-                        .px(px(SPACE_3))
-                        .pt(px(SPACE_2))
-                        .pb(px(10.))
-                        .flex()
-                        .items_center()
-                        .gap(px(SPACE_2))
-                        .child(
-                            div()
-                                .id("sidebar-trash")
-                                .debug_selector(|| "sidebar-trash".to_owned())
-                                .px(px(6.))
-                                .py(px(4.))
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .rounded(px(5.))
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .line_height(px(18.))
-                                .text_color(if sidebar_selection == SidebarSelection::Trash {
-                                    text
-                                } else {
-                                    muted
-                                })
-                                .when(sidebar_selection == SidebarSelection::Trash, |row| {
-                                    row.bg(sidebar_active)
-                                })
-                                .hover(|row| row.bg(sidebar_hover).text_color(text))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_sidebar_trash(window, cx);
-                                }))
-                                .child(crate::icons::icon(
-                                    "trash",
-                                    13.,
-                                    if sidebar_selection == SidebarSelection::Trash {
+                                            ))
+                                    })
+                                    .child("内容")
+                                    .child(div().flex_1().h(px(1.)).bg(Palette::color(&p.border))),
+                            )
+                            .child(div().flex().flex_col().gap(px(2.)).children(page_rows))
+                            .child(
+                                div()
+                                    .id("sidebar-new-page")
+                                    .debug_selector(|| "sidebar-new-page".to_owned())
+                                    .h(px(28.))
+                                    .mx(px(SPACE_2))
+                                    .mt(px(2.))
+                                    .px(px(SPACE_3))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(9.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .text_color(muted.opacity(0.8))
+                                    .hover(|row| row.bg(sidebar_hover).text_color(text))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                            let position = event.position;
+                                            let scale = quire_gpui::ui_scale::get();
+                                            this.open_fixed_context_menu_at(
+                                                5,
+                                                f32::from(position.x) - 12. * scale,
+                                                f32::from(position.y) + 18. * scale,
+                                                window,
+                                                cx,
+                                            )
+                                        }),
+                                    )
+                                    .child(crate::icons::icon("plus", 13., muted))
+                                    .child("新建页面"),
+                            ),
+                    )
+                    // The reference footer is a single bottom strip:
+                    // 回收站 and 设置 are destinations, the trailing
+                    // monogram keeps the workspace's app mark nearby.
+                    .child(
+                        div()
+                            .id("sidebar-footer")
+                            .debug_selector(|| "sidebar-footer".to_owned())
+                            .flex_shrink_0()
+                            .border_t_1()
+                            .border_color(Palette::color(&p.border))
+                            .px(px(SPACE_3))
+                            .pt(px(SPACE_2))
+                            .pb(px(10.))
+                            .flex()
+                            .items_center()
+                            .gap(px(SPACE_2))
+                            .child(
+                                div()
+                                    .id("sidebar-trash")
+                                    .debug_selector(|| "sidebar-trash".to_owned())
+                                    .px(px(6.))
+                                    .py(px(4.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .text_size(px(11.5))
+                                    .line_height(px(18.))
+                                    .text_color(if sidebar_selection == SidebarSelection::Trash {
                                         text
                                     } else {
                                         muted
-                                    },
-                                ))
-                                .child("回收站"),
-                        )
-                        .child(
-                            div()
-                                .id("sidebar-settings")
-                                .debug_selector(|| "sidebar-settings".to_owned())
-                                .px(px(6.))
-                                .py(px(4.))
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .rounded(px(5.))
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .line_height(px(18.))
-                                .text_color(if sidebar_selection == SidebarSelection::Settings {
-                                    text
-                                } else {
-                                    muted
-                                })
-                                .when(sidebar_selection == SidebarSelection::Settings, |row| {
-                                    row.bg(sidebar_active)
-                                })
-                                .hover(|row| row.bg(sidebar_hover).text_color(text))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_theme_picker(window, cx);
-                                }))
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                        this.open_fixed_context_menu(4, event, window, cx)
-                                    }),
-                                )
-                                .child(crate::icons::icon(
-                                    "settings",
-                                    13.,
-                                    if sidebar_selection == SidebarSelection::Settings {
-                                        text
-                                    } else {
-                                        muted
-                                    },
-                                ))
-                                .child("设置"),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            div()
-                                .id("sidebar-avatar")
-                                .debug_selector(|| "sidebar-avatar".to_owned())
-                                .size(px(22.))
-                                .rounded_full()
-                                .bg(linear_gradient(
-                                    135.,
-                                    linear_color_stop(accent, 0.),
-                                    linear_color_stop(accent.opacity(0.72), 1.),
-                                )
-                                .color_space(ColorSpace::Srgb))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(10.))
-                                .line_height(px(14.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(Palette::color(&p.bg))
-                                .child("Q"),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("sidebar-resize-handle")
-                        .debug_selector(|| "sidebar-resize-handle".to_owned())
-                        .absolute()
-                        .top_0()
-                        .right_0()
-                        .bottom_0()
-                        .w(px(6.))
-                        .cursor(CursorStyle::ResizeLeftRight)
-                        .hover(|handle| handle.bg(Palette::color(&p.border).opacity(0.8)))
-                        .when(self.sidebar_resizing, |handle| {
-                            handle.bg(Palette::color(&p.border).opacity(0.8))
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                                this.sidebar_drag_offset =
-                                    this.sidebar_width - f32::from(event.position.x);
-                                this.sidebar_resizing = true;
-                                cx.notify();
-                            }),
-                        ),
-                )
-                };
+                                    })
+                                    .when(sidebar_selection == SidebarSelection::Trash, |row| {
+                                        row.bg(sidebar_active)
+                                    })
+                                    .hover(|row| row.bg(sidebar_hover).text_color(text))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_sidebar_trash(window, cx);
+                                    }))
+                                    .child(crate::icons::icon(
+                                        "trash",
+                                        13.,
+                                        if sidebar_selection == SidebarSelection::Trash {
+                                            text
+                                        } else {
+                                            muted
+                                        },
+                                    ))
+                                    .child("回收站"),
+                            )
+                            .child(
+                                div()
+                                    .id("sidebar-settings")
+                                    .debug_selector(|| "sidebar-settings".to_owned())
+                                    .px(px(6.))
+                                    .py(px(4.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .text_size(px(11.5))
+                                    .line_height(px(18.))
+                                    .text_color(
+                                        if sidebar_selection == SidebarSelection::Settings {
+                                            text
+                                        } else {
+                                            muted
+                                        },
+                                    )
+                                    .when(sidebar_selection == SidebarSelection::Settings, |row| {
+                                        row.bg(sidebar_active)
+                                    })
+                                    .hover(|row| row.bg(sidebar_hover).text_color(text))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_theme_picker(window, cx);
+                                    }))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                            this.open_fixed_context_menu(4, event, window, cx)
+                                        }),
+                                    )
+                                    .child(crate::icons::icon(
+                                        "settings",
+                                        13.,
+                                        if sidebar_selection == SidebarSelection::Settings {
+                                            text
+                                        } else {
+                                            muted
+                                        },
+                                    ))
+                                    .child("设置"),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .id("sidebar-avatar")
+                                    .debug_selector(|| "sidebar-avatar".to_owned())
+                                    .size(px(22.))
+                                    .rounded_full()
+                                    .bg(linear_gradient(
+                                        135.,
+                                        linear_color_stop(accent, 0.),
+                                        linear_color_stop(accent.opacity(0.72), 1.),
+                                    )
+                                    .color_space(ColorSpace::Srgb))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(10.))
+                                    .line_height(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(Palette::color(&p.bg))
+                                    .child("Q"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("sidebar-resize-handle")
+                            .debug_selector(|| "sidebar-resize-handle".to_owned())
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .bottom_0()
+                            .w(px(6.))
+                            .cursor(CursorStyle::ResizeLeftRight)
+                            .hover(|handle| handle.bg(Palette::color(&p.border).opacity(0.8)))
+                            .when(self.sidebar_resizing, |handle| {
+                                handle.bg(Palette::color(&p.border).opacity(0.8))
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                    this.sidebar_drag_offset =
+                                        this.sidebar_width - f32::from(event.position.x);
+                                    this.sidebar_resizing = true;
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                    .child(self.sidebar_resize_handle(cx))
+            };
+            // While settings is open the sidebar is the settings navigation:
+            // the tab list takes the tree's place, and the tree's rows are
+            // not even built (the forest gate above skips them).
+            let sidebar = if self.theme_picker_open {
+                self.render_settings_sidebar(sidebar_drag_width, cx)
+            } else {
+                sidebar
+            };
             if let Some((key, from, to, _)) = sidebar_transition {
                 workspace_row
                     .child(sidebar.with_animation(

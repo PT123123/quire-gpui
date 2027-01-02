@@ -277,6 +277,22 @@ const ICONS: &[(&str, &str)] = &[
         "icons/external-link.svg",
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M7.5 3H4.75C3.65 3 2.75 3.9 2.75 5V13.25C2.75 14.35 3.65 15.25 4.75 15.25H13C14.1 15.25 15 14.35 15 13.25V10.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M10.25 2.75H15.25V7.75M15.25 2.75L8.5 9.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
     ),
+    (
+        "icons/zap.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><path d="M9.9 2.5L4.6 10.1H8.6L8.1 15.5L13.4 7.9H9.4L9.9 2.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>"#,
+    ),
+    (
+        "icons/keyboard.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><rect x="1.9" y="4.5" width="14.2" height="9" rx="1.8" stroke="currentColor" stroke-width="1.4"/><path d="M4.6 7.4H4.7M7.1 7.4H7.2M9.6 7.4H9.7M12.1 7.4H12.2M13.9 7.4H14M4.6 10.2H4.7M13.9 10.2H14M6.8 10.6H11.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>"#,
+    ),
+    (
+        "icons/database.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><ellipse cx="9" cy="4.4" rx="6.1" ry="2.15" stroke="currentColor" stroke-width="1.4"/><path d="M2.9 4.4V13.6C2.9 14.8 5.6 15.75 9 15.75C12.4 15.75 15.1 14.8 15.1 13.6V4.4" stroke="currentColor" stroke-width="1.4"/><path d="M2.9 9C2.9 10.2 5.6 11.15 9 11.15C12.4 11.15 15.1 10.2 15.1 9" stroke="currentColor" stroke-width="1.4"/></svg>"#,
+    ),
+    (
+        "icons/info.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none"><circle cx="9" cy="9" r="6.25" stroke="currentColor" stroke-width="1.4"/><path d="M9 8.4V12.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="9" cy="6.1" r="0.85" fill="currentColor"/></svg>"#,
+    ),
 ];
 
 /// In-memory asset source for the app and the UI test harness alike.

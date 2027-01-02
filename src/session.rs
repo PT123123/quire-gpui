@@ -33,6 +33,32 @@ use std::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+/// How many rows the sync book keeps. The book is also the settings page's
+/// device list, so a test rig or a reinstall-heavy week — every install mints
+/// a new id — must not be able to grow it without bound: past the cap the
+/// freshest rows stay and the rest leave. A dropped device re-enters through
+/// its next announcement, so the cap costs nothing but stale paper.
+pub const SYNC_PEER_BOOK_CAP: usize = 64;
+
+/// The book's own hygiene, applied at the write path: one row per address
+/// (`engine::one_address_one_row` — generations of one device collapse into
+/// their newest row), then the cap. Rows without an address are hand-entered
+/// and survive both steps untouched: an address is the dedupe key, and they
+/// have none.
+pub fn sync_compact_book(
+    peers: Vec<quire_core::services::sync::engine::PeerRecord>,
+) -> Vec<quire_core::services::sync::engine::PeerRecord> {
+    let (hand_entered, addressed): (Vec<_>, Vec<_>) =
+        peers.into_iter().partition(|peer| peer.ip.is_empty());
+    let mut compacted = quire_core::services::sync::engine::one_address_one_row(addressed);
+    compacted.extend(hand_entered);
+    if compacted.len() > SYNC_PEER_BOOK_CAP {
+        compacted.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
+        compacted.truncate(SYNC_PEER_BOOK_CAP);
+    }
+    compacted
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingOrganizerDelete {
     pub token: u64,
@@ -3793,10 +3819,10 @@ impl Session {
         };
         let raw_len = raw.len();
         let now = quire_core::services::sync::engine::now_unix();
-        let kept = quire_core::services::sync::engine::prune_peers(
+        let kept = sync_compact_book(quire_core::services::sync::engine::prune_peers(
             quire_core::services::sync::engine::drop_self(raw, self_id),
             now,
-        );
+        ));
         if kept.len() != raw_len {
             self.sync_peers_save(kept);
         }
@@ -3805,6 +3831,7 @@ impl Session {
     /// Replace the whole book — the prune's write path (the pump drops dead
     /// rows; this is how the shorter list gets persisted).
     pub fn sync_peers_save(&mut self, peers: Vec<quire_core::services::sync::engine::PeerRecord>) {
+        let peers = sync_compact_book(peers);
         self.set_setting(
             "sync.peers",
             serde_json::to_string(&peers).unwrap_or_default(),
@@ -8378,6 +8405,76 @@ mod tests {
             serde_json::from_str(session.setting("sync.peers").unwrap_or_default())?;
         assert_eq!(raw.len(), 1);
         assert_eq!(raw[0].id, "phone");
+        Ok(())
+    }
+
+    /// The book is also the settings page's device list, so the write path
+    /// keeps it small: one row per address (a reinstall mints a new id and
+    /// used to leave the old generation squatting in the list), capped to the
+    /// freshest [`SYNC_PEER_BOOK_CAP`] rows. A hand-entered row has no
+    /// address to dedupe on and survives untouched.
+    #[test]
+    fn the_book_stays_one_row_per_address_and_capped() -> Result<()> {
+        use quire_core::services::sync::engine::PeerRecord;
+
+        let scratch = quire_core::testing::ScratchDir::new("gpui-sync-book-cap");
+        let mut session = Session::open(&scratch.path().join("sync.db"))?;
+        let now = quire_core::services::sync::engine::now_unix();
+        let row = |id: &str, ip: &str, seen: u64| PeerRecord {
+            id: id.into(),
+            name: "Study PC".into(),
+            kind: "windows".into(),
+            ip: ip.into(),
+            port: 5878,
+            paired: true,
+            last_seen: seen,
+            last_sync: String::new(),
+        };
+        // Two generations of one desktop on one address, a phone on another,
+        // and two hand-entered rows without an address at all.
+        let book = vec![
+            row("desktop-old", "192.0.2.10", now - 500),
+            row("phone", "192.0.2.11", now - 10),
+            row("desktop-new", "192.0.2.10", now),
+            row("hand-a", "", 0),
+            row("hand-b", "", 0),
+        ];
+        session.sync_peers_save(book);
+        assert_eq!(
+            session
+                .sync_peers()
+                .iter()
+                .map(|peer| peer.id.as_str())
+                .collect::<Vec<_>>(),
+            ["desktop-new", "phone", "hand-a", "hand-b"],
+            "one row per address, freshest first; hand-entered rows survive"
+        );
+
+        let flood: Vec<PeerRecord> = (0..SYNC_PEER_BOOK_CAP + 10)
+            .map(|index| {
+                row(
+                    &format!("gen-{index:03}"),
+                    &format!("192.0.2.{index}"),
+                    now + index as u64,
+                )
+            })
+            .collect();
+        session.sync_peers_save(flood);
+        let kept = session.sync_peers();
+        assert_eq!(
+            kept.len(),
+            SYNC_PEER_BOOK_CAP,
+            "the book never grows past its cap"
+        );
+        assert!(
+            !kept.iter().any(|peer| peer.id == "gen-000"),
+            "the oldest rows leave first"
+        );
+        assert!(
+            kept.iter()
+                .any(|peer| peer.id == format!("gen-{:03}", SYNC_PEER_BOOK_CAP + 9)),
+            "the freshest rows stay"
+        );
         Ok(())
     }
 

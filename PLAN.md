@@ -356,3 +356,9 @@ P5 整理区已新增笔记/任务 JSON 指令面板和行菜单；链接编辑�
 - 用户反馈：调大比例后画板有些节点重叠；其他软件缩放时不会放大侧边栏，只在笔记/文档主面板上做比例缩放。
 - 根因与改动：矩形节点的超椭圆 canvas 把已缩放的 bounds 当设计尺寸又调用 `ui_scale::px()`，表面按缩放²绘制而布局盒只缩放一次；`src/board.rs` 新增 `rect_surface_outline` 一次换算并在 `src/view.rs` 用 `gpui::px` 落点。`src/ui_scale.rs` 新增 `px_at`/`scope`，`src/view.rs` 在 1.0 作用域构建侧栏行与侧栏面板，主面板保留内容缩放；内容宽度/数据库宽度/组织器宽度/侧栏拖拽按未缩放侧栏宽换算；侧栏 tooltip 与页树拖拽预览固定所属比例。
 - 验证：fmt、check、git diff --check 通过；lib 86 全过；bin 串行 197 过 / 1 失败（既有 `the_rail_handle_survives_the_drag_it_started`）；`zoom` 4/4、`board` 15/15；新增 200% 不重叠与侧栏不缩放、150% 侧栏原始像素拖动、矩形表面适配三个回归测试；隔离新库 debug 真窗 1280×800、175% 实拍 `.scratch/board-zoom-175.png`。功能提交 `4cdbf75`、发布提交 `45ce58b`，已部署并启动 0.1.102。
+
+### 当前执行记录（2027-01-03，设置 tab 移入侧边栏与同步设备簿去重）
+
+- 用户反馈：GPUI 设置页卡顿；同步设备列表堆积大量废弃对象；设置要分 tab 且 tab 显示在侧边栏（打开设置时侧边栏不再显示笔记/任务/文档树）；侧边栏有重复按钮（如多处「新建页面/新建文档」入口）。
+- 改动：`src/session.rs` 新增 `sync_compact_book`（同 IP+端口只留最新一行、上限 `SYNC_PEER_BOOK_CAP=64`、手填行保留），统一接进 `sync_peers_save` 写入路径、启动修复与自动同步对账轮。`src/view.rs` 新增 `SETTINGS_TABS`/`settings_tab`（持久化 `gpui.settings-tab`）、`render_settings_sidebar`（七 tab + 收起 + 返回工作区底栏 + 复用宽度手柄）、`select_settings_tab`；设置页无搜索时只构建当前 tab 分组，搜索跨全部 tab；设置打开时跳过 PageForest/页面树/收藏/最近构建；`sync_auto_tick` 簿清理移出 40ms 泵；同步 tab 设备行最多渲染 30 台；侧边栏删除头部 plus 与「内容」标题尾 plus，保留树尾「新建页面」行；`settings_row` id 可拼接、设备行 id 唯一。`src/icons.rs` 新增 zap/keyboard/database/info 图标。
+- 验证：`cargo check --offline --all-targets` 无新增警告；`cargo fmt --all -- --check` 通过；lib 87/87（新增 `the_book_stays_one_row_per_address_and_capped`）；`settings` 4/4、`sidebar` 15/15、`sync` 5/5；bin 全量 198 项中 194 过，3 项既有并行波动单独复跑全过，唯一真实失败仍为既有 `the_rail_handle_survives_the_drag_it_started`。测试期间发现 vendored gpui `Frame::clear()` 不清 `debug_bounds`，新测试按「只对从未绘制过的选择器做负向断言」改写。未做真实窗口截图验收；未读取真实用户库。
