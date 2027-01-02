@@ -17,7 +17,7 @@ use quire_core::{
         persistence::{Change, Repository},
         types::{
             Attachment, AttachmentId, Block, BlockId, BlockKind, ColorKind, Lang, Mark, MarkKind,
-            ORGANIZER_STACK, OrderKey, Page, PageFont, PageId,
+            ORGANIZER_STACK, OrderKey, Page, PageFont, PageId, PageKind,
         },
     },
     services::attachment_store::AttachmentStore,
@@ -745,6 +745,7 @@ impl Session {
             .or_else(|| pages.iter().find(|p| !p.template).cloned());
         let create_initial_page = selected.is_none();
         let page = selected.unwrap_or(Page {
+            kind: Default::default(),
             id: PageId(pages.iter().map(|page| page.id.0).max().unwrap_or(0) + 1),
             title: "未命名".into(),
             parent: None,
@@ -872,6 +873,7 @@ impl Session {
             let order = OrderKey::between(next_order, None).unwrap_or(OrderKey::FIRST);
             next_order = Some(order);
             let page = Page {
+                kind: Default::default(),
                 id: PageId(next_page),
                 title: preset.name.into(),
                 parent: None,
@@ -1338,6 +1340,7 @@ impl Session {
             .max();
         let page = Page {
             id,
+            kind: Default::default(),
             title,
             parent: Some(parent),
             order: OrderKey::between(last_order, None).unwrap_or(OrderKey::FIRST),
@@ -2833,6 +2836,19 @@ impl Session {
         true
     }
     pub fn create_page(&mut self, parent: Option<PageId>) -> PageId {
+        self.create_page_of_kind(parent, PageKind::Document)
+    }
+    /// A board is a page-kind peer from the moment it exists: no document
+    /// body, no later "turn this page into a board" step. The board row is
+    /// only the type-specific content record of this page.
+    pub fn create_board_page(&mut self, parent: Option<PageId>) -> PageId {
+        let id = self.create_page_of_kind(parent, PageKind::Board);
+        if let Some(changes) = self.boards.create_board(id, board_now_millis()) {
+            self.persistence.record(changes);
+        }
+        id
+    }
+    fn create_page_of_kind(&mut self, parent: Option<PageId>, kind: PageKind) -> PageId {
         self.end_typing();
         let parent = parent.filter(|id| {
             self.pages
@@ -2848,7 +2864,12 @@ impl Session {
             .max();
         let page = Page {
             id,
-            title: "未命名".into(),
+            kind,
+            title: if kind.is_board() {
+                "未命名画板".into()
+            } else {
+                "未命名".into()
+            },
             parent,
             order: OrderKey::between(last_order, None).unwrap_or(OrderKey::FIRST),
             favorite: false,
@@ -2925,6 +2946,7 @@ impl Session {
             .max();
         let page = Page {
             id,
+            kind: Default::default(),
             title,
             parent,
             order: OrderKey::between(last_order, None).unwrap_or(OrderKey::FIRST),
@@ -3163,6 +3185,13 @@ impl Session {
             });
         }
         self.document.apply(&changes);
+        if original.kind.is_board()
+            && let Some(source) = self.boards.board_for_page(id).map(|board| board.uuid.clone())
+            && let Some(board_changes) =
+                self.boards.duplicate_board(&source, new_id, board_now_millis())
+        {
+            changes.extend(board_changes);
+        }
         self.persistence.record(changes);
         self.pages.push(duplicate.clone());
         self.pages.sort_by_key(|page| (page.parent, page.order));
@@ -3208,6 +3237,7 @@ impl Session {
         )?;
         let page = Page {
             id,
+            kind: Default::default(),
             title: title.trim().to_owned(),
             parent: None,
             order,
@@ -3269,6 +3299,7 @@ impl Session {
         )?;
         let page = Page {
             id,
+            kind: Default::default(),
             title: title.to_owned(),
             parent: None,
             order,
@@ -4647,21 +4678,6 @@ impl Session {
     // writer funnel. Every successful mutation records the catalog's exact
     // changes, so a board write goes through the same persistence queue as the
     // document and the organizer.
-
-    pub fn create_board_for_page(&mut self, page: PageId) -> bool {
-        if !self
-            .pages
-            .iter()
-            .any(|candidate| candidate.id == page && !candidate.template)
-        {
-            return false;
-        }
-        let Some(changes) = self.boards.create_board(page, board_now_millis()) else {
-            return false;
-        };
-        self.persistence.record(changes);
-        true
-    }
 
     pub fn board_delete(&mut self, board: &str) -> bool {
         let Some(changes) = self.boards.delete_board(board) else {
@@ -6500,6 +6516,7 @@ impl Session {
             .map(|page| page.order)
             .max();
         let child = Page {
+            kind: Default::default(),
             id: child_id,
             title: if title.trim().is_empty() {
                 "未命名".into()
@@ -6579,15 +6596,15 @@ impl Session {
     /// show up twice. Page-tree edits are not undoable, so neither is the
     /// block that rides with them.
     fn ensure_child_page_block(&mut self, parent: PageId, child: PageId) {
-        let Some(locked) = self
+        let Some((locked, kind)) = self
             .pages
             .iter()
             .find(|page| page.id == parent && !page.template)
-            .map(|page| page.locked)
+            .map(|page| (page.locked, page.kind))
         else {
             return;
         };
-        if locked {
+        if locked || kind.is_board() {
             return;
         }
         if self.parent_body_has_card(parent, child) {
@@ -7187,7 +7204,7 @@ impl Session {
         true
     }
     fn ensure_page_has_block(&mut self) {
-        if self.blocks().is_empty() && !self.page.locked {
+        if !self.page.kind.is_board() && self.blocks().is_empty() && !self.page.locked {
             let command = Command::AppendBlock {
                 kind: BlockKind::Paragraph,
                 text: String::new(),
@@ -8263,9 +8280,8 @@ mod tests {
 
         let scratch = quire_core::testing::ScratchDir::new("gpui-sync-export");
         let mut session = Session::open(&scratch.path().join("sync.db"))?;
-        let board_owner = session.page.id;
+        let board_owner = session.create_board_page(None);
         let board_target = session.create_page(None);
-        assert!(session.create_board_for_page(board_owner));
         let board_uuid = session
             .boards
             .board_for_page(board_owner)
@@ -8517,9 +8533,8 @@ mod tests {
         let scratch = quire_core::testing::ScratchDir::new("gpui-sync-board");
         let path = scratch.path().join("sync.db");
         let mut session = Session::open(&path)?;
-        let owner = session.page.id;
+        let owner = session.create_board_page(None);
         let target = session.create_page(None);
-        assert!(session.create_board_for_page(owner));
         let board = session.boards.board_for_page(owner).unwrap().uuid.clone();
         assert!(session.board_add_node(&board, target, BoardShape::Rectangle));
         let mut remote = session.sync_export()?;
@@ -8659,6 +8674,7 @@ mod tests {
         remote.pages.push(SPage::from(&template));
         remote.pages.push(SPage {
             id: 600,
+            kind: "doc".to_owned(),
             title: "arrived from the phone".into(),
             parent: None,
             ord: 0,
@@ -12072,8 +12088,7 @@ mod tests {
         let scratch = quire_core::testing::ScratchDir::new("gpui-board-node-pages");
         let path = scratch.path().join("board.db");
         let mut session = Session::open(&path)?;
-        let owner = session.page.id;
-        assert!(session.create_board_for_page(owner));
+        let owner = session.create_board_page(None);
         let board = session.boards.board_for_page(owner).unwrap().uuid.clone();
 
         let first = session
@@ -12163,6 +12178,64 @@ mod tests {
                 .find(|page| page.id == first)
                 .and_then(|page| page.parent),
             Some(owner)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn duplicating_a_board_page_copies_its_kind_and_canvas() -> Result<()> {
+        use quire_core::core::board::BoardShape;
+
+        let scratch = quire_core::testing::ScratchDir::new("gpui-board-duplicate");
+        let mut session = Session::open(&scratch.path().join("board.db"))?;
+        let owner = session.create_board_page(None);
+        let board = session.boards.board_for_page(owner).unwrap().uuid.clone();
+        let first = session.create_page(None);
+        let second = session.create_page(None);
+        assert!(session.select_page(owner));
+        assert!(session.board_add_node(&board, first, BoardShape::Rectangle));
+        assert!(session.board_add_node(&board, second, BoardShape::Circle));
+        let nodes = session.boards.board(&board).unwrap().nodes.clone();
+        assert!(session.board_set_edge(
+            &board,
+            &nodes[0].uuid,
+            &nodes[1].uuid,
+            true,
+            false,
+        ));
+
+        let copy = session.duplicate_page(owner).expect("board page copy");
+        let copy_page = session.pages.iter().find(|page| page.id == copy).unwrap();
+        assert!(copy_page.kind.is_board(), "the copy is a board, not a document");
+        let copied = session.boards.board_for_page(copy).expect("copied board");
+        assert_eq!(
+            (copied.nodes.len(), copied.edges.len()),
+            (2, 1),
+            "nodes and the edge copied with the board page"
+        );
+        assert_ne!(copied.uuid, board);
+        assert!(
+            copied
+                .nodes
+                .iter()
+                .all(|node| nodes.iter().all(|source| source.uuid != node.uuid)),
+            "duplicated nodes keep their own identities"
+        );
+        assert_eq!(
+            copied
+                .nodes
+                .iter()
+                .map(|node| (node.page, node.shape, node.col, node.row))
+                .collect::<Vec<_>>(),
+            nodes
+                .iter()
+                .map(|node| (node.page, node.shape, node.col, node.row))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            session.boards.board_for_page(owner).unwrap().nodes.len(),
+            2,
+            "the source board is untouched"
         );
         Ok(())
     }

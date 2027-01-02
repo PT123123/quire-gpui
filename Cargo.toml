@@ -12,7 +12,7 @@ unicode-segmentation = "1.12"
 # scope (Windows calls a home Wi-Fi "public", and the old private-only rules
 # matched nothing there), names WSAEACCES as a local firewall refusal, and
 # adds engine::drop_self so a book can never dial this device as a peer.
-quire-core = { git = "https://github.com/PT123123/quire-core.git", rev = "1214b2be510ea89e9d7674772aafc50b274624cf" }
+quire-core = { git = "https://github.com/PT123123/quire-core.git", rev = "901e6174489f5c7ff2f747317ce0670f8d9e5cca" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

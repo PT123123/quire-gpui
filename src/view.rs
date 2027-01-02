@@ -11,9 +11,7 @@ use quire_core::core::{
     organizer::{Note as OrganizerNote, OrganizerCatalog, Priority, Repeat, Task as OrganizerTask},
     types::{Block, BlockId, BlockKind, ColorKind, Lang, Mark, MarkKind},
 };
-use quire_gpui::board::{
-    NODE_CELL_HEIGHT, NODE_CELL_WIDTH, board_layout_key, board_view_key,
-};
+use quire_gpui::board::{NODE_CELL_HEIGHT, NODE_CELL_WIDTH, board_layout_key};
 use quire_gpui::buffer::Buffer;
 use quire_gpui::session::Session;
 use quire_gpui::ui_scale::px;
@@ -2198,9 +2196,9 @@ mod view_tests {
     };
     use quire_core::core::types::{
         Block, BlockId, BlockKind, ColorKind, Lang, Mark, MarkKind, OrderKey, Page, PageFont,
-        PageId,
+        PageId, PageKind,
     };
-    use quire_gpui::board::{board_layout_key, board_view_key};
+    use quire_gpui::board::board_layout_key;
     use std::collections::HashSet;
     use std::path::Path;
     use std::time::{Duration, Instant};
@@ -3234,7 +3232,7 @@ mod view_tests {
             (
                 id,
                 page.map(|page| page.title.clone()),
-                this.session.boards.has_board_for_page(id),
+                page.is_some_and(|page| page.kind.is_board()),
                 this.board_mode,
                 this.session
                     .pages
@@ -3427,12 +3425,11 @@ mod view_tests {
         let scratch = quire_core::testing::ScratchDir::new("gpui-board-outline");
         let db = scratch.path().join("quire.db");
         let mut session = Session::open(&db).expect("isolated session");
-        let owner = session.page.id;
         let first = session.create_page(None);
         session.set_page_title("第一个节点".into());
         let second = session.create_page(None);
         session.set_page_title("第二个节点".into());
-        assert!(session.create_board_for_page(owner));
+        let owner = session.create_board_page(None);
         let board = session.boards.board_for_page(owner).unwrap().uuid.clone();
         assert!(session.board_add_node(&board, first, BoardShape::Rectangle));
         assert!(session.board_add_node(&board, second, BoardShape::Circle));
@@ -3444,10 +3441,15 @@ mod view_tests {
             false,
             true,
         ));
+        assert!(session.select_page(owner));
         session.persistence.force_flush().expect("board fixture");
         drop(session);
 
         let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.activate_page(owner, window, cx))
+        });
         window.run_until_parked();
         let outline = window
             .debug_bounds("board-layout-outline")
@@ -3518,12 +3520,11 @@ mod view_tests {
         let scratch = quire_core::testing::ScratchDir::new("gpui-board");
         let db = scratch.path().join("quire.db");
         let mut session = Session::open(&db).expect("isolated session");
-        let board_page = session.page.id;
         let node_a = session.create_page(None);
         session.set_page_title("节点 A".into());
         let node_b = session.create_page(None);
         session.set_page_title("节点 B".into());
-        assert!(session.create_board_for_page(board_page));
+        let board_page = session.create_board_page(None);
         let board = session
             .boards
             .board_for_page(board_page)
@@ -3532,6 +3533,7 @@ mod view_tests {
             .clone();
         assert!(session.board_add_node(&board, node_a, BoardShape::Rectangle));
         assert!(session.board_add_node(&board, node_b, BoardShape::Circle));
+        assert!(session.select_page(board_page));
         session
             .persistence
             .force_flush()
@@ -3539,6 +3541,10 @@ mod view_tests {
         drop(session);
 
         let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.activate_page(board_page, window, cx))
+        });
         window.run_until_parked();
         assert_eq!(
             window.read(|app| workspace.read(app).session.page.id),
@@ -3773,13 +3779,14 @@ mod view_tests {
     }
 
     #[gpui::test]
-    fn the_document_top_bar_opens_a_board_and_adds_a_page_node(cx: &mut TestAppContext) {
+    fn a_board_page_opens_as_a_board_and_the_document_has_no_board_switch(cx: &mut TestAppContext) {
         let scratch = quire_core::testing::ScratchDir::new("gpui-board-entry");
         let db = scratch.path().join("quire.db");
         let mut session = Session::open(&db).expect("isolated session");
-        let board_page = session.page.id;
         let target = session.create_page(None);
         session.set_page_title("要放进画板的目标页面".into());
+        let board_page = session.create_board_page(None);
+        assert!(session.select_page(board_page));
         session
             .persistence
             .force_flush()
@@ -3787,30 +3794,31 @@ mod view_tests {
         drop(session);
         let (workspace, window) = mounted_workspace_at(cx, &db, false);
         window.run_until_parked();
-
-        let toggle = window
-            .debug_bounds("board-toggle")
-            .expect("the document top bar exposes the board entry");
-        window.simulate_click(center(toggle), gpui::Modifiers::none());
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.activate_page(board_page, window, cx))
+        });
         window.run_until_parked();
+
         assert!(window.debug_bounds("board-view").is_some());
+        assert!(
+            window.debug_bounds("board-toggle").is_none(),
+            "a board is a kind of entry, not a switch on a document page"
+        );
         assert!(
             window
                 .debug_bounds(static_selector(format!("board-node-{}", board_page.0)))
                 .is_none(),
             "a new board has no implicit node for its own page"
         );
-        assert_eq!(
-            window.read(|app| {
-                workspace
-                    .read(app)
-                    .session
-                    .setting(&board_view_key(board_page.0))
-                    .map(str::to_owned)
-            }),
-            Some("1".to_owned()),
-            "the entry toggle persists the per-page board mode"
-        );
+        assert!(window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .pages
+                .iter()
+                .find(|page| page.id == board_page)
+                .is_some_and(|page| page.kind == PageKind::Board)
+        }));
 
         let add = window
             .debug_bounds("board-add-node")
@@ -3849,15 +3857,18 @@ mod view_tests {
             )
         );
 
-        // Switching back restores the ordinary document view without
-        // deleting the canvas that the next toggle will show again.
-        let toggle = window.debug_bounds("board-toggle").expect("board toggle");
-        window.simulate_click(center(toggle), gpui::Modifiers::none());
+        // Selecting a document page shows a document; selecting the board
+        // page again shows its canvas. The two are peers in the tree.
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.activate_page(target, window, cx))
+        });
         window.run_until_parked();
         assert!(!window.read(|app| workspace.read(app).board_mode));
-        let toggle = window.debug_bounds("board-toggle").expect("board toggle");
-        window.simulate_click(center(toggle), gpui::Modifiers::none());
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.activate_page(board_page, window, cx))
+        });
         window.run_until_parked();
+        assert!(window.read(|app| workspace.read(app).board_mode));
         assert!(
             window
                 .debug_bounds(static_selector(format!("board-node-{}", target.0)))
@@ -5108,6 +5119,91 @@ mod view_tests {
         );
     }
 
+    #[gpui::test]
+    fn organizer_sort_buttons_open_a_menu_and_select_a_mode(cx: &mut TestAppContext) {
+        let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-sort-menu");
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.open_organizer_tab(false, true, window, cx);
+            })
+        });
+        window.run_until_parked();
+
+        let before = window.read(|app| workspace.read(app).note_sort_mode);
+        let note_sort_button = required_bounds(window, "organizer-note-sort-toggle");
+        window.simulate_click(center(note_sort_button), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).note_sort_mode),
+            before,
+            "clicking sort must open the chooser, not cycle the mode"
+        );
+        assert_eq!(
+            window.read(|app| workspace.read(app).organizer_sort_menu),
+            Some(false)
+        );
+        let note_menu = required_bounds(window, "organizer-sort-menu");
+        assert!(
+            (f32::from(note_menu.size.width) - 224.).abs() < 0.5,
+            "the sort chooser is a compact sidebar-width menu, got {note_menu:?}"
+        );
+        for selector in [
+            "organizer-sort-note-created",
+            "organizer-sort-note-updated",
+            "organizer-sort-note-content",
+            "organizer-sort-note-manual",
+        ] {
+            let row = required_bounds(window, selector);
+            assert!(
+                (f32::from(row.size.height) - 32.).abs() < 0.5,
+                "{selector} must use the shared 32pt Quiet row"
+            );
+        }
+        let content_sort = required_bounds(window, "organizer-sort-note-content");
+        window.simulate_click(center(content_sort), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| {
+                let this = workspace.read(app);
+                (this.note_sort_mode, this.organizer_sort_menu.is_none())
+            }),
+            (2, true),
+            "choosing 按内容 sets that mode and closes the chooser"
+        );
+
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| {
+                this.open_organizer_tab(true, true, window, cx);
+            })
+        });
+        window.run_until_parked();
+        let task_sort_button = required_bounds(window, "organizer-task-sort-toggle");
+        window.simulate_click(center(task_sort_button), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).organizer_sort_menu),
+            Some(true)
+        );
+        for selector in [
+            "organizer-sort-task-manual",
+            "organizer-sort-task-due",
+            "organizer-sort-task-priority",
+        ] {
+            required_bounds(window, selector);
+        }
+        let priority_sort = required_bounds(window, "organizer-sort-task-priority");
+        window.simulate_click(center(priority_sort), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| {
+                let this = workspace.read(app);
+                (this.task_sort, this.organizer_sort_menu.is_none())
+            }),
+            (2, true),
+            "task sorting uses the same chooser with its three modes"
+        );
+    }
+
     #[test]
     fn periodic_snapshot_failure_is_distinguished_from_a_failed_save() {
         let notice = periodic_snapshot_failure_notice(&"disk is full");
@@ -5280,6 +5376,7 @@ mod view_tests {
     /// gated without opening a database at all.
     fn crumb_page(id: u64, parent: Option<u64>, title: &str) -> Page {
         Page {
+            kind: Default::default(),
             id: PageId(id),
             title: title.to_owned(),
             parent: parent.map(PageId),
@@ -8780,6 +8877,7 @@ mod view_tests {
         let sibling = session.create_page(None);
         let base = session.pages[0].clone();
         let shaped = |id: u64, parent: Option<PageId>, template: bool| Page {
+            kind: Default::default(),
             id: PageId(id),
             parent,
             template,
@@ -10862,6 +10960,12 @@ pub struct Workspace {
     show_task_done: bool,
     task_sort: i32,
     note_sort_mode: u8,
+    /// Which organizer's sort chooser is open: `Some(false)` notes,
+    /// `Some(true)` tasks. Clicking opens a menu; it never cycles the mode.
+    organizer_sort_menu: Option<bool>,
+    organizer_sort_at: (f32, f32),
+    organizer_sort_focus: FocusHandle,
+    organizer_sort_focus_return: Option<FocusHandle>,
     note_manual_order: Vec<u64>,
     note_multi_select: bool,
     selected_note_ids: HashSet<quire_core::core::organizer::NoteId>,
@@ -11202,6 +11306,7 @@ impl Workspace {
         ));
         let sync_cmd_tx = crate::sync_client::start(sync_job_tx);
         let task_list_menu_focus = cx.focus_handle();
+        let organizer_sort_focus = cx.focus_handle();
         let page_context_focus = cx.focus_handle();
         let fixed_context_focus = cx.focus_handle();
         let organizer_context_focus = cx.focus_handle();
@@ -11229,14 +11334,7 @@ impl Workspace {
         // palette.
         let _ = system_palette_id_for_appearance(window.appearance());
         let board_loaded_page = session.page.id;
-        let board_exists = session.boards.has_board_for_page(board_loaded_page);
-        let board_mode = match session.setting(&board_view_key(board_loaded_page.0)) {
-            Some("1") if board_exists => true,
-            Some("0") => false,
-            // A board created on another device opens here as a board even if
-            // this device never wrote the local view preference.
-            _ => board_exists,
-        };
+        let board_mode = session.page.kind.is_board();
         let board_layout = if session
             .setting(&board_layout_key(board_loaded_page.0))
             .as_deref()
@@ -11492,6 +11590,10 @@ impl Workspace {
             show_task_done: false,
             task_sort: 0,
             note_sort_mode: 0,
+            organizer_sort_menu: None,
+            organizer_sort_at: (52., 48.),
+            organizer_sort_focus,
+            organizer_sort_focus_return: None,
             note_manual_order,
             note_multi_select: false,
             selected_note_ids: HashSet::new(),
@@ -20508,9 +20610,55 @@ impl Workspace {
         self.selected_task_ids.clear();
         self.reset_organizer_item_inputs(cx);
     }
-    fn cycle_task_sort(&mut self, cx: &mut Context<Self>) {
-        self.task_sort = (self.task_sort + 1) % 3;
+    fn toggle_organizer_sort_menu(
+        &mut self,
+        tasks: bool,
+        pointer: (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.organizer_sort_menu == Some(tasks) {
+            self.close_organizer_sort_menu(window);
+            cx.notify();
+            return;
+        }
+        let scale = quire_gpui::ui_scale::get();
+        let bounds = window.bounds().size;
+        let height = menu_height(if tasks { 3 } else { 4 }, 0);
+        let width = MENU_WIDTH_SM;
+        let x = (pointer.0 / scale - 12.)
+            .clamp(0., (f32::from(bounds.width) / scale - width).max(0.));
+        let y = (pointer.1 / scale + 18.)
+            .clamp(0., (f32::from(bounds.height) / scale - height).max(0.));
+        if self.organizer_sort_focus_return.is_none() {
+            self.organizer_sort_focus_return = window.focused(cx);
+        }
+        self.organizer_sort_at = (x, y);
+        self.organizer_sort_menu = Some(tasks);
+        window.focus(&self.organizer_sort_focus);
+        cx.stop_propagation();
         cx.notify();
+    }
+    fn close_organizer_sort_menu(&mut self, window: &mut Window) {
+        self.organizer_sort_menu = None;
+        if let Some(focus) = self.organizer_sort_focus_return.take() {
+            window.focus(&focus);
+        }
+    }
+    fn organizer_sort_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.organizer_sort_menu.is_none() || event.keystroke.modifiers.modified() {
+            return;
+        }
+        if event.keystroke.key.as_str() == "escape" {
+            self.close_organizer_sort_menu(window);
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
     fn toggle_task_multi_select(
         &mut self,
@@ -21252,6 +21400,9 @@ impl Workspace {
         if self.page_options_open {
             self.close_page_options(window);
         }
+        if self.organizer_sort_menu.is_some() {
+            self.close_organizer_sort_menu(window);
+        }
         let target = NavigationStop::Organizer { tasks };
         if record_history {
             self.record_navigation_to(target);
@@ -21285,6 +21436,9 @@ impl Workspace {
         }
         if self.page_options_open {
             self.close_page_options(window);
+        }
+        if self.organizer_sort_menu.is_some() {
+            self.close_organizer_sort_menu(window);
         }
         self.settings_focus_return = window.focused(cx);
         self.theme_picker_open = true;
@@ -21533,14 +21687,7 @@ impl Workspace {
             return;
         }
         self.board_loaded_page = page;
-        let exists = self.session.boards.has_board_for_page(page);
-        self.board_mode = match self.session.setting(&board_view_key(page.0)) {
-            Some("1") if exists => true,
-            Some("0") => false,
-            // A page whose board was created on another device opens as a board
-            // here; no local setting is required.
-            _ => exists,
-        };
+        self.board_mode = self.session.page.kind.is_board();
         self.board_layout = if self
             .session
             .setting(&board_layout_key(page.0))
@@ -21575,37 +21722,6 @@ impl Workspace {
         self.current_board().map(|board| board.uuid.clone())
     }
     fn persist_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.schedule_save(false, window, cx);
-        cx.notify();
-    }
-    fn toggle_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.theme_picker_open || self.organizer_open {
-            return;
-        }
-        if !self.board_mode {
-            let page = self.session.page.id;
-            if !self.session.boards.has_board_for_page(page) {
-                if self.session.page.locked || !self.session.create_board_for_page(page) {
-                    return;
-                }
-            }
-            self.board_mode = true;
-        } else {
-            self.board_mode = false;
-        }
-        self.board_selection = None;
-        self.board_connect_from = None;
-        self.board_picker_open = false;
-        self.board_picker_mode = BoardPickerMode::Add;
-        self.board_drag = None;
-        self.board_loaded_page = self.session.page.id;
-        self.session.set_setting(
-            board_view_key(self.session.page.id.0),
-            if self.board_mode { "1" } else { "0" },
-        );
-        if self.page_options_open {
-            self.close_page_options(window);
-        }
         self.schedule_save(false, window, cx);
         cx.notify();
     }
@@ -22431,6 +22547,9 @@ impl Workspace {
         if self.session.select_page(id) {
             if self.page_options_open {
                 self.close_page_options(window);
+            }
+            if self.organizer_sort_menu.is_some() {
+                self.close_organizer_sort_menu(window);
             }
             self.organizer_open = false;
             self.mark_current_area("docs", window, cx);
@@ -23941,10 +24060,10 @@ impl Workspace {
         self.focus_first(window, cx);
         self.schedule_save(false, window, cx);
     }
-    /// A board is a page-level view, not a second tree. Creating a board
-    /// therefore creates an ordinary page (so parent/order/favourite/lock/
-    /// search/delete all work unchanged), attaches its board, and opens that
-    /// page in board mode with no document-mode detour.
+    /// A board is a page-kind peer, not a view attached to a document. It is
+    /// created with kind Board (parent, order, favourite, lock, search and
+    /// delete therefore work like any page), receives its own board content
+    /// row, and opens directly as a canvas.
     fn add_board_page(
         &mut self,
         parent: Option<quire_core::core::types::PageId>,
@@ -23955,12 +24074,7 @@ impl Workspace {
             return;
         }
         let from = self.current_navigation_stop();
-        self.session.create_page(parent);
-        let id = self.session.page.id;
-        self.session.set_page_title("未命名画板".into());
-        if !self.session.create_board_for_page(id) {
-            return;
-        }
+        let id = self.session.create_board_page(parent);
         self.record_navigation(from, NavigationStop::Page(id));
         self.organizer_open = false;
         self.mark_current_area("docs", window, cx);
@@ -23969,7 +24083,6 @@ impl Workspace {
         self.refresh_find_matches();
         self.active = None;
         self.page_reference_picker = None;
-        self.session.set_setting(&board_view_key(id.0), "1");
         self.session
             .set_setting(&board_layout_key(id.0), "canvas");
         self.board_loaded_page = id;
@@ -31546,7 +31659,7 @@ impl Workspace {
                     } else {
                         page.title.trim().to_owned()
                     },
-                    self.session.boards.has_board_for_page(page.id),
+                    page.kind.is_board(),
                 )
             })
             .collect::<Vec<_>>();
@@ -31745,7 +31858,12 @@ impl Workspace {
                         .get(&page_number)
                         .cloned()
                         .unwrap_or_else(|| "页面已删除".to_owned());
-                    let has_board = self.session.boards.has_board_for_page(page);
+                    let has_board = self
+                        .session
+                        .pages
+                        .iter()
+                        .find(|candidate| candidate.id == page)
+                        .is_some_and(|candidate| candidate.kind.is_board());
                     let snippet = self
                         .session
                         .document
@@ -32833,7 +32951,7 @@ impl Render for Workspace {
             .map(|(page, depth)| {
                 let selected = page_selection_visible && page.id == self.session.page.id;
                 let page_id = page.id;
-                let has_board = self.session.boards.has_board_for_page(page_id);
+                let has_board = page.kind.is_board();
                 let has_children = page_forest
                     .as_ref()
                     .is_some_and(|forest| forest.has_child(page_id));
@@ -32984,7 +33102,7 @@ impl Render for Workspace {
             .map(|page| {
                 let page_id = page.id;
                 let selected = page_selection_visible && page_id == self.session.page.id;
-                let has_board = self.session.boards.has_board_for_page(page_id);
+                let has_board = page.kind.is_board();
                 div()
                     .id(SharedString::from(format!("favorite-nav-{}", page_id.0)))
                     .debug_selector(move || format!("favorite-nav-{}", page_id.0))
@@ -33057,7 +33175,12 @@ impl Render for Workspace {
                     .map(|page| (id, page.title.clone()))
             })
             .map(|(page_id, title)| {
-                let has_board = self.session.boards.has_board_for_page(page_id);
+                let has_board = self
+                    .session
+                    .pages
+                    .iter()
+                    .find(|page| page.id == page_id)
+                    .is_some_and(|page| page.kind.is_board());
                 div()
                     .id(SharedString::from(format!("recent-nav-{}", page_id.0)))
                     .debug_selector(move || format!("recent-nav-{}", page_id.0))
@@ -33950,6 +34073,65 @@ impl Render for Workspace {
                                 .on_click(cx.listener(|this, _, window, cx| this.run_organizer_commands(window, cx)))
                                 .child("执行")))
                 )
+        });
+        let organizer_sort_overlay = self.organizer_sort_menu.map(|tasks| {
+            let mut rows: Vec<AnyElement> = Vec::new();
+            let options: &[(&str, &str, &str, u8)] = if tasks {
+                &[
+                    ("organizer-sort-task-manual", "grip-vertical", "手动顺序", 0),
+                    ("organizer-sort-task-due", "clock", "截止日期", 1),
+                    ("organizer-sort-task-priority", "arrow-up", "优先级", 2),
+                ]
+            } else {
+                &[
+                    ("organizer-sort-note-created", "clock", "最新创建", 0),
+                    ("organizer-sort-note-updated", "clock", "最新更新", 1),
+                    ("organizer-sort-note-content", "list", "按内容", 2),
+                    ("organizer-sort-note-manual", "grip-vertical", "手动排序", 3),
+                ]
+            };
+            for (id, glyph, label, mode) in options {
+                let checked = if tasks {
+                    self.task_sort == i32::from(*mode)
+                } else {
+                    self.note_sort_mode == *mode
+                };
+                rows.push(
+                    menu_action_row(id, glyph, *label, checked, &p)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if tasks {
+                                this.task_sort = i32::from(*mode);
+                            } else {
+                                this.note_sort_mode = *mode;
+                            }
+                            this.close_organizer_sort_menu(window);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            enter_layer(
+                "organizer-sort-enter",
+                menu_panel(&p)
+                    .id("organizer-sort-menu")
+                    .debug_selector(|| "organizer-sort-menu".to_owned())
+                    .absolute()
+                    .left(px(self.organizer_sort_at.0))
+                    .top(px(self.organizer_sort_at.1))
+                    .w(px(MENU_WIDTH_SM))
+                    .track_focus(&self.organizer_sort_focus)
+                    .on_mouse_down_out(cx.listener(|_, _, window, cx| {
+                        cx.defer_in(window, |this, window, cx| {
+                            if this.organizer_sort_menu.is_some() {
+                                this.close_organizer_sort_menu(window);
+                                cx.notify();
+                            }
+                        });
+                    }))
+                    .children(rows),
+                0.,
+                0.,
+            )
         });
         let page_options_overlay = (self.page_options_open && self.page_options_available()).then(|| {
             let has_cover = self.session.page.cover.is_some();
@@ -36283,9 +36465,20 @@ impl Render for Workspace {
                                         false,
                                         &p,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.cycle_task_sort(cx)
-                                    }))
+                                    .on_click(cx.listener(
+                                        |this, event: &ClickEvent, window, cx| {
+                                            let position = event.position();
+                                            this.toggle_organizer_sort_menu(
+                                                true,
+                                                (
+                                                    f32::from(position.x),
+                                                    f32::from(position.y),
+                                                ),
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    ))
                                     .when(task_header_compact, |button| {
                                         button.w(px(24.)).h(px(24.))
                                     }),
@@ -36405,10 +36598,20 @@ impl Render for Workspace {
                                                 false,
                                                 &p,
                                             )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.note_sort_mode = (this.note_sort_mode + 1) % 4;
-                                                cx.notify();
-                                            })),
+                                            .on_click(cx.listener(
+                                                |this, event: &ClickEvent, window, cx| {
+                                                    let position = event.position();
+                                                    this.toggle_organizer_sort_menu(
+                                                        false,
+                                                        (
+                                                            f32::from(position.x),
+                                                            f32::from(position.y),
+                                                        ),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            )),
                                         )
                                         .child(
                                             toolbar_icon_button(
@@ -37521,6 +37724,7 @@ impl Render for Workspace {
             .capture_key_down(cx.listener(Self::board_key_down))
             .capture_key_down(cx.listener(Self::page_context_menu_key_down))
             .capture_key_down(cx.listener(Self::page_options_key_down))
+            .capture_key_down(cx.listener(Self::organizer_sort_key_down))
             .capture_key_down(cx.listener(Self::fixed_context_menu_key_down))
             .capture_key_down(cx.listener(Self::organizer_context_menu_key_down))
             .capture_key_down(cx.listener(Self::block_context_menu_key_down))
@@ -37696,35 +37900,6 @@ impl Render for Workspace {
                                                 self.session.page.title.clone()
                                             }),
                                     )
-                                    .when(
-                                        !self.theme_picker_open && !self.organizer_open,
-                                        |row| {
-                                            row.child(
-                                                chrome_button(
-                                                    "board-toggle",
-                                                    "board",
-                                                    if self.board_mode {
-                                                        "返回文档"
-                                                    } else {
-                                                        "画板"
-                                                    },
-                                                    24.,
-                                                    13.,
-                                                    if self.board_mode { accent } else { muted },
-                                                    5.,
-                                                    true,
-                                                    &p,
-                                                    None,
-                                                )
-                                                .when(self.board_mode, |button| {
-                                                    button.bg(accent.opacity(0.14))
-                                                })
-                                                .on_click(cx.listener(
-                                                    |this, _, window, cx| {
-                                                        this.toggle_board(window, cx)
-                                                })),
-                                    )
-                                    })
                                     .when(self.page_options_available(), |row| {
                                         row.child(
                                             chrome_button(
@@ -38596,6 +38771,7 @@ impl Render for Workspace {
         })
             .when_some(block_menu_overlay, |root, overlay| root.child(overlay))
             .when_some(color_picker_overlay, |root, overlay| root.child(overlay))
+            .when_some(organizer_sort_overlay, |root, overlay| root.child(overlay))
             .when_some(page_options_overlay, |root, overlay| root.child(overlay))
             .when_some(page_context_overlay, |root, overlay| root.child(overlay))
             .when_some(fixed_context_overlay, |root, overlay| root.child(overlay))

@@ -14,19 +14,11 @@ pub const BOARD_MIN_WIDTH: f32 = 960.;
 pub const BOARD_MIN_HEIGHT: f32 = 600.;
 pub const EDGE_HIT_DISTANCE: f32 = 9.;
 
-/// The local "show this page as a board" preference. It is deliberately a
-/// shell setting, not shared board data: the board itself lives in core and the
-/// default is to open it whenever a page owns one. A user who chose the
-/// document view keeps that choice on this device; another device opens the
-/// board, which is the data every device agrees on.
-pub fn board_view_key(page: u64) -> String {
-    format!("gpui.board.view.{page}")
-}
-
 /// Local presentation preference for the same board data. "canvas" is the
 /// spatial node graph; "outline" is the Mubu-like text flow derived from the
-/// same nodes and directed edges. It is per page and shell-local, like the
-/// show-as-board preference above.
+/// same nodes and directed edges. It is per board page and shell-local; a
+/// page's kind, not this preference, decides whether it opens as a document
+/// or a board.
 pub fn board_layout_key(page: u64) -> String {
     format!("gpui.board.layout.{page}")
 }
