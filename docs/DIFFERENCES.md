@@ -696,3 +696,10 @@
 - 已知边界：数据库单元格里的旧内联下拉（`db-choice` / `db-relation` / `db-files` / `db-timeline-*` / 筛选、格式与关联配置，11px 字、`min_w 132–180`、`p5/gap2/r6`、文本 `☑/□`）尚未纳入共享菜单体系，仍是另一套视觉；其余弹窗（搜索面板、命令面板、版本历史、设置页）是对话框/浮层而非菜单，本轮未动。
 - 验收：`cargo check --all-targets` 通过（无新增警告）；`cargo fmt --all -- --check` 通过；`menu` 过滤 14/14 通过（覆盖页面右键、块菜单/颜色、文档菜单/子菜单、排序、任务清单、画板右键、斜杠菜单、加号菜单）；bin 串行全量 196 项中 195 通过、1 失败，唯一失败 `the_rail_handle_survives_the_drag_it_started`（项目此前记录中的既有失败，与菜单无关）。并行全量会受既有全局 `ui_scale` 与同步端口 10048 竞争影响（本轮并行 7 失败，菜单过滤单跑全通过）。未做真实窗口截图/鼠标验收，未访问真实用户库。
 - 交付：功能提交 `03749eb`、发布提交 `290d928` 已推送；0.1.101 Release 已部署到 `C:\workshop\quire-gpui-0.1.101` 并启动接管（PID 23736，窗口标题 `quire-gpui-0.1.101`），快捷方式与开机启动项指向新版。
+
+## 界面缩放只放大主面板，侧边栏保持原尺寸；画板矩形节点不再重叠（2027-01-02，用户反馈）
+
+- 旧行为：设置里的“界面缩放”是进程级全局 `ui_scale`，侧边栏的宽度、按钮、字体和行高与主面板一起放大；画板矩形节点的超椭圆表面在 canvas 闭包里把已经乘过缩放的 bounds 尺寸当设计像素又调用 `ui_scale::px()`，100% 时两因子抵消，调到 150%/175% 时描边与填充按“缩放²”绘制、超出 176×72 的布局盒并压到相邻网格上，看起来是节点重叠。
+- 新行为：界面缩放只作用于侧边栏右侧的主面板（文档、画板、笔记/任务、设置、内容顶栏、工具栏、菜单与浮层）；左侧栏按 1.0 版式绘制并保持自身宽度（默认 268pt、52pt 品牌行、28pt 控件、12.5pt 行字），只重排主面板；侧栏拖动、折叠动画、tooltip 与页树拖拽预览使用所属比例或原始窗口像素，不随主面板缩放漂移。画板矩形表面改由 `board::rect_surface_outline(rect, zoom, border_width)` 一次换算到窗口逻辑像素，canvas 用 `gpui::px` 落点；175% 下节点 176×72 变为 308×126，水平间距保持 60×1.75，不再重叠。
+- 理由：用户明确要求参照主流软件，缩放只放大笔记/文档主面板而不放大侧边栏；画板节点重叠是旧实现把已缩放的 bounds 再乘一次缩放的缺陷，不是设计取舍。
+- 验收：`cargo fmt --all -- --check`、`cargo check --offline --all-targets`、`git diff --check` 通过；lib 86 项全过；bin 串行 197 过 / 1 失败（既有 `the_rail_handle_survives_the_drag_it_started`）；新增 `zoom_scales_the_main_panel_and_keeps_board_nodes_in_their_cells`（200% 四节点不重叠、尺寸×缩放、侧栏不缩放、主面板顶栏随缩放）、`sidebar_resize_tracks_raw_window_pixels_at_content_zoom`（150% 下按原始窗口像素拖动）与 `a_zoomed_rectangle_surface_fills_its_layout_box_exactly_once`；`zoom` 4/4、`board` 15/15；改写 `the_content_navigation_bar_follows_the_ui_scale` 为侧栏 1.0 + 主面板顶栏 150% 为 60pt。隔离新库 debug 真窗 1280×800、175% 实拍（`.scratch/board-zoom-175.png`）确认侧栏 268px、主面板顶栏与画板节点按比例放大且相邻矩形间留出正常间距。

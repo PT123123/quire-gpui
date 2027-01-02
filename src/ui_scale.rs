@@ -32,7 +32,33 @@ pub fn step(scale: f32, direction: i32) -> f32 {
 }
 
 pub fn px(value: f32) -> Pixels {
-    gpui_px(value * get())
+    px_at(get(), value)
+}
+
+/// Size `value` at an explicit scale. Use this when a value was captured at
+/// one scale but is consumed later (typically inside a paint-time closure)
+/// after the ambient scale may have changed.
+pub fn px_at(scale: f32, value: f32) -> Pixels {
+    gpui_px(value * scale)
+}
+
+/// Temporarily run with a different ambient scale. The main panel draws at
+/// the user's UI zoom while the sidebar stays at 1.0; the guard restores the
+/// previous value even if the closure unwinds.
+pub struct ScaleGuard {
+    previous: f32,
+}
+
+pub fn scope(scale: f32) -> ScaleGuard {
+    let previous = get();
+    set(scale);
+    ScaleGuard { previous }
+}
+
+impl Drop for ScaleGuard {
+    fn drop(&mut self) {
+        set(self.previous);
+    }
 }
 
 #[cfg(test)]
@@ -54,6 +80,19 @@ mod tests {
         assert_eq!(get(), 3.);
         set(0.1);
         assert_eq!(get(), 0.5);
+        set(1.);
+    }
+
+    #[test]
+    fn a_scope_sets_the_ambient_scale_and_restores_it() {
+        set(1.25);
+        {
+            let _scope = scope(1.0);
+            assert_eq!(get(), 1.0);
+            assert!((f32::from(px(10.)) - 10.).abs() < f32::EPSILON);
+            assert!((f32::from(px_at(2.0, 10.)) - 20.).abs() < f32::EPSILON);
+        }
+        assert_eq!(get(), 1.25);
         set(1.);
     }
 }

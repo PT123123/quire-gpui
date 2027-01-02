@@ -17,7 +17,7 @@ use quire_gpui::board::{
 };
 use quire_gpui::buffer::Buffer;
 use quire_gpui::session::Session;
-use quire_gpui::ui_scale::px;
+use quire_gpui::ui_scale::{px, px_at};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -360,14 +360,16 @@ struct PageTreeDragPreview {
 impl Render for PageTreeDragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .max_w(px(260.))
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(6.))
+            // A sidebar drag preview paints in its own view at the ambient
+            // content zoom; the sidebar itself is authored at 1.0.
+            .max_w(gpui::px(260.))
+            .px(gpui::px(10.))
+            .py(gpui::px(7.))
+            .rounded(gpui::px(6.))
             .border_1()
             .border_color(gpui::hsla(0.42, 0.52, 0.55, 0.9))
             .bg(gpui::hsla(0.42, 0.28, 0.16, 0.94))
-            .text_size(px(11.))
+            .text_size(gpui::px(11.))
             .child(self.title.clone())
     }
 }
@@ -511,7 +513,7 @@ fn sidebar_glyph(glyph: SidebarGlyph, color: Hsla, size: Pixels) -> impl IntoEle
             let sx = size.width / 24.;
             let sy = size.height / 24.;
             let point_at = |x: f32, y: f32| point(origin.x + sx * x, origin.y + sy * y);
-            let mut path = PathBuilder::stroke(px(1.8));
+            let mut path = PathBuilder::stroke(gpui::px(1.8));
             match glyph {
                 SidebarGlyph::ChevronRight => {
                     path.move_to(point_at(7., 4.));
@@ -739,18 +741,22 @@ struct ChromeTooltip {
     background: Hsla,
     border: Hsla,
     foreground: Hsla,
+    /// The scale of the control that owns this tooltip, captured when the
+    /// control is built. A tooltip paints in its own view after the workspace
+    /// render has finished, so it cannot read the ambient scale then.
+    scale: f32,
 }
 
 impl Render for ChromeTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(6.))
+            .px(px_at(self.scale, 8.))
+            .py(px_at(self.scale, 4.))
+            .rounded(px_at(self.scale, 6.))
             .border_1()
             .border_color(self.border)
             .bg(self.background)
-            .text_size(px(11.))
+            .text_size(px_at(self.scale, 11.))
             .text_color(self.foreground)
             .child(self.label.clone())
     }
@@ -778,6 +784,7 @@ fn chrome_button(
     let tooltip_border = Palette::color(&palette.border);
     let tooltip_foreground = Palette::color(&palette.fg);
     let ink = if enabled { ink } else { ink.opacity(0.35) };
+    let tooltip_scale = quire_gpui::ui_scale::get();
     let button = div()
         .id(id)
         .debug_selector(move || id.to_owned())
@@ -794,6 +801,7 @@ fn chrome_button(
                 background: tooltip_background,
                 border: tooltip_border,
                 foreground: tooltip_foreground,
+                scale: tooltip_scale,
             })
             .into()
         })
@@ -924,6 +932,7 @@ fn board_icon_button(
     let tooltip_background = Palette::color(&palette.elevated);
     let tooltip_border = Palette::color(&palette.border);
     let tooltip_foreground = Palette::color(&palette.fg);
+    let tooltip_scale = quire_gpui::ui_scale::get();
     let ink = if !enabled {
         muted.opacity(0.5)
     } else if active {
@@ -959,6 +968,7 @@ fn board_icon_button(
                 background: tooltip_background,
                 border: tooltip_border,
                 foreground: tooltip_foreground,
+                scale: tooltip_scale,
             })
             .into()
         })
@@ -2431,6 +2441,7 @@ fn toolbar_icon_button(
     let tooltip_background = Palette::color(&p.elevated);
     let tooltip_border = Palette::color(&p.border);
     let tooltip_foreground = Palette::color(&p.fg);
+    let tooltip_scale = quire_gpui::ui_scale::get();
     div()
         .id(id)
         .debug_selector(move || debug_id.to_string())
@@ -2450,6 +2461,7 @@ fn toolbar_icon_button(
                 background: tooltip_background,
                 border: tooltip_border,
                 foreground: tooltip_foreground,
+                scale: tooltip_scale,
             })
             .into()
         })
@@ -12080,11 +12092,10 @@ mod view_tests {
         );
     }
 
-    /// The unified bar is sized only through `ui_scale::px`, so at the user's
-    /// 150% it keeps its proportions: the sidebar's 52pt brand row holds
-    /// 28pt controls, and the content bar keeps its own 40pt height. This is
-    /// the geometry the old self-drawn title bar buttons got wrong by wrapping
-    /// bounds in `px` twice.
+    /// The content column is the only surface that follows the app zoom. At
+    /// the user's 150% its top bar grows to 60pt and the caption buttons stay
+    /// at the native 46×32, while the sidebar keeps its authored 268pt lane
+    /// and 52pt brand row with 28pt controls.
     #[gpui::test]
     fn the_content_navigation_bar_follows_the_ui_scale(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -12116,25 +12127,41 @@ mod view_tests {
             control(window, "navigate-back"),
             control(window, "navigate-forward"),
         );
-        // The test module's `px` is GPUI's raw pixel unit; the expected
-        // geometry has to go through the UI scale the same way the view does.
+        // Sidebar controls are unscaled: the test module's `px` is GPUI's raw
+        // pixel unit, which is the same space the 1.0 sidebar scope produces.
         let scaled = quire_gpui::ui_scale::px;
-        assert_eq!(back.size, size(scaled(28.), scaled(28.)));
-        assert_eq!(forward.size, size(scaled(28.), scaled(28.)));
-        // The 52pt brand row centers the 28pt controls.
-        let nav_y = (scaled(super::SIDEBAR_HEADER_HEIGHT) - scaled(28.)) / 2.;
+        assert_eq!(back.size, size(px(28.), px(28.)));
+        assert_eq!(forward.size, size(px(28.), px(28.)));
+        let nav_y = (px(super::SIDEBAR_HEADER_HEIGHT) - px(28.)) / 2.;
         assert_eq!(back.origin.y, nav_y);
         assert_eq!(
             forward.origin,
-            point(back.origin.x + scaled(32.), nav_y),
+            point(back.origin.x + px(32.), nav_y),
             "the 28pt history arrows sit 4pt apart"
         );
         let toggle = control(window, "sidebar-toggle");
-        assert_eq!(toggle.origin, point(scaled(12.), nav_y));
+        assert_eq!(toggle.origin, point(px(12.), nav_y));
         let brand = control(window, "sidebar-workspace-brand");
         assert!(
             brand.origin.x >= toggle.origin.x + toggle.size.width,
             "the workspace name follows the leading collapse toggle"
+        );
+        let sidebar = control(window, "sidebar-panel");
+        assert_eq!(
+            sidebar.size.width,
+            px(super::SIDEBAR_DEFAULT_WIDTH),
+            "the sidebar keeps its authored width at 150% content zoom"
+        );
+        let bar = control(window, "content-navigation");
+        assert_eq!(
+            bar.size.height,
+            scaled(super::HEADER_HEIGHT),
+            "the main panel's top bar follows the content zoom"
+        );
+        assert_eq!(
+            bar.origin.x,
+            sidebar.origin.x + sidebar.size.width,
+            "the main panel starts after the unscaled sidebar lane"
         );
         // The caption strip is system chrome: raw pixels, unaffected by the
         // 150% app zoom, still flush in the top-right corner.
@@ -12932,6 +12959,148 @@ mod view_tests {
             toc_headings(&blocks),
             vec![(BlockId(3), 1, "Visible heading".into())]
         );
+    }
+
+    /// User report after raising the UI zoom: board nodes overlapped and the
+    /// sidebar was enlarged with the main panel. At 200% the sidebar must
+    /// keep its unscaled lane, the content bar must grow, every board node
+    /// must keep its authored cell and size × zoom, and no pair may overlap.
+    #[gpui::test]
+    fn zoom_scales_the_main_panel_and_keeps_board_nodes_in_their_cells(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-board-zoom-geometry");
+        let db = scratch.path().join("quire.db");
+        let mut session = Session::open(&db).expect("isolated session");
+        session.set_setting("gpui.ui-scale-v2", "2.0".to_owned());
+        let board_page = session.create_board_page(None);
+        let board = session
+            .boards
+            .board_for_page(board_page)
+            .expect("board")
+            .uuid
+            .clone();
+        let cells = [(0u32, 0u32), (1, 0), (0, 1), (1, 1)];
+        let mut pages = Vec::new();
+        for (i, (c, r)) in cells.iter().enumerate() {
+            pages.push(
+                session
+                    .board_add_free_node_at(
+                        &board,
+                        format!("N{i}"),
+                        BoardShape::Rectangle,
+                        Some((*c, *r)),
+                    )
+                    .expect("node"),
+            );
+        }
+        session.select_page(board_page);
+        session.persistence.force_flush().expect("flush");
+        drop(session);
+
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.activate_page(board_page, window, cx))
+        });
+        window.run_until_parked();
+        // The scale is process-wide, so parallel tests can change the ambient
+        // value between frames. Expected geometry names its scale explicitly.
+        let scaled = |value: f32| quire_gpui::ui_scale::px_at(2.0, value);
+
+        let sidebar = window.debug_bounds("sidebar-panel").expect("sidebar");
+        assert_eq!(
+            sidebar.size.width,
+            px(super::SIDEBAR_DEFAULT_WIDTH),
+            "the sidebar keeps its authored width at 200% content zoom"
+        );
+        let bar = window
+            .debug_bounds("content-navigation")
+            .expect("content navigation bar");
+        assert_eq!(
+            bar.size.height,
+            scaled(super::HEADER_HEIGHT),
+            "the main panel top bar grows with the content zoom"
+        );
+        assert_eq!(
+            bar.origin.x,
+            sidebar.origin.x + sidebar.size.width,
+            "the main panel begins after the unscaled sidebar lane"
+        );
+        let surface = window.debug_bounds("board-surface").expect("board surface");
+        assert_eq!(
+            surface.origin.x, bar.origin.x,
+            "the board surface starts at the sidebar edge, not at the zoomed sidebar width"
+        );
+
+        let mut bounds = Vec::new();
+        for (i, page) in pages.iter().enumerate() {
+            let b = window
+                .debug_bounds(static_selector(format!("board-node-{}", page.0)))
+                .expect("node bounds");
+            let (col, row) = cells[i];
+            let left = quire_gpui::board::BOARD_MARGIN
+                + col as f32 * quire_gpui::board::NODE_CELL_WIDTH
+                + (quire_gpui::board::NODE_CELL_WIDTH - 176.) / 2.;
+            let top = quire_gpui::board::BOARD_MARGIN
+                + row as f32 * quire_gpui::board::NODE_CELL_HEIGHT
+                + (quire_gpui::board::NODE_CELL_HEIGHT - 72.) / 2.;
+            assert_eq!(
+                b.size,
+                size(scaled(176.), scaled(72.)),
+                "node {i} keeps its authored size × zoom"
+            );
+            assert_eq!(
+                b.origin,
+                point(
+                    surface.origin.x + scaled(left),
+                    surface.origin.y + scaled(top)
+                ),
+                "node {i} sits at its grid slot, never at zoom²"
+            );
+            bounds.push(b);
+        }
+        for i in 0..bounds.len() {
+            for j in i + 1..bounds.len() {
+                let a = bounds[i];
+                let b = bounds[j];
+                let overlap = a.origin.x < b.origin.x + b.size.width
+                    && b.origin.x < a.origin.x + a.size.width
+                    && a.origin.y < b.origin.y + b.size.height
+                    && b.origin.y < a.origin.y + a.size.height;
+                assert!(!overlap, "board nodes {i} and {j} overlap at 200% zoom");
+            }
+        }
+        quire_gpui::ui_scale::set(1.);
+    }
+
+    #[gpui::test]
+    fn sidebar_resize_tracks_raw_window_pixels_at_content_zoom(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-sidebar-resize-zoom");
+        let db = scratch.path().join("quire.db");
+        {
+            let mut session = Session::open(&db).expect("isolated session");
+            session.set_setting("gpui.ui-scale-v2", "1.5".to_owned());
+            session.persistence.force_flush().expect("flush");
+        }
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        window.update(|_, app| {
+            workspace.update(app, |this, _| this.sidebar_width = super::SIDEBAR_MIN_WIDTH)
+        });
+        let steps = {
+            let mut read = |window: &mut gpui::VisualTestContext| {
+                f32::from(window.read(|app| workspace.read(app).sidebar_width))
+            };
+            drag_handle_right(window, "sidebar-resize-handle", &[16., 32., 40.], &mut read)
+        };
+        assert!(
+            (steps[2] - (super::SIDEBAR_MIN_WIDTH + 40.)).abs() < 2.,
+            "the unscaled sidebar follows raw cursor pixels at 150% content zoom: {steps:?}"
+        );
+        quire_gpui::ui_scale::set(1.);
     }
 }
 
@@ -22184,13 +22353,12 @@ impl Workspace {
     }
 
     fn organizer_width(&self, window: &Window) -> f32 {
-        f32::from(window.viewport_size().width) / self.ui_zoom
-            - if self.sidebar_open {
-                self.sidebar_width
-            } else {
-                0.
-            }
-            - 28.
+        let sidebar = if self.sidebar_open {
+            self.sidebar_width
+        } else {
+            0.
+        };
+        (f32::from(window.viewport_size().width) - sidebar) / self.ui_zoom - 28.
     }
 
     fn update_resize_drag(
@@ -22202,11 +22370,12 @@ impl Workspace {
         if !event.dragging() {
             return;
         }
+        let raw_x = f32::from(event.position.x);
         let zoom = quire_gpui::ui_scale::get();
-        let x = f32::from(event.position.x) / zoom;
+        let x = raw_x / zoom;
         if self.sidebar_resizing {
             self.sidebar_width =
-                (x + self.sidebar_drag_offset).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+                (raw_x + self.sidebar_drag_offset).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
             cx.notify();
             return;
         }
@@ -35554,39 +35723,35 @@ impl Workspace {
                     BoardShape::Rectangle => {
                         let squircle_fill = fill;
                         let squircle_border = node_border;
-                        let radius = SQUIRCLE_RADIUS.min(rect.width / 2.).min(rect.height / 2.);
+                        let outline = quire_gpui::board::rect_surface_outline(
+                            rect,
+                            quire_gpui::ui_scale::get(),
+                            border_width,
+                        );
                         canvas(
                             move |bounds, _, _| {
-                                let width = f32::from(bounds.size.width);
-                                let height = f32::from(bounds.size.height);
                                 let origin = bounds.origin;
-                                let points = quire_gpui::board::squircle_points(
-                                    width,
-                                    height,
-                                    radius,
-                                    SQUIRCLE_EXPONENT,
-                                    SQUIRCLE_SEGMENTS,
-                                )
-                                .into_iter()
-                                .map(|(x, y)| point(origin.x + px(x), origin.y + px(y)))
-                                .collect::<Vec<_>>();
+                                // The outline is already in logical window
+                                // pixels; map it with raw px so the UI zoom
+                                // is not applied a second time.
+                                let points = outline
+                                    .fill
+                                    .iter()
+                                    .map(|(x, y)| {
+                                        point(origin.x + gpui::px(*x), origin.y + gpui::px(*y))
+                                    })
+                                    .collect::<Vec<_>>();
                                 let mut fill_path = PathBuilder::fill();
                                 fill_path.add_polygon(&points, true);
-                                let inset = border_width / 2.;
-                                let border_origin = origin + point(px(inset), px(inset));
-                                let border_points = quire_gpui::board::squircle_points(
-                                    (width - inset * 2.).max(0.1),
-                                    (height - inset * 2.).max(0.1),
-                                    (radius - inset).max(0.),
-                                    SQUIRCLE_EXPONENT,
-                                    SQUIRCLE_SEGMENTS,
-                                )
-                                .into_iter()
-                                .map(|(x, y)| {
-                                    point(border_origin.x + px(x), border_origin.y + px(y))
-                                })
-                                .collect::<Vec<_>>();
-                                let mut stroke_path = PathBuilder::stroke(px(border_width));
+                                let border_points = outline
+                                    .border
+                                    .iter()
+                                    .map(|(x, y)| {
+                                        point(origin.x + gpui::px(*x), origin.y + gpui::px(*y))
+                                    })
+                                    .collect::<Vec<_>>();
+                                let mut stroke_path =
+                                    PathBuilder::stroke(gpui::px(outline.border_width));
                                 stroke_path.add_polygon(&border_points, true);
                                 (fill_path.build().ok(), stroke_path.build().ok())
                             },
@@ -37457,10 +37622,9 @@ impl Render for Workspace {
         let sidebar_transition = self.sidebar_transition;
         let p = self.palette.clone();
         let maximized = window.is_maximized();
-        // Effective width (DPI-independent, app-zoom independent) is still
-        // used to put the title-bar route on the reading column's text edge.
-        let effective_window_width =
-            f32::from(window.bounds().size.width) / quire_gpui::ui_scale::get();
+        // The main panel paints at the user's zoom; the sidebar stays at 1.0.
+        let ui_zoom = self.ui_zoom;
+        quire_gpui::ui_scale::set(ui_zoom);
         let sidebar_drag_width = self
             .sidebar_width
             .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
@@ -37472,6 +37636,11 @@ impl Render for Workspace {
         } else {
             0.
         };
+        // Width available to the content column, expressed in that column's
+        // design pixels: the sidebar takes its unscaled lane first, then the
+        // rest is divided by the content zoom.
+        let effective_window_width =
+            (f32::from(window.bounds().size.width) - sidebar_lane) / ui_zoom;
         let content_side_padding = SPACE_12;
         let can_go_back = self
             .navigation_history
@@ -37521,7 +37690,7 @@ impl Render for Workspace {
         } else {
             px(46.)
         };
-        let database_width = (window.bounds().size.width - px(356.))
+        let database_width = (window.bounds().size.width - gpui::px(sidebar_lane) - px(356.))
             .min(px(760.))
             .max(px(200.));
         // The count is the last background read's, never a query: see
@@ -37650,352 +37819,363 @@ impl Render for Workspace {
             .as_ref()
             .map(|forest| forest.rows(&self.session.pages, false))
             .unwrap_or_default();
-        let page_rows = listed
-            .into_iter()
-            .map(|(page, depth)| {
-                let selected = page_selection_visible && page.id == self.session.page.id;
-                let page_id = page.id;
-                let has_children = page_forest
-                    .as_ref()
-                    .is_some_and(|forest| forest.has_child(page_id));
-                let forest = page_forest.as_ref().cloned();
-                let drag_data = PageTreeDrag {
-                    page: page_id,
-                    title: page.title.clone(),
-                };
-                let page_icon = page.icon.clone();
-                div()
-                    .id(ElementId::named_usize("page", page_id.0 as usize))
-                    .debug_selector(move || format!("sidebar-page-{}", page_id.0))
-                    .h(px(28.))
-                    .mx(px(SPACE_2))
-                    .pl(px(SPACE_2 + depth as f32 * 14.))
-                    .pr(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .rounded(px(6.))
-                    .text_size(px(12.5))
-                    .line_height(px(18.))
-                    .when(selected, |row| row.bg(sidebar_active).text_color(text))
-                    .when(!selected, |row| row.text_color(muted))
-                    .hover(|row| row.bg(sidebar_hover))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            this.open_page_context_menu(page_id, event, window, cx)
-                        }),
-                    )
-                    .on_hover(cx.listener(move |this, hovered, _, cx| {
-                        if *hovered {
-                            this.hovered_page = Some(page_id);
-                        } else if this.hovered_page == Some(page_id) {
-                            this.hovered_page = None;
-                        }
-                        cx.notify();
-                    }))
-                    .on_drag(drag_data, |drag, _, _, cx| {
-                        cx.new(|_| PageTreeDragPreview {
-                            title: drag.title.clone(),
+        // The sidebar is application chrome: it keeps its authored size and
+        // width while the main panel follows the user's zoom. Build every
+        // sidebar row under a 1.0 scope; the main panel is built later under
+        // the content zoom.
+        let favorites_collapsed = self.favorites_collapsed;
+        let recents_collapsed = self.recents_collapsed;
+        let (page_rows, favorite_rows, recent_rows) = {
+            let _sidebar_scale = quire_gpui::ui_scale::scope(1.0);
+            let page_rows = listed
+                .into_iter()
+                .map(|(page, depth)| {
+                    let selected = page_selection_visible && page.id == self.session.page.id;
+                    let page_id = page.id;
+                    let has_children = page_forest
+                        .as_ref()
+                        .is_some_and(|forest| forest.has_child(page_id));
+                    let forest = page_forest.as_ref().cloned();
+                    let drag_data = PageTreeDrag {
+                        page: page_id,
+                        title: page.title.clone(),
+                    };
+                    let page_icon = page.icon.clone();
+                    div()
+                        .id(ElementId::named_usize("page", page_id.0 as usize))
+                        .debug_selector(move || format!("sidebar-page-{}", page_id.0))
+                        .h(px(28.))
+                        .mx(px(SPACE_2))
+                        .pl(px(SPACE_2 + depth as f32 * 14.))
+                        .pr(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(6.))
+                        .text_size(px(12.5))
+                        .line_height(px(18.))
+                        .when(selected, |row| row.bg(sidebar_active).text_color(text))
+                        .when(!selected, |row| row.text_color(muted))
+                        .hover(|row| row.bg(sidebar_hover))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                this.open_page_context_menu(page_id, event, window, cx)
+                            }),
+                        )
+                        .on_hover(cx.listener(move |this, hovered, _, cx| {
+                            if *hovered {
+                                this.hovered_page = Some(page_id);
+                            } else if this.hovered_page == Some(page_id) {
+                                this.hovered_page = None;
+                            }
+                            cx.notify();
+                        }))
+                        .on_drag(drag_data, |drag, _, _, cx| {
+                            cx.new(|_| PageTreeDragPreview {
+                                title: drag.title.clone(),
+                            })
                         })
-                    })
-                    .can_drop(move |value, _, _| {
-                        value.downcast_ref::<PageTreeDrag>().is_some_and(|drag| {
-                            forest
-                                .as_ref()
-                                .is_some_and(|forest| forest.can_drop(drag.page, Some(page_id)))
+                        .can_drop(move |value, _, _| {
+                            value.downcast_ref::<PageTreeDrag>().is_some_and(|drag| {
+                                forest
+                                    .as_ref()
+                                    .is_some_and(|forest| forest.can_drop(drag.page, Some(page_id)))
+                            })
                         })
-                    })
-                    .on_drop(cx.listener(move |this, drag: &PageTreeDrag, window, cx| {
-                        this.drop_page_under(drag.page, Some(page_id), window, cx)
-                    }))
-                    .when(has_children, |row| {
-                        row.child(
+                        .on_drop(cx.listener(move |this, drag: &PageTreeDrag, window, cx| {
+                            this.drop_page_under(drag.page, Some(page_id), window, cx)
+                        }))
+                        .when(has_children, |row| {
+                            row.child(
+                                div()
+                                    .id(ElementId::named_usize("expand-page", page_id.0 as usize))
+                                    .w(px(14.))
+                                    .h(px(16.))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.toggle_page_expanded(page_id, window, cx)
+                                    }))
+                                    .child(sidebar_glyph(
+                                        if page.expanded {
+                                            SidebarGlyph::ChevronDown
+                                        } else {
+                                            SidebarGlyph::ChevronRight
+                                        },
+                                        muted,
+                                        px(12.),
+                                    )),
+                            )
+                        })
+                        .child(
                             div()
-                                .id(ElementId::named_usize("expand-page", page_id.0 as usize))
+                                .id(ElementId::named_usize("page-icon", page_id.0 as usize))
+                                .debug_selector(move || format!("page-icon-{}", page_id.0))
                                 .w(px(14.))
-                                .h(px(16.))
-                                .flex_shrink_0()
+                                .h(px(14.))
+                                .flex_none()
                                 .flex()
                                 .items_center()
                                 .justify_center()
+                                .child(if page_icon.is_empty() {
+                                    // Keep the earlier user ruling: board pages get
+                                    // no distinguishing marker in the page lists.
+                                    crate::icons::icon("doc", 14., muted).into_any_element()
+                                } else {
+                                    div()
+                                        .text_size(px(12.))
+                                        .line_height(px(14.))
+                                        .child(page_icon)
+                                        .into_any_element()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id(ElementId::named_usize("select-page", page_id.0 as usize))
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.toggle_page_expanded(page_id, window, cx)
+                                    this.activate_page(page_id, window, cx)
                                 }))
-                                .child(sidebar_glyph(
-                                    if page.expanded {
-                                        SidebarGlyph::ChevronDown
-                                    } else {
-                                        SidebarGlyph::ChevronRight
-                                    },
-                                    muted,
-                                    px(12.),
+                                .child(page.title.clone()),
+                        )
+                        .child(
+                            sidebar_row_menu_button(
+                                SharedString::from(format!("page-row-menu-button-{}", page_id.0)),
+                                selected || self.hovered_page == Some(page_id),
+                                &p,
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    let position = event.position;
+                                    this.open_page_context_menu_at(
+                                        page_id,
+                                        f32::from(position.x),
+                                        f32::from(position.y),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                })
+                .collect::<Vec<_>>();
+            let favorite_rows = self
+                .session
+                .pages
+                .iter()
+                .filter(|_| sidebar_mounted)
+                .filter(|page| page.favorite && !page.template)
+                .map(|page| {
+                    let page_id = page.id;
+                    let page_icon = page.icon.clone();
+                    let selected = page_selection_visible && page_id == self.session.page.id;
+                    div()
+                        .id(SharedString::from(format!("favorite-nav-{}", page_id.0)))
+                        .debug_selector(move || format!("favorite-nav-{}", page_id.0))
+                        .h(px(28.))
+                        .mx(px(SPACE_2))
+                        .pl(px(SPACE_2))
+                        .pr(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(6.))
+                        .text_size(px(12.5))
+                        .line_height(px(18.))
+                        .cursor_pointer()
+                        .when(selected, |row| row.bg(sidebar_active).text_color(text))
+                        .when(!selected, |row| row.text_color(muted))
+                        .hover(|row| row.bg(sidebar_hover))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                this.open_page_context_menu(page_id, event, window, cx)
+                            }),
+                        )
+                        .on_hover(cx.listener(move |this, hovered, _, cx| {
+                            if *hovered {
+                                this.hovered_page = Some(page_id);
+                            } else if this.hovered_page == Some(page_id) {
+                                this.hovered_page = None;
+                            }
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.activate_page(page_id, window, cx)
+                        }))
+                        .child(if page_icon.is_empty() {
+                            div()
+                                .w(px(14.))
+                                .h(px(14.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(crate::icons::icon("doc", 14., muted))
+                                .into_any_element()
+                        } else {
+                            div()
+                                .w(px(14.))
+                                .h(px(14.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.))
+                                .line_height(px(14.))
+                                .child(page_icon)
+                                .into_any_element()
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(page.title.clone()),
+                        )
+                        .child(
+                            sidebar_row_menu_button(
+                                SharedString::from(format!(
+                                    "favorite-row-menu-button-{}",
+                                    page_id.0
                                 )),
+                                selected || self.hovered_page == Some(page_id),
+                                &p,
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    let position = event.position;
+                                    this.open_page_context_menu_at(
+                                        page_id,
+                                        f32::from(position.x),
+                                        f32::from(position.y),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ),
                         )
-                    })
-                    .child(
-                        div()
-                            .id(ElementId::named_usize("page-icon", page_id.0 as usize))
-                            .debug_selector(move || format!("page-icon-{}", page_id.0))
-                            .w(px(14.))
-                            .h(px(14.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(if page_icon.is_empty() {
-                                // Keep the earlier user ruling: board pages get
-                                // no distinguishing marker in the page lists.
-                                crate::icons::icon("doc", 14., muted).into_any_element()
-                            } else {
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(14.))
-                                    .child(page_icon)
-                                    .into_any_element()
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id(ElementId::named_usize("select-page", page_id.0 as usize))
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.activate_page(page_id, window, cx)
-                            }))
-                            .child(page.title.clone()),
-                    )
-                    .child(
-                        sidebar_row_menu_button(
-                            SharedString::from(format!("page-row-menu-button-{}", page_id.0)),
-                            selected || self.hovered_page == Some(page_id),
-                            &p,
-                        )
+                })
+                .collect::<Vec<_>>();
+            let recent_rows = self
+                .session
+                .recent_pages()
+                .into_iter()
+                .filter(|_| sidebar_mounted)
+                .filter(|id| *id != self.session.page.id)
+                .filter_map(|id| {
+                    self.session
+                        .pages
+                        .iter()
+                        .find(|page| page.id == id)
+                        .map(|page| (id, page.title.clone(), page.icon.clone()))
+                })
+                .map(|(page_id, title, page_icon)| {
+                    div()
+                        .id(SharedString::from(format!("recent-nav-{}", page_id.0)))
+                        .debug_selector(move || format!("recent-nav-{}", page_id.0))
+                        .h(px(28.))
+                        .mx(px(SPACE_2))
+                        .pl(px(SPACE_2))
+                        .pr(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(6.))
+                        .text_size(px(12.5))
+                        .line_height(px(18.))
+                        .cursor_pointer()
+                        .text_color(muted)
+                        .hover(|row| row.bg(sidebar_hover))
                         .on_mouse_down(
-                            MouseButton::Left,
+                            MouseButton::Right,
                             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                cx.stop_propagation();
-                                let position = event.position;
-                                this.open_page_context_menu_at(
-                                    page_id,
-                                    f32::from(position.x),
-                                    f32::from(position.y),
-                                    window,
-                                    cx,
-                                );
+                                this.open_page_context_menu(page_id, event, window, cx)
                             }),
-                        ),
-                    )
-            })
-            .collect::<Vec<_>>();
-        let favorite_rows = self
-            .session
-            .pages
-            .iter()
-            .filter(|_| sidebar_mounted)
-            .filter(|page| page.favorite && !page.template)
-            .map(|page| {
-                let page_id = page.id;
-                let page_icon = page.icon.clone();
-                let selected = page_selection_visible && page_id == self.session.page.id;
-                div()
-                    .id(SharedString::from(format!("favorite-nav-{}", page_id.0)))
-                    .debug_selector(move || format!("favorite-nav-{}", page_id.0))
-                    .h(px(28.))
-                    .mx(px(SPACE_2))
-                    .pl(px(SPACE_2))
-                    .pr(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .rounded(px(6.))
-                    .text_size(px(12.5))
-                    .line_height(px(18.))
-                    .cursor_pointer()
-                    .when(selected, |row| row.bg(sidebar_active).text_color(text))
-                    .when(!selected, |row| row.text_color(muted))
-                    .hover(|row| row.bg(sidebar_hover))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            this.open_page_context_menu(page_id, event, window, cx)
-                        }),
-                    )
-                    .on_hover(cx.listener(move |this, hovered, _, cx| {
-                        if *hovered {
-                            this.hovered_page = Some(page_id);
-                        } else if this.hovered_page == Some(page_id) {
-                            this.hovered_page = None;
-                        }
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.activate_page(page_id, window, cx)
-                    }))
-                    .child(if page_icon.is_empty() {
-                        div()
-                            .w(px(14.))
-                            .h(px(14.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(crate::icons::icon("doc", 14., muted))
-                            .into_any_element()
-                    } else {
-                        div()
-                            .w(px(14.))
-                            .h(px(14.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(12.))
-                            .line_height(px(14.))
-                            .child(page_icon)
-                            .into_any_element()
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(page.title.clone()),
-                    )
-                    .child(
-                        sidebar_row_menu_button(
-                            SharedString::from(format!("favorite-row-menu-button-{}", page_id.0)),
-                            selected || self.hovered_page == Some(page_id),
-                            &p,
                         )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                cx.stop_propagation();
-                                let position = event.position;
-                                this.open_page_context_menu_at(
-                                    page_id,
-                                    f32::from(position.x),
-                                    f32::from(position.y),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ),
-                    )
-            })
-            .collect::<Vec<_>>();
-        let recent_rows = self
-            .session
-            .recent_pages()
-            .into_iter()
-            .filter(|_| sidebar_mounted)
-            .filter(|id| *id != self.session.page.id)
-            .filter_map(|id| {
-                self.session
-                    .pages
-                    .iter()
-                    .find(|page| page.id == id)
-                    .map(|page| (id, page.title.clone(), page.icon.clone()))
-            })
-            .map(|(page_id, title, page_icon)| {
-                div()
-                    .id(SharedString::from(format!("recent-nav-{}", page_id.0)))
-                    .debug_selector(move || format!("recent-nav-{}", page_id.0))
-                    .h(px(28.))
-                    .mx(px(SPACE_2))
-                    .pl(px(SPACE_2))
-                    .pr(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .rounded(px(6.))
-                    .text_size(px(12.5))
-                    .line_height(px(18.))
-                    .cursor_pointer()
-                    .text_color(muted)
-                    .hover(|row| row.bg(sidebar_hover))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            this.open_page_context_menu(page_id, event, window, cx)
-                        }),
-                    )
-                    .on_hover(cx.listener(move |this, hovered, _, cx| {
-                        if *hovered {
-                            this.hovered_page = Some(page_id);
-                        } else if this.hovered_page == Some(page_id) {
-                            this.hovered_page = None;
-                        }
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.activate_page(page_id, window, cx)
-                    }))
-                    .child(if page_icon.is_empty() {
-                        div()
-                            .w(px(14.))
-                            .h(px(14.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(crate::icons::icon("doc", 14., muted))
-                            .into_any_element()
-                    } else {
-                        div()
-                            .w(px(14.))
-                            .h(px(14.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(12.))
-                            .line_height(px(14.))
-                            .child(page_icon)
-                            .into_any_element()
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(title),
-                    )
-                    .child(
-                        sidebar_row_menu_button(
-                            SharedString::from(format!("recent-row-menu-button-{}", page_id.0)),
-                            self.hovered_page == Some(page_id),
-                            &p,
+                        .on_hover(cx.listener(move |this, hovered, _, cx| {
+                            if *hovered {
+                                this.hovered_page = Some(page_id);
+                            } else if this.hovered_page == Some(page_id) {
+                                this.hovered_page = None;
+                            }
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.activate_page(page_id, window, cx)
+                        }))
+                        .child(if page_icon.is_empty() {
+                            div()
+                                .w(px(14.))
+                                .h(px(14.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(crate::icons::icon("doc", 14., muted))
+                                .into_any_element()
+                        } else {
+                            div()
+                                .w(px(14.))
+                                .h(px(14.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.))
+                                .line_height(px(14.))
+                                .child(page_icon)
+                                .into_any_element()
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(title),
                         )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                cx.stop_propagation();
-                                let position = event.position;
-                                this.open_page_context_menu_at(
-                                    page_id,
-                                    f32::from(position.x),
-                                    f32::from(position.y),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ),
-                    )
-            })
-            .collect::<Vec<_>>();
-        let favorites_collapsed = self.favorites_collapsed;
-        let recents_collapsed = self.recents_collapsed;
+                        .child(
+                            sidebar_row_menu_button(
+                                SharedString::from(format!("recent-row-menu-button-{}", page_id.0)),
+                                self.hovered_page == Some(page_id),
+                                &p,
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    let position = event.position;
+                                    this.open_page_context_menu_at(
+                                        page_id,
+                                        f32::from(position.x),
+                                        f32::from(position.y),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                })
+                .collect::<Vec<_>>();
+            (page_rows, favorite_rows, recent_rows)
+        };
         let search_result_rows = self
             .search_result_ids()
             .into_iter()
@@ -39962,13 +40142,8 @@ impl Render for Workspace {
         }
         let note_tag_total = note_tag_counts.len();
         // Compute in design pixels so zoom and window resizing share one layout.
-        let organizer_width = f32::from(window.viewport_size().width) / self.ui_zoom
-            - if self.sidebar_open {
-                self.sidebar_width
-            } else {
-                0.
-            }
-            - 28.;
+        let organizer_width =
+            (f32::from(window.viewport_size().width) - sidebar_lane) / self.ui_zoom - 28.;
         let organizer_detail_open = if self.organizer_tasks {
             self.selected_task.is_some()
         } else {
@@ -42481,15 +42656,16 @@ impl Render for Workspace {
                                                      window,
                                                      cx| {
                                                         let zoom = quire_gpui::ui_scale::get();
-                                                        let organizer_width = f32::from(
-                                                            window.viewport_size().width,
-                                                        ) / this.ui_zoom
-                                                            - if this.sidebar_open {
-                                                                this.sidebar_width
-                                                            } else {
-                                                                0.
-                                                            }
-                                                            - 28.;
+                                                        let sidebar = if this.sidebar_open {
+                                                            this.sidebar_width
+                                                        } else {
+                                                            0.
+                                                        };
+                                                        let organizer_width =
+                                                            (f32::from(window.viewport_size().width)
+                                                                - sidebar)
+                                                                / this.ui_zoom
+                                                                - 28.;
                                                         this.organizer_list_resize_notes =
                                                             !this.organizer_tasks;
                                                         this.organizer_list_drag_offset =
@@ -43119,7 +43295,7 @@ impl Render for Workspace {
         // page title is not stranded left of the copy it names. The sidebar's
         // inset and the optional reopen button are subtracted from that x.
         let reading_left = document_text_left(
-            effective_window_width - sidebar_lane,
+            effective_window_width,
             self.document_column_width(),
             content_side_padding,
         );
@@ -43649,7 +43825,10 @@ impl Render for Workspace {
             });
         let workspace_row = div().flex().flex_1().min_h_0();
         let workspace_row = if self.sidebar_open || sidebar_transition.is_some() {
-            let sidebar = div()
+            let sidebar =
+                {
+                    let _sidebar_scale = quire_gpui::ui_scale::scope(1.0);
+                    div()
                 .id("sidebar-panel")
                 .debug_selector(|| "sidebar-panel".to_owned())
                 .relative()
@@ -44379,20 +44558,22 @@ impl Render for Workspace {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                                let zoom = quire_gpui::ui_scale::get();
                                 this.sidebar_drag_offset =
-                                    this.sidebar_width - f32::from(event.position.x) / zoom;
+                                    this.sidebar_width - f32::from(event.position.x);
                                 this.sidebar_resizing = true;
                                 cx.notify();
                             }),
                         ),
-                );
+                )
+                };
             if let Some((key, from, to, _)) = sidebar_transition {
                 workspace_row
                     .child(sidebar.with_animation(
                         ("sidebar-panel", key),
                         Animation::new(MOTION_DURATION),
-                        move |sidebar, progress| sidebar.w(px(from + (to - from) * progress)),
+                        // The sidebar lane is unscaled; the ambient scope is
+                        // back to the content zoom while this paints.
+                        move |sidebar, progress| sidebar.w(gpui::px(from + (to - from) * progress)),
                     ))
                     .child(content_column)
             } else {

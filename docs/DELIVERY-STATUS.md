@@ -2369,3 +2369,10 @@
 - 验证：`cargo check --offline --all-targets` 通过（无新增警告）；`cargo fmt --all -- --check` 通过；`menu` 过滤 14/14 通过；bin 串行 196 项中 195 过，唯一失败为既有 `the_rail_handle_survives_the_drag_it_started`；并行全量的 7 项失败为既有 `ui_scale`/同步端口竞争，菜单子集单跑全过。未做真实窗口截图/鼠标验收，未访问真实用户库。
 - 交付：功能提交 `03749eb`、发布提交 `290d928` 已推送到 `origin/main`；Release 0.1.101（`cargo build --release --locked`）通过 PerMonitorV2 manifest 检查，`ProductVersion=0.1.101`，SHA-256 `523EF49FA0AB524EA0B0D0C48E64686A48EBFD300E9A2225F434960CB878FD38`。已复制到 `C:\workshop\quire-gpui-0.1.101\quire-gpui-0.1.101.exe`，快捷方式与 HKCU Run 指向新版；已启动进程 PID 23736，窗口标题 `quire-gpui-0.1.101`，旧 0.1.100 实例当时不在运行。
 - 遗留：数据库单元格的旧内联下拉（choice/relation/files/timeline/filter/format）仍是 11px、`min_w 132–180`、`p5/gap2/r6`、文本 `☑/□` 的另一套样式，未纳入共享菜单。
+
+## 2027-01-02：界面缩放只放大主面板 + 画板节点重叠修复（0.1.102）
+
+- 用户反馈：调大比例后画板有些节点重叠；其他软件缩放只作用于笔记/文档主面板，不放大侧边栏。
+- 根因：矩形节点的超椭圆 canvas 把已缩放的 bounds 当设计尺寸又乘一次 `ui_scale`，表面按缩放²绘制而布局盒只按缩放一次；同时界面缩放是单一进程级 `ui_scale`，侧栏与主面板共用。
+- 实现：`src/ui_scale.rs` 新增 `px_at` 与 `scope(1.0)` 守卫；`src/view.rs` 在 1.0 作用域构建侧栏页树/收藏/最近行与侧栏面板（主面板仍在内容缩放下构建，渲染结束恢复内容缩放供懒绘制与事件使用），主面板宽度、数据库宽度、组织器宽度与侧栏拖拽按“逻辑窗口宽 − 未缩放侧栏宽”再除缩放换算；侧栏 tooltip 与页树拖拽预览捕获所属比例；`src/board.rs` 新增 `rect_surface_outline`，矩形表面只换算一次。Ctrl+=/+/−/0 与设置页缩放步进保持不变。
+- 验证：`cargo check --offline --all-targets`、`cargo fmt --all -- --check`、`git diff --check` 通过；lib 86 项全过；bin 串行 197 过 / 1 失败（既有 `the_rail_handle_survives_the_drag_it_started`）；`zoom` 4/4、`board` 15/15；隔离 `%TEMP%` 新库 debug 真窗 1280×800、175% 实拍 `.scratch/board-zoom-175.png`：侧边栏保持 268px，主面板顶栏与画板节点按比例放大，节点间距正常、无重叠。真实用户库未用于播种或测试。

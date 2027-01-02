@@ -350,3 +350,9 @@ P5 整理区已新增笔记/任务 JSON 指令面板和行菜单；链接编辑�
 - 改动（`src/view.rs`）：`MENU_WIDTH 256→224`、`MENU_WIDTH_SM 224→176`、`DOC_SHORT_SUBMENU_WIDTH 224→176`、`MENU_PANEL_PADDING 8→4`、`MENU_ROW_PADDING 12→8`、`MENU_RADIUS 8→10`、新增 `MENU_ROW_RADIUS=8`/`MENU_RULE_INSET=8`、`MENU_RULE_HEIGHT 16.5→8.5`；`menu_shadow` 增加 0.5pt 主题 ring 并移除面板 1pt 边框；`menu_row` 用行圆角 8，`menu_submenu_row` 箭头 16pt，`menu_action_row` 的勾选参数改为 `Option<bool>`（普通操作行不再预留勾选槽）；块菜单/块颜色/页面右键改 176，文档主菜单 224，子菜单 288/176；任务/清单/设置主题菜单的文本 `✓` 改共享勾选图标，清单/块颜色圆点统一 14pt 圆（背景色带描边），设置主题菜单复用 `menu_panel/menu_row`；组织器“转为任务/标记完成/完成所选任务/批量转任务”前导图标改 `todo`；菜单测试常量与宽度断言同步更新，`menu_metrics…` 增加 ring 断言。
 - 验证：`cargo check --offline --all-targets` 通过（仅剩 3 个既有警告，另修掉本轮一个 `debug_selector` 多余花括号）；`cargo fmt --all` 与 `cargo fmt --all -- --check` 通过；`menu` 过滤 14/14 通过；bin 串行全量 196 项 195 过、唯一失败为既有 `the_rail_handle_survives_the_drag_it_started`；并行全量 7 项失败为既有 `ui_scale`/同步端口竞争（菜单子集单跑全过）。未做真实窗口截图/鼠标验收。已提交为 `03749eb`，随 `290d928` 发布 0.1.101 并推送。
 - 遗留：数据库单元格的旧内联下拉（`db-choice`/`db-relation`/`db-files`/`db-timeline`/筛选与格式配置）仍是 11px、`min_w 132–180`、`p5/gap2/r6`、文本 `☑/□` 的另一套样式，不在共享菜单体系内，未改；搜索/命令面板/版本历史/设置页是浮层或对话框，未纳入本次菜单。
+
+### 当前执行记录（2027-01-02，界面缩放只放大主面板 + 画板节点重叠修复）
+
+- 用户反馈：调大比例后画板有些节点重叠；其他软件缩放时不会放大侧边栏，只在笔记/文档主面板上做比例缩放。
+- 根因与改动：矩形节点的超椭圆 canvas 把已缩放的 bounds 当设计尺寸又调用 `ui_scale::px()`，表面按缩放²绘制而布局盒只缩放一次；`src/board.rs` 新增 `rect_surface_outline` 一次换算并在 `src/view.rs` 用 `gpui::px` 落点。`src/ui_scale.rs` 新增 `px_at`/`scope`，`src/view.rs` 在 1.0 作用域构建侧栏行与侧栏面板，主面板保留内容缩放；内容宽度/数据库宽度/组织器宽度/侧栏拖拽按未缩放侧栏宽换算；侧栏 tooltip 与页树拖拽预览固定所属比例。
+- 验证：fmt、check、git diff --check 通过；lib 86 全过；bin 串行 197 过 / 1 失败（既有 `the_rail_handle_survives_the_drag_it_started`）；`zoom` 4/4、`board` 15/15；新增 200% 不重叠与侧栏不缩放、150% 侧栏原始像素拖动、矩形表面适配三个回归测试；隔离新库 debug 真窗 1280×800、175% 实拍 `.scratch/board-zoom-175.png`。随 0.1.102 发布。

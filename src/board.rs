@@ -80,6 +80,43 @@ pub fn node_rect(node: &BoardNode) -> NodeRect {
     }
 }
 
+/// The rectangle surface's fill and border outlines in the same logical pixel
+/// space as the node's layout box. `zoom` converts the design rect to window
+/// pixels; the returned points already carry it, so a canvas painter must map
+/// them with raw `gpui::px`, never with the UI-zoom helper again. Doing the
+/// latter made the painted surface zoom² wide and overlap neighbouring cells.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RectSurfaceOutline {
+    pub fill: Vec<(f32, f32)>,
+    pub border: Vec<(f32, f32)>,
+    pub border_width: f32,
+}
+
+pub fn rect_surface_outline(rect: NodeRect, zoom: f32, border_width: f32) -> RectSurfaceOutline {
+    let zoom = zoom.max(0.);
+    let width = rect.width * zoom;
+    let height = rect.height * zoom;
+    let radius = SQUIRCLE_RADIUS.min(rect.width / 2.).min(rect.height / 2.) * zoom;
+    let border_width = border_width * zoom;
+    let fill = squircle_points(width, height, radius, SQUIRCLE_EXPONENT, SQUIRCLE_SEGMENTS);
+    let inset = border_width / 2.;
+    let border = squircle_points(
+        (width - inset * 2.).max(0.1),
+        (height - inset * 2.).max(0.1),
+        (radius - inset).max(0.),
+        SQUIRCLE_EXPONENT,
+        SQUIRCLE_SEGMENTS,
+    )
+    .into_iter()
+    .map(|(x, y)| (x + inset, y + inset))
+    .collect();
+    RectSurfaceOutline {
+        fill,
+        border,
+        border_width,
+    }
+}
+
 /// Sample points of a rectangle whose four corners are superellipse quarters
 /// joined by straight edges. `exponent` 2 is a circular corner; values above
 /// 2 flatten the curvature at the edge junction and fuller the diagonal (a
@@ -335,5 +372,27 @@ mod tests {
 
         let square = squircle_points(176., 72., 0., SQUIRCLE_EXPONENT, 12);
         assert_eq!(square, vec![(0., 0.), (176., 0.), (176., 72.), (0., 72.)]);
+    }
+
+    #[test]
+    fn a_zoomed_rectangle_surface_fills_its_layout_box_exactly_once() {
+        let node = node("a", 2, BoardShape::Rectangle, 0, 0);
+        let rect = node_rect(&node);
+        for zoom in [0.5, 1.0, 1.75, 2.0, 3.0] {
+            let outline = rect_surface_outline(rect, zoom, 1.4);
+            let max_x = outline.fill.iter().map(|p| p.0).fold(0., f32::max);
+            let max_y = outline.fill.iter().map(|p| p.1).fold(0., f32::max);
+            assert!(
+                (max_x - rect.width * zoom).abs() < 0.001
+                    && (max_y - rect.height * zoom).abs() < 0.001,
+                "at {zoom}× the surface must end at the layout box edge, not at zoom²"
+            );
+            assert!((outline.border_width - 1.4 * zoom).abs() < 0.001);
+            let border_max_x = outline.border.iter().map(|p| p.0).fold(0., f32::max);
+            assert!(
+                border_max_x <= rect.width * zoom + 0.001,
+                "the border ring stays inside the node at {zoom}×"
+            );
+        }
     }
 }
