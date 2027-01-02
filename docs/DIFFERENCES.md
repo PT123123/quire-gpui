@@ -560,3 +560,18 @@
 - 页面菜单：顶栏“…”只在文档表面出现，笔记/任务/设置/画板隐藏；进入这些区域或切换页面会关闭菜单。浮层移到 root，锚到点击的“…”下方并按窗口边缘钳制，改为 256pt 纵向菜单，行高 32。菜单只包含页面自己的选项：设置图标、添加/更换封面、已有封面时可移除封面、锁定/解锁、版本历史、反向链接（当前打开则勾选）、默认/衬线/等宽字体（当前字体勾选）、全宽、小号文字（当前值勾选）。全局主题和“保存 Ctrl+S”不在页面选项里；字体可精确选择且迁移了原循环入口；图标选择器仍从“设置图标”行展开。
 - 理由：用户 2027-01-02 上传了 Quiet.md 的菜单、GPUI 当前块菜单和错位页面选项条三张截图，要求按 Quiet 代码复刻菜单，并指出页面选项的显示和内容都不对。核对发现原 `reference/slint-desktop` 是更早的 Quire Slint 版，行高 30/宽 184，不是图一的 Quiet 当前版；因此按实际安装版的 0.2.20 源码和当前仓库 commit 取值。默认首行高亮、横向设置条压在正文上、在无文档的笔记页展示页面选项、混入全局主题/保存，都属于可复现的可用性问题，不是审美偏好。
 - 验收：`view_tests::menu_metrics_follow_quiets_current_popover`；`the_block_menu_is_compact_and_has_no_quick_grid` 从真实渲染的块菜单验证 256pt 宽、32pt 行、初开无选中行且无快捷宫格；`the_page_menu_is_vertical_and_only_belongs_to_documents` 从真实点击顶栏“…”打开，验证 256pt 菜单、图标行 32pt、页面选项各行存在、主题与保存不在其中、点击“全宽”后设置与菜单状态正确，再走真实侧栏点击进入笔记后菜单状态关闭且页面选项不可用；`next_menu_selection` 单测补充无选中起点的上下导航。真实窗口截图确认块菜单/页面菜单/页面行菜单的间距、圆角、悬停与分隔线，并确认笔记页顶栏不再出现“…”和选项条。完整 GPUI lib 82 项全过；bin 串行 181 项中 175 过 / 6 失败，6 项仍为既有跨块拖选/导轨断言。
+
+## 笔记/任务排序改为选择菜单（2027-01-02）
+
+- 旧行为：笔记标题栏的排序按钮每点一次就把 `note_sort_mode` 从最新创建切到最新更新、按内容、手动排序；任务排序也以 `% 3` 在手动、截止日期、优先级之间轮转。用户看不到全部选项，也无法直接选目标状态。
+- 新行为：点击排序只打开一个 224pt 宽、32pt 行高的 Quiet 式选择菜单，当前模式带勾。笔记提供最新创建/最新更新/按内容/手动排序，任务提供手动顺序/截止日期/优先级；只有点击某一项才改变模式并关闭，当前项保持原值。打开过程中点击外部、Escape 或切换区域都会收起，不会偷偷改变排序。排序模式仍只保存在本次会话的视图状态，不写数据库。
+- 理由：用户 2027-01-02 明确指出“排序不是切换，应该弹出菜单选择具体方式”。循环按钮隐藏选项、容易误触，也无法在多个实时列表中建立可预期的操作模型。
+- 验收：`view_tests::organizer_sort_buttons_open_a_menu_and_select_a_mode` 从真实笔记/任务按钮点击：断言打开后模式不变、菜单宽 224pt、各行 32pt、四/三个选项齐全，选“按内容”后 `note_sort_mode == 2` 并关闭，选“优先级”后 `task_sort == 2` 并关闭。全量 GPUI lib 83 项通过；bin 串行 182 项中 176 过 / 6 失败，6 项仍为既有跨块拖选/导轨断言。
+
+## 画板成为真正的页面类型（`PageKind`），不再由页面是否包含 board 决定（2027-01-02）
+
+- 旧行为：业务上仍写着“页面可挂一块 board”：`Page` 没有 kind，`Board` 以 `page` 作为 owner/唯一键，界面多处用 `has_board_for_page` 决定是否画板标记或打开画板；文档顶栏还有“画板/返回文档”开关，可以把任意已有文档页变成 board（以及反向），所以画板仍是某个页面内部的一种视图。旧库能把一篇有正文的页面和它的 board 同时存着。
+- 新行为：`PageKind::{Document, Board}` 是 `Page` 的必填属性，每个目录条目从创建起就是其中一种。`Session::create_board_page(parent)` 直接创建 `kind = Board` 的页面并给该页建立自己的 board 内容行；没有“先建普通页再挂 board”的步骤，也没有从文档切到画板的顶栏开关。`board_mode` 只读 `page.kind`；页面树/收藏/最近/搜索的 board 标记均读 kind，不再调用 `has_board_for_page`；移动、收藏、收藏夹层级、锁定、搜索、删除、父子和顺序仍共用页面的机制。画板页不再获得默认空正文，也不在 board 父页正文里添加页面卡片；文档父页仍正常把子画板作为页面卡片。删除画板页仍由同一 PageDeleted 及 board 外键级联清理。复制画板页时会复制 board 内容：节点/边获得新 UUID，保留目标页、形状、网格位置、虚线和箭头；文档页复制逻辑不变。
+- 迁移与同步：SQLite schema 升到 32，`pages.kind` 以带列存在性检查的 backfill 添加（重复运行/老测试回放不报 duplicate），并把已有 `boards.page` 对应页面回填为 board；repository load 再按 board 行校正旧壳写入的形状。同步 `SPage` 增加带 serde 默认值的 kind，旧端缺省时由 board 行反推，合并结果和 `from_json` 都做同一归一化。这使得 `v31` 旧库升级、旧端同步、全新库创建三条路都不会把 board 当作普通页面。
+- 理由：用户 2027-01-02 再次强调画板要与页面同等处理，而不是“某个页面里面是否含有画板”。仅把画板显示在目录里不够；必须消除页面可挂/可切的 board 语义、独立决定页面类型，并让旧数据迁移到同一模型。
+- 验收：core 的 `PageKind` 结构与读写、迁移 32 的 v31 回填 `v31_libraries_backfill_board_pages_as_the_board_kind`、板面复制 `duplicating_a_board_copies_nodes_and_edges_with_fresh_identities` 全通过；core 全量 335 lib + 20 backup + 4 board + 9 find + 70 markdown + 18 search + 52 storage 通过（原有 ignored 保留）。GPUI 的 `a_board_page_opens_as_a_board_and_the_document_has_no_board_switch` 验证画板页直接打开 board、顶栏无 board 开关、切到文档页恢复文档再切回 board；`duplicating_a_board_page_copies_its_kind_and_canvas` 验证复制页仍是 Board 且节点/边保留；`the_board_renders_fixed_nodes_and_persists_links`、`a_board_outline_is_the_same_graph_in_wrapping_rows`、`a_board_is_created_as_a_page_from_the_workspace_add_menu` 等回归通过。真实 0.1.89 窗口截图确认“高性价比”以独立画布页面打开，顶栏无“返回文档/画板”开关。
