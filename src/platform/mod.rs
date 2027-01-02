@@ -383,6 +383,51 @@ pub fn set_main_window_maximized(window: &gpui::Window, maximized: bool) {
     let _ = (window, maximized);
 }
 
+/// Let DWM draw the standard rounded corners (and its drop shadow) around the
+/// custom-titlebar window. Normal windows get the Windows 11 round radius;
+/// maximized or fullscreen windows stay square, as the system chrome does.
+/// The corner-preference attribute exists on Windows 11+; older systems simply
+/// ignore it, so the call is fire-and-forget.
+pub fn sync_window_frame(window: &gpui::Window) {
+    // The headless test window has no native handle and its `window_handle`
+    // implementation panics, so DWM work only belongs to the real app.
+    #[cfg(all(windows, not(test)))]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = HasWindowHandle::window_handle(window)
+            && let RawWindowHandle::Win32(handle) = handle.as_raw()
+        {
+            const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+            const DWMWCP_DONOTROUND: i32 = 1;
+            const DWMWCP_ROUND: i32 = 2;
+            let preference = if window.is_maximized() || window.is_fullscreen() {
+                DWMWCP_DONOTROUND
+            } else {
+                DWMWCP_ROUND
+            };
+            #[link(name = "dwmapi")]
+            unsafe extern "system" {
+                fn DwmSetWindowAttribute(
+                    window: isize,
+                    attribute: u32,
+                    value: *const core::ffi::c_void,
+                    size: u32,
+                ) -> i32;
+            }
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    handle.hwnd.get(),
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&preference as *const i32).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                );
+            }
+        }
+    }
+    #[cfg(not(all(windows, not(test))))]
+    let _ = window;
+}
+
 pub fn main_window_visible(window: &gpui::Window) -> bool {
     #[cfg(windows)]
     {

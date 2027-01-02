@@ -496,7 +496,10 @@ fn run() -> Result<()> {
                     appears_transparent: true,
                     ..Default::default()
                 }),
-                window_min_size: Some(size(px(924.), px(591.))),
+                // The narrowest supported shell: at 720px the medium layout
+                // still has the 72pt icon rail plus a readable document
+                // column; 520 keeps the top bar and a few lines of copy.
+                window_min_size: Some(size(px(720.), px(520.))),
                 // A login launch (`--autostart`) stays in the tray. If the tray
                 // could not be installed, hiding would strand the process, so
                 // the window is shown instead.
@@ -542,6 +545,10 @@ fn run() -> Result<()> {
                         // so the taskbar button would carry the generic
                         // placeholder picture instead of the Quire mark.
                         crate::platform::set_window_icon(window);
+                        // DWM rounds and shadows windowed frames; maximized
+                        // windows stay square. This also covers the custom
+                        // transparent titlebar, which is client area.
+                        crate::platform::sync_window_frame(window);
                         // Saving first and hiding to the tray rather than
                         // quitting live in one place: the title bar's own
                         // close button takes this same route.

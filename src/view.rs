@@ -35,8 +35,16 @@ const MOTION_HOVER: Duration = Duration::from_millis(120);
 /// MOTION_DURATION.
 const MOTION_HOVER_SETTLE: Duration = Duration::from_millis(140);
 const SIDEBAR_MIN_WIDTH: f32 = 200.;
-const SIDEBAR_MAX_WIDTH: f32 = 480.;
-const SIDEBAR_DEFAULT_WIDTH: f32 = 256.;
+const SIDEBAR_MAX_WIDTH: f32 = 244.;
+const SIDEBAR_DEFAULT_WIDTH: f32 = 240.;
+/// Collapsed icon rail width in the medium breakpoint (the sidebar's inset
+/// and icon column stay where they are; only labels and the page tree fold).
+const SIDEBAR_RAIL_WIDTH: f32 = 72.;
+/// Breakpoints on the window's effective (DPI-independent) width. ≤640 folds
+/// the sidebar into a drawer, 641–1007 into the icon rail, ≥1008 keeps the
+/// labelled sidebar and the centred reading column.
+const SHELL_BREAKPOINT_DRAWER_MAX: f32 = 640.;
+const SHELL_BREAKPOINT_RAIL_MAX: f32 = 1007.;
 
 // The spacing scale. Page-level layout stays on the 8pt multiples; 4pt is the
 // half-step for in-component details only (icon-to-label gaps, badges, inner
@@ -823,6 +831,54 @@ fn chrome_button(
     button.child(crate::icons::icon(icon_name, icon_size, ink))
 }
 
+/// One Windows 11 caption button (minimize / maximize / restore / close):
+/// 46×32 at 100% DPI, flush against the top-right corner with no gap, radius
+/// or border. Only the full-bleed backplate changes on hover/press, and Close
+/// uses Windows' red `#C42B1C`. This is system chrome, not content: the size
+/// is read in GPUI's raw pixels so the OS DPI scales it while the app's 8pt
+/// tokens and Ctrl+= zoom leave it alone. The glyph is a Segoe Fluent Icons
+/// private-use codepoint (E921/E922/E923/E8BB).
+fn caption_button(
+    id: &'static str,
+    glyph: &'static str,
+    close: bool,
+    palette: &Palette,
+    area: WindowControlArea,
+) -> Stateful<Div> {
+    let ink = Palette::color(&palette.fg);
+    let hover = Palette::color(&palette.fg).opacity(if palette.light { 0.06 } else { 0.09 });
+    let pressed = Palette::color(&palette.fg).opacity(if palette.light { 0.10 } else { 0.16 });
+    let close_hover = Palette::color("#c42b1c");
+    let close_pressed = Palette::color("#b0281a");
+    let white = Palette::color("#ffffff");
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .when(close, |button| button.group("caption-close"))
+        .w(gpui::px(CAPTION_BUTTON_WIDTH))
+        .h(gpui::px(CAPTION_BUTTON_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |button| button.bg(if close { close_hover } else { hover }))
+        .active(move |button| button.bg(if close { close_pressed } else { pressed }))
+        .occlude()
+        .window_control_area(area)
+        .child(
+            div()
+                .font_family("Segoe Fluent Icons")
+                .text_size(gpui::px(CAPTION_ICON_SIZE))
+                .line_height(gpui::px(CAPTION_ICON_SIZE))
+                .text_color(ink)
+                .when(close, |glyph| {
+                    glyph.group_hover("caption-close", move |glyph| glyph.text_color(white))
+                })
+                .child(glyph),
+        )
+}
+
 /// A compact text control in the board toolbar. The board's tools are named
 /// in the UI rather than represented by a second icon set: there is no shape
 /// inspector or per-node paint UI to discover.
@@ -890,16 +946,22 @@ const MENU_RADIUS: f32 = SPACE_2;
 const MENU_GAP: f32 = 0.;
 /// 0.5pt hairline with 8pt of air above and below it.
 const MENU_RULE_HEIGHT: f32 = 0.5 + SPACE_2 * 2.;
-/// The desktop header: a 56pt drag strip with 36pt ghost actions, a 16pt left
-/// inset, and the native caption buttons reserved on the right (the divider
-/// plus three 36pt buttons with their outer hit padding). The header carries
-/// no bottom rule.
+/// The content header: a 56pt drag area with 36pt ghost actions and a 16pt
+/// left inset. It carries no bottom rule. The caption strip is separate
+/// system chrome and is reserved in raw pixels (see the caption constants).
 const HEADER_HEIGHT: f32 = 56.;
 const HEADER_ACTION_SIZE: f32 = 36.;
 const HEADER_ACTION_GAP: f32 = SPACE_2;
 const HEADER_INSET_LEFT: f32 = SPACE_4;
-const WINDOW_CONTROLS_WIDTH: f32 =
-    SPACE_3 + 1. + SPACE_3 + (HEADER_ACTION_SIZE + SPACE_2 * 2.) * 3. /* 181 */;
+/// Windows 11 caption buttons at 100% DPI: 46×32 each, three in a row with no
+/// gap, running into the top-right corner. They are system decorations, not
+/// content: never feed them through the 8pt spacing tokens or the app zoom.
+/// GPUI's raw `px` lets the OS DPI scaling apply while Ctrl+= leaves them at
+/// the native size.
+const CAPTION_BUTTON_WIDTH: f32 = 46.;
+const CAPTION_BUTTON_HEIGHT: f32 = 32.;
+const CAPTION_ICON_SIZE: f32 = 10.;
+const WINDOW_CONTROLS_WIDTH: f32 = CAPTION_BUTTON_WIDTH * 3.;
 /// Submenus of the document menu are the roomy 288pt popovers; the short
 /// copy/export lists keep the 224pt row-menu width.
 const DOC_SUBMENU_WIDTH: f32 = 288.;
@@ -2239,6 +2301,28 @@ fn gallery_columns_for_width(width: f32) -> usize {
     (((width.max(0.) + 8.) / 188.).floor() as usize).clamp(1, 4)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShellMode {
+    /// ≥1008 effective px: labelled sidebar within 200–244 and the centred
+    /// reading column.
+    Wide,
+    /// 641–1007: sidebar folds to an icon rail; content keeps a 24pt inset.
+    Rail,
+    /// ≤640: content takes the full width as one column; the sidebar becomes
+    /// an overlay drawer.
+    Drawer,
+}
+
+fn shell_mode_for_width(width: f32) -> ShellMode {
+    if width <= SHELL_BREAKPOINT_DRAWER_MAX {
+        ShellMode::Drawer
+    } else if width <= SHELL_BREAKPOINT_RAIL_MAX {
+        ShellMode::Rail
+    } else {
+        ShellMode::Wide
+    }
+}
+
 fn centered_document_column(width: Pixels, content: impl IntoElement) -> impl IntoElement {
     // The scroll list paints under a rectangular content mask, so anything
     // absolutely positioned left of a full-width row is cut off. Reserve the
@@ -2252,20 +2336,22 @@ fn centered_document_column(width: Pixels, content: impl IntoElement) -> impl In
         .child(
             div()
                 .w_full()
+                .min_w_0()
                 .max_w(width + px(BLOCK_RAIL_LANE))
                 .pl(px(BLOCK_RAIL_LANE))
                 .child(content),
         )
 }
 
-/// Left edge of the document text inside the reading area: the list's 48pt
-/// side inset, the rail lane, and the centring slack of
+/// Left edge of the document text inside the reading area: the list's side
+/// inset (48pt in the wide shell, 24pt beside the rail, 16pt in the drawer
+/// breakpoint), the rail lane, and the centring slack of
 /// `centered_document_column`. The title bar's route uses the same x so the
 /// page title and the copy open on one vertical reading line.
-fn document_text_left(content_width: f32, column_width: f32) -> f32 {
-    let inner = (content_width - SPACE_12 * 2.).max(0.);
+fn document_text_left(content_width: f32, column_width: f32, side_padding: f32) -> f32 {
+    let inner = (content_width - side_padding * 2.).max(0.);
     let centered = (inner - (column_width + BLOCK_RAIL_LANE)).max(0.) / 2.;
-    SPACE_12 + BLOCK_RAIL_LANE + centered
+    side_padding + BLOCK_RAIL_LANE + centered
 }
 
 /// One cell of Quiet's outline `block_handle` (26 tall, 24 for the type glyph
@@ -3354,11 +3440,13 @@ mod view_tests {
         (scratch, workspace, window)
     }
 
-    /// Presses a resize handle, drags it 40/80/120 design pixels to the right
-    /// and releases, reporting the width read after each move.
+    /// Presses a resize handle, drags it through the given design-pixel
+    /// offsets to the right and releases, reporting the width read after
+    /// each move.
     fn drag_handle_right(
         window: &mut gpui::VisualTestContext,
         selector: &'static str,
+        offsets: &[f32],
         width: &mut impl FnMut(&mut gpui::VisualTestContext) -> f32,
     ) -> Vec<f32> {
         let handle = window.debug_bounds(selector).unwrap_or_else(|| {
@@ -3370,16 +3458,19 @@ mod view_tests {
         );
         let mut steps = Vec::new();
         window.simulate_mouse_down(grab, gpui::MouseButton::Left, gpui::Modifiers::none());
-        for offset in [40., 80., 120.] {
+        for offset in offsets {
             window.simulate_mouse_move(
-                point(grab.x + px(offset), grab.y),
+                point(grab.x + px(*offset), grab.y),
                 Some(gpui::MouseButton::Left),
                 gpui::Modifiers::none(),
             );
             steps.push(width(window));
         }
         window.simulate_mouse_up(
-            point(grab.x + px(120.), grab.y),
+            point(
+                grab.x + px(offsets.last().copied().unwrap_or(0.)),
+                grab.y,
+            ),
             gpui::MouseButton::Left,
             gpui::Modifiers::none(),
         );
@@ -3389,12 +3480,17 @@ mod view_tests {
     #[gpui::test]
     fn sidebar_resize_handle_keeps_tracking_the_cursor(cx: &mut TestAppContext) {
         let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-sidebar-drag");
+        // Start from the bottom of the 200–244 range so there is room to
+        // widen in three visible steps.
+        window.update(|_, app| {
+            workspace.update(app, |this, _| this.sidebar_width = super::SIDEBAR_MIN_WIDTH)
+        });
         let before = f32::from(window.read(|app| workspace.read(app).sidebar_width));
         let steps = {
             let mut read = |window: &mut gpui::VisualTestContext| {
                 f32::from(window.read(|app| workspace.read(app).sidebar_width))
             };
-            drag_handle_right(window, "sidebar-resize-handle", &mut read)
+            drag_handle_right(window, "sidebar-resize-handle", &[16., 32., 40.], &mut read)
         };
         // A listener that only survives the frame that registered it stops
         // after the first move, so every step has to show up in the width.
@@ -3403,9 +3499,9 @@ mod view_tests {
             "each move must widen the panel: {steps:?}"
         );
         assert!(
-            (steps[2] - (before + 120.)).abs() < 2.,
+            (steps[2] - (before + 40.)).abs() < 2.,
             "the panel must follow the cursor: expected {}, got {}",
-            before + 120.,
+            before + 40.,
             steps[2]
         );
         let expected = format!("{:.1}", steps[2]);
@@ -3426,12 +3522,15 @@ mod view_tests {
     #[gpui::test]
     fn sidebar_resize_handle_tracks_on_the_task_page(cx: &mut TestAppContext) {
         let (_scratch, workspace, window) = mounted_workspace(cx, "gpui-sidebar-drag-tasks");
+        window.update(|_, app| {
+            workspace.update(app, |this, _| this.sidebar_width = super::SIDEBAR_MIN_WIDTH)
+        });
         window.update(|window, app| workspace.update(app, |this, cx| this.create_task(window, cx)));
         let steps = {
             let mut read = |window: &mut gpui::VisualTestContext| {
                 f32::from(window.read(|app| workspace.read(app).sidebar_width))
             };
-            drag_handle_right(window, "sidebar-resize-handle", &mut read)
+            drag_handle_right(window, "sidebar-resize-handle", &[16., 32., 40.], &mut read)
         };
         assert!(
             steps.windows(2).all(|pair| pair[1] > pair[0] + 1.),
@@ -3449,7 +3548,12 @@ mod view_tests {
             let mut read = |window: &mut gpui::VisualTestContext| {
                 f32::from(window.read(|app| workspace.read(app).organizer_task_list_width))
             };
-            drag_handle_right(window, "organizer-list-resize-handle", &mut read)
+            drag_handle_right(
+                window,
+                "organizer-list-resize-handle",
+                &[40., 80., 120.],
+                &mut read,
+            )
         };
         assert!(
             steps.windows(2).all(|pair| pair[1] > pair[0] + 1.),
@@ -4383,7 +4487,9 @@ mod view_tests {
         let scratch = quire_core::testing::ScratchDir::new("gpui-sidebar-layout-width");
         let db = scratch.path().join("quire.db");
         let mut session = Session::open(&db).expect("isolated session");
-        session.set_setting("gpui.sidebar-width", "340");
+        // 232 is inside the expanded shell's 200–244 range (340 used to be
+        // allowed before the wide breakpoint narrowed the range).
+        session.set_setting("gpui.sidebar-width", "232");
         session
             .persistence
             .force_flush()
@@ -4396,7 +4502,7 @@ mod view_tests {
             .expect("the sidebar panel must be laid out");
         let width = f32::from(panel.size.width);
         assert!(
-            (width - 340.).abs() < 0.5,
+            (width - 232.).abs() < 0.5,
             "the stored width must reach the frame, not only the field: laid out {width}"
         );
         let handle = window
@@ -5390,12 +5496,16 @@ mod view_tests {
         );
     }
 
-    /// The shell's shared tokens and the geometry they produce: a 256pt
-    /// sidebar with 12pt insets, 32pt rows 8pt apart under a 56pt header, and
-    /// a 720pt reading column whose title and first block open on one edge.
+    /// The shell's shared tokens and the geometry they produce: a 240pt
+    /// sidebar (200–244 range) with 12pt insets, 32pt rows 8pt apart under a
+    /// 56pt header, and a 720pt reading column whose title and first block
+    /// open on one edge.
     #[gpui::test]
     fn the_shell_follows_the_spacing_scale(cx: &mut TestAppContext) {
-        assert_eq!(super::SIDEBAR_DEFAULT_WIDTH, 256.);
+        assert_eq!(super::SIDEBAR_DEFAULT_WIDTH, 240.);
+        assert_eq!(super::SIDEBAR_MIN_WIDTH, 200.);
+        assert_eq!(super::SIDEBAR_MAX_WIDTH, 244.);
+        assert_eq!(super::SIDEBAR_RAIL_WIDTH, 72.);
         assert_eq!(super::DOC_WIDTH_STANDARD, 720.);
         assert_eq!(super::HEADER_HEIGHT, 56.);
         assert_eq!(super::HEADER_ACTION_SIZE, 36.);
@@ -5423,9 +5533,13 @@ mod view_tests {
         }
         // document_text_left matches the 720pt column: 48 inset + 44 lane +
         // centring slack (1200 content − 96 − (720 + 44)) / 2.
-        assert_eq!(super::document_text_left(1200., 720.), 262.);
+        assert_eq!(super::document_text_left(1200., 720., super::SPACE_12), 262.);
         // Narrower than the column: only the inset and lane remain.
-        assert_eq!(super::document_text_left(768., 720.), 92.);
+        assert_eq!(super::document_text_left(768., 720., super::SPACE_12), 92.);
+        // Medium shell: 24pt inset with the 72pt rail already subtracted.
+        assert_eq!(super::document_text_left(900., 720., super::SPACE_6), 112.);
+        // Drawer shell: 16pt inset and no rail lane shift beyond the 44pt handle lane.
+        assert_eq!(super::document_text_left(600., 720., super::SPACE_4), 60.);
 
         let scratch = quire_core::testing::ScratchDir::new("gpui-shell-scale");
         let db = scratch.path().join("quire.db");
@@ -5434,7 +5548,7 @@ mod view_tests {
         let sidebar = window
             .debug_bounds("sidebar-panel")
             .expect("the sidebar is laid out");
-        assert_eq!(f32::from(sidebar.size.width), 256., "default sidebar is 256pt");
+        assert_eq!(f32::from(sidebar.size.width), 240., "default sidebar is 240pt");
         let notes = window
             .debug_bounds("sidebar-organizer-notes")
             .expect("the notes row is laid out");
@@ -5479,6 +5593,107 @@ mod view_tests {
         assert_eq!(
             title_left, row.origin.x,
             "the page title and the first block open on one left edge"
+        );
+    }
+
+    /// Breakpoints are on the window's effective width, not the screen.
+    #[test]
+    fn the_shell_breakpoints_follow_the_available_width() {
+        use super::{ShellMode, shell_mode_for_width};
+        assert_eq!(shell_mode_for_width(320.), ShellMode::Drawer);
+        assert_eq!(shell_mode_for_width(640.), ShellMode::Drawer);
+        assert_eq!(shell_mode_for_width(641.), ShellMode::Rail);
+        assert_eq!(shell_mode_for_width(1007.), ShellMode::Rail);
+        assert_eq!(shell_mode_for_width(1008.), ShellMode::Wide);
+        assert_eq!(shell_mode_for_width(1920.), ShellMode::Wide);
+    }
+
+    /// Flat dark themes open their workspace on pure black; the light theme
+    /// and the four gradient themes keep their authored backgrounds.
+    #[test]
+    fn flat_dark_themes_open_on_a_black_canvas() {
+        let black = Palette::color("#000000");
+        let light = Palette::load("light");
+        assert_eq!(light.canvas(), Palette::color(&light.bg));
+        for id in [
+            "midnight", "graphite", "violet", "emerald", "amber", "ocean", "rose",
+        ] {
+            let palette = Palette::load(id);
+            assert_eq!(palette.canvas(), black, "{id} opens on pure black");
+            assert_eq!(palette.canvas_end(), black, "{id} has a flat black canvas");
+        }
+        let jade = Palette::load("jade");
+        assert_eq!(jade.canvas(), Palette::color("#0f4938"));
+        assert_eq!(jade.canvas_end(), Palette::color("#0a2442"));
+    }
+
+    /// The three shell layouts reflow with the window, keeping the icon rail
+    /// (not a stretched sidebar or a vanished content area) in the middle and
+    /// the drawer out of the content's width at the bottom. The caption strip
+    /// stays 46×32×3 in the corner throughout.
+    #[gpui::test]
+    fn the_shell_reflows_across_breakpoints(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-shell-breakpoints");
+        let db = scratch.path().join("quire.db");
+        let (_workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+
+        // Wide (≥1008): labelled sidebar in the 200–244 range beside the
+        // centred reading column.
+        window.simulate_resize(size(px(1280.), px(800.)));
+        window.run_until_parked();
+        let wide_sidebar = required_bounds(window, "sidebar-panel");
+        assert_eq!(f32::from(wide_sidebar.size.width), 240.);
+        let wide_bar = required_bounds(window, "content-navigation");
+        assert_eq!(
+            wide_bar.origin.x,
+            wide_sidebar.origin.x + wide_sidebar.size.width,
+            "the wide shell lets the sidebar take its lane, the content takes the rest"
+        );
+
+        // Medium (641–1007): the sidebar folds to the 72pt icon rail; the
+        // icons stay on the same inset and the content keeps the remaining
+        // width instead of being squeezed to a stripe.
+        window.simulate_resize(size(px(900.), px(700.)));
+        window.run_until_parked();
+        let rail = required_bounds(window, "sidebar-panel");
+        assert_eq!(f32::from(rail.size.width), 72., "the sidebar collapses to a 72pt icon rail");
+        let rail_notes = required_bounds(window, "sidebar-organizer-notes");
+        assert_eq!(
+            f32::from(rail_notes.origin.x - rail.origin.x),
+            12.,
+            "the nav icon keeps its 12pt inset when the labels fold"
+        );
+        let bar = required_bounds(window, "content-navigation");
+        assert_eq!(bar.origin.x, px(72.) + rail.origin.x);
+        assert_eq!(
+            f32::from(bar.size.width),
+            900. - 72.,
+            "the content gets every pixel the rail does not use"
+        );
+        let rail_caption = required_bounds(window, "window-caption-strip");
+        assert_eq!(rail_caption.size, size(px(138.), px(32.)));
+
+        // Drawer (≤640): the content is one full-width column and the sidebar
+        // floats over it instead of taking layout space from it.
+        window.simulate_resize(size(px(600.), px(640.)));
+        window.run_until_parked();
+        let drawer_bar = required_bounds(window, "content-navigation");
+        assert_eq!(drawer_bar.origin.x, px(0.), "the drawer does not push the content");
+        assert_eq!(
+            f32::from(drawer_bar.size.width),
+            600.,
+            "the narrow shell is a single full-width column"
+        );
+        let drawer = required_bounds(window, "sidebar-panel");
+        assert_eq!(f32::from(drawer.size.width), 240., "the drawer keeps the full sidebar width");
+        assert_eq!(drawer.origin.x, px(0.), "the drawer slides in from the left edge");
+        let drawer_caption = required_bounds(window, "window-caption-strip");
+        assert_eq!(drawer_caption.size, size(px(138.), px(32.)));
+        assert_eq!(
+            drawer_caption.origin.x + drawer_caption.size.width,
+            px(600.),
+            "the caption strip stays pinned to the corner at every breakpoint"
         );
     }
 
@@ -10115,15 +10330,28 @@ mod view_tests {
         assert_eq!(back.origin, point(scaled(40.), nav_y));
         // The history arrows sit 4pt apart (32 + 4).
         assert_eq!(forward.origin, point(scaled(76.), nav_y));
+        // The caption strip is system chrome: raw pixels, unaffected by the
+        // 150% app zoom, still flush in the top-right corner.
+        let strip = control(window, "window-caption-strip");
+        assert_eq!(strip.size, size(px(138.), px(32.)));
+        assert_eq!(strip.origin.y, px(0.));
+        let window_width = window.update(|window, _| window.bounds().size.width);
+        assert_eq!(strip.origin.x + strip.size.width, window_width);
+        let close = control(window, "window-close");
+        assert_eq!(
+            close.size,
+            size(px(46.), px(32.)),
+            "caption buttons stay at the native 46×32 regardless of app zoom"
+        );
         // The scale is process-wide; leave it as the rest of the suite
         // expects to find it.
         quire_gpui::ui_scale::set(1.);
     }
 
     /// The unified top bar keeps the three caption buttons the system handles
-    /// — Quiet's 32×32 rounded ghost buttons with 7px side margins, 1px
-    /// divider and Snap Layouts hit areas — and the route the system's close
-    /// message takes saves first.
+    /// — Windows 11's 46×32, gap 0, flush top-right, with the native Snap
+    /// Layouts hit areas — and the route the system's close message takes
+    /// saves first.
     #[gpui::test]
     fn the_title_bar_window_buttons_are_the_systems_and_close_saves_first(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -10144,17 +10372,30 @@ mod view_tests {
             control(window, "window-maximize"),
             control(window, "window-close"),
         );
-        assert_eq!(close.size, size(px(36.), px(36.)));
+        let strip = control(window, "window-caption-strip");
+        assert_eq!(strip.size, size(px(138.), px(32.)));
+        assert_eq!(strip.origin.y, px(0.), "the caption strip sits on the top edge");
+        let window_width = window.update(|window, _| window.bounds().size.width);
+        assert_eq!(
+            strip.origin.x + strip.size.width,
+            window_width,
+            "the caption strip runs into the top-right corner"
+        );
+        assert_eq!(close.size, size(px(46.), px(32.)));
+        assert_eq!(close.origin.y, px(0.));
         assert_eq!(
             maximize.origin,
-            point(close.origin.x - px(52.), close.origin.y)
+            point(close.origin.x - px(46.), close.origin.y)
         );
         assert_eq!(
             minimize.origin,
-            point(maximize.origin.x - px(52.), close.origin.y)
+            point(maximize.origin.x - px(46.), close.origin.y)
         );
-        let window_width = window.update(|window, _| window.bounds().size.width);
-        assert_eq!(close.origin.x + close.size.width, window_width - px(8.));
+        assert_eq!(
+            close.origin.x + close.size.width,
+            window_width,
+            "the close hit area reaches the window corner (no outer gap)"
+        );
         // The history arrows share the sidebar's own 56px top row with the
         // workspace mark and the toggle; the content bar starts right of it.
         let (back, forward) = (
@@ -11307,6 +11548,25 @@ impl Palette {
     }
     fn color(value: &str) -> Hsla {
         rgb(u32::from_str_radix(value.trim_start_matches('#'), 16).expect("palette hex")).into()
+    }
+    /// The workspace canvas behind the reading view and the top bar. Flat
+    /// dark themes open on pure black; the light theme and the four gradient
+    /// themes keep their authored background (a gradient theme's two stops
+    /// still ramp top to bottom).
+    fn canvas(&self) -> Hsla {
+        if !self.light && self.bg == self.grad2 {
+            gpui::rgb(0x000000).into()
+        } else {
+            Self::color(&self.bg)
+        }
+    }
+    /// The far stop of the canvas ramp (identical to `canvas` on flat themes).
+    fn canvas_end(&self) -> Hsla {
+        if !self.light && self.bg == self.grad2 {
+            gpui::rgb(0x000000).into()
+        } else {
+            Self::color(&self.grad2)
+        }
     }
     fn block_text(&self, slot: i32) -> Hsla {
         let dark = !self.light;
@@ -12578,6 +12838,9 @@ impl Workspace {
             if !window.is_maximized() && !window.is_fullscreen() {
                 this.normal_window_bounds = window.bounds();
             }
+            // Windowed frames get DWM's rounded corners; maximized ones are
+            // squared off again on every bounds change.
+            crate::platform::sync_window_frame(window);
         });
         this.subscriptions.push(bounds_subscription);
         let follow_system_appearance = !theme_overridden && this.theme_choice == "system";
@@ -23257,7 +23520,7 @@ impl Workspace {
             // The menu hangs from the ellipsis's right edge, an 8pt gap below
             // the 56pt header.
             self.page_options_at = (
-                (width - WINDOW_CONTROLS_WIDTH - MENU_WIDTH).max(5.),
+                (width - WINDOW_CONTROLS_WIDTH / scale - MENU_WIDTH).max(5.),
                 HEADER_HEIGHT + SPACE_2,
             );
             self.page_options_sub = None;
@@ -33115,6 +33378,33 @@ impl Render for Workspace {
         let sidebar_transition = self.sidebar_transition;
         let p = self.palette.clone();
         let maximized = window.is_maximized();
+        // Effective width drives the responsive shell: DPI-independent and
+        // independent of the app zoom (the layout itself is zoomed). 641/1008
+        // are the Microsoft navigation breakpoints, not screen sizes.
+        let effective_window_width =
+            f32::from(window.bounds().size.width) / quire_gpui::ui_scale::get();
+        let shell_mode = shell_mode_for_width(effective_window_width);
+        let rail_mode = shell_mode == ShellMode::Rail;
+        let drawer_mode = shell_mode == ShellMode::Drawer;
+        let sidebar_drag_width = self
+            .sidebar_width
+            .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+        // Width the sidebar takes from the content row. The drawer overlays
+        // the content instead of pushing it, so it reserves nothing.
+        let sidebar_lane = if self.sidebar_open {
+            match shell_mode {
+                ShellMode::Wide => sidebar_drag_width,
+                ShellMode::Rail => SIDEBAR_RAIL_WIDTH,
+                ShellMode::Drawer => 0.,
+            }
+        } else {
+            0.
+        };
+        let content_side_padding = match shell_mode {
+            ShellMode::Wide => SPACE_12,
+            ShellMode::Rail => SPACE_6,
+            ShellMode::Drawer => SPACE_4,
+        };
         let can_go_back = self
             .navigation_history
             .peek_back(self.current_navigation_stop(), &self.session.pages)
@@ -39064,7 +39354,10 @@ impl Render for Workspace {
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
-                        .px(px(SPACE_12))
+                        // Wide 48pt, beside the icon rail 24pt, in the
+                        // drawer breakpoint 16pt; the reading column keeps
+                        // its 720pt cap and centres in what is left.
+                        .px(px(content_side_padding))
                         .flex()
                         .flex_col()
                         .child(document_rows.flex_1().min_h_0()),
@@ -39088,7 +39381,7 @@ impl Render for Workspace {
                 13.
             }))
             .text_color(text)
-            .bg(Palette::color(&p.bg))
+            .bg(p.canvas())
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::quick_note))
             .on_action(cx.listener(Self::open_palette_action))
@@ -39169,8 +39462,8 @@ impl Render for Workspace {
                     .left_0()
                     .bg(linear_gradient(
                         180.,
-                        linear_color_stop(Palette::color(&p.bg), 0.),
-                        linear_color_stop(Palette::color(&p.grad2), 1.),
+                        linear_color_stop(p.canvas(), 0.),
+                        linear_color_stop(p.canvas_end(), 1.),
                     )
                     .color_space(ColorSpace::Srgb)),
             )
@@ -39185,8 +39478,8 @@ impl Render for Workspace {
                         .left_0()
                         .bg(linear_gradient(
                             180.,
-                            linear_color_stop(Palette::color(&old_palette.bg), 0.),
-                            linear_color_stop(Palette::color(&old_palette.grad2), 1.),
+                            linear_color_stop(old_palette.canvas(), 0.),
+                            linear_color_stop(old_palette.canvas_end(), 1.),
                         )
                         .color_space(ColorSpace::Srgb))
                         .with_animation(
@@ -39235,11 +39528,10 @@ impl Render for Workspace {
         // The route opens on the same x as the reading column's text, so the
         // page title is not stranded left of the copy it names. The sidebar's
         // inset and the optional reopen button are subtracted from that x.
-        let logical_window_width =
-            f32::from(window.bounds().size.width) / quire_gpui::ui_scale::get();
         let reading_left = document_text_left(
-            logical_window_width - if self.sidebar_open { self.sidebar_width } else { 0. },
+            effective_window_width - sidebar_lane,
             self.document_column_width(),
+            content_side_padding,
         );
         let route_base = HEADER_INSET_LEFT
             + if self.sidebar_open { 0. } else { HEADER_ACTION_SIZE };
@@ -39259,7 +39551,9 @@ impl Render for Workspace {
                     .flex()
                     .items_center()
                     .pl(px(HEADER_INSET_LEFT))
-                    .pr(px(WINDOW_CONTROLS_WIDTH))
+                    // The caption strip is raw system pixels, not app-zoomed
+                    // content; reserve exactly its width.
+                    .pr(gpui::px(WINDOW_CONTROLS_WIDTH))
                     // The whole bar drags the window; interactive children call
                     // `occlude()` so their own hitboxes and caption areas win.
                     .window_control_area(WindowControlArea::Drag)
@@ -39450,7 +39744,7 @@ impl Render for Workspace {
                                             let window_w =
                                                 f32::from(window.bounds().size.width) / scale;
                                             let plus_right = window_w
-                                                - WINDOW_CONTROLS_WIDTH
+                                                - WINDOW_CONTROLS_WIDTH / scale
                                                 - 2. * (HEADER_ACTION_SIZE + HEADER_ACTION_GAP);
                                             this.open_fixed_context_menu_at(
                                                 5,
@@ -39503,86 +39797,41 @@ impl Render for Workspace {
                                 ),
                         )
                     })
-                    // Native caption buttons on the right, in Quiet's 163pt
-                    // strip: an 18pt divider, then three 32pt buttons with
-                    // 7pt side padding. The hit targets reach the window edge
-                    // when maximized so Windows Snap Layouts still work.
+                    // Windows caption buttons: 46×32 each, no gap, flush to
+                    // the top-right corner. The full-bleed backplate carries
+                    // hover/press and Close goes Windows red; the native
+                    // control areas keep Snap Layouts working when maximized.
                     .child(
                         div()
+                            .id("window-caption-strip")
+                            .debug_selector(|| "window-caption-strip".to_owned())
                             .absolute()
                             .top_0()
                             .right_0()
-                            .h(px(HEADER_HEIGHT))
+                            .h(gpui::px(CAPTION_BUTTON_HEIGHT))
                             .flex()
                             .items_center()
-                            .child(
-                                div()
-                                    .mx(px(SPACE_3))
-                                    .w(px(1.))
-                                    .h(px(SPACE_4))
-                                    .flex_none()
-                                    .bg(Palette::color(&p.border)),
-                            )
-                            .child(
-                                div().mx(px(SPACE_2)).child(chrome_button(
-                                    "window-minimize",
-                                    "minus",
-                                    "最小化",
-                                    HEADER_ACTION_SIZE,
-                                    16.,
-                                    Palette::color(&p.fg),
-                                    8.,
-                                    true,
-                                    &p,
-                                    Some(WindowControlArea::Min),
-                                )),
-                            )
-                            .child(
-                                div().mx(px(SPACE_2)).child(chrome_button(
-                                    "window-maximize",
-                                    if maximized { "copy" } else { "expand" },
-                                    if maximized { "还原" } else { "最大化" },
-                                    HEADER_ACTION_SIZE,
-                                    16.,
-                                    Palette::color(&p.fg),
-                                    8.,
-                                    true,
-                                    &p,
-                                    Some(WindowControlArea::Max),
-                                )),
-                            )
-                            .child({
-                                let close = div().child(chrome_button(
-                                    "window-close",
-                                    "x",
-                                    "关闭",
-                                    HEADER_ACTION_SIZE,
-                                    16.,
-                                    Palette::color(&p.fg),
-                                    8.,
-                                    true,
-                                    &p,
-                                    Some(WindowControlArea::Close),
-                                ));
-                                if maximized {
-                                    div()
-                                        .h_full()
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .mx(px(SPACE_2))
-                                        .occlude()
-                                        .window_control_area(WindowControlArea::Close)
-                                        .child(close)
-                                        .into_any_element()
-                                } else {
-                                    div()
-                                        .mx(px(SPACE_2))
-                                        .flex_none()
-                                        .child(close)
-                                        .into_any_element()
-                                }
-                            }),
+                            .child(caption_button(
+                                "window-minimize",
+                                "\u{e921}",
+                                false,
+                                &p,
+                                WindowControlArea::Min,
+                            ))
+                            .child(caption_button(
+                                "window-maximize",
+                                if maximized { "\u{e923}" } else { "\u{e922}" },
+                                false,
+                                &p,
+                                WindowControlArea::Max,
+                            ))
+                            .child(caption_button(
+                                "window-close",
+                                "\u{e8bb}",
+                                true,
+                                &p,
+                                WindowControlArea::Close,
+                            )),
                     )
             )
             .when(!self.organizer_open && self.format_bar_open, |root| {
@@ -39786,17 +40035,16 @@ impl Render for Workspace {
                     body.into_any_element()
                 }
             });
-        root.child(
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .when(self.sidebar_open || sidebar_transition.is_some(), |body| {
+        let workspace_row = div().flex().flex_1().min_h_0();
+        let workspace_row = if self.sidebar_open || sidebar_transition.is_some() {
                         let sidebar = div()
                             .id("sidebar-panel")
                             .debug_selector(|| "sidebar-panel".to_owned())
                             .relative()
-                            .w(px(self.sidebar_width))
+                            .w(px(match shell_mode {
+                                ShellMode::Rail => SIDEBAR_RAIL_WIDTH,
+                                _ => sidebar_drag_width,
+                            }))
                             .flex_shrink_0()
                             .h_full()
                             .overflow_hidden()
@@ -39820,13 +40068,14 @@ impl Render for Workspace {
                                     .window_control_area(WindowControlArea::Drag)
                                     // ZCode's left rail top row: the app mark,
                                     // the history arrows, then the sidebar
-                                    // toggle on the right. The sidebar is a
-                                    // full-height rail, so this row is its own
-                                    // 56pt head rather than a slice of a
-                                    // window-wide bar.
-                                    .child(
-                                        div()
-                                            .size(px(SPACE_6))
+                                    // toggle on the right. In the medium
+                                    // breakpoint the rail keeps only the
+                                    // toggle; the rest folds with the labels.
+                                    .when(!rail_mode, |header| {
+                                        header
+                                            .child(
+                                                div()
+                                                    .size(px(SPACE_6))
                                             .rounded(px(SPACE_2))
                                             .bg(Palette::color(&p.fg).opacity(0.92))
                                             .flex()
@@ -39836,79 +40085,80 @@ impl Render for Workspace {
                                             .font_weight(FontWeight::BOLD)
                                             .text_size(px(TYPE_XS.0))
                                             .line_height(px(TYPE_XS.1))
-                                            .child("Q"),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(SPACE_1))
-                                            .child(
-                                                chrome_button(
-                                                    "navigate-back",
-                                                    "chevron-left",
-                                                    "返回 · Alt+←",
-                                                    SPACE_8,
-                                                    16.,
-                                                    muted,
-                                                    SPACE_2,
-                                                    can_go_back,
-                                                    &p,
-                                                    None,
-                                                )
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.navigate_page_history(false, window, cx);
-                                                })),
+                                                    .child("Q"),
                                             )
                                             .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(SPACE_1))
+                                                    .child(
+                                                        chrome_button(
+                                                            "navigate-back",
+                                                            "chevron-left",
+                                                            "返回 · Alt+←",
+                                                            SPACE_8,
+                                                            16.,
+                                                            muted,
+                                                            SPACE_2,
+                                                            can_go_back,
+                                                            &p,
+                                                            None,
+                                                        )
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.navigate_page_history(false, window, cx);
+                                                        })),
+                                                    )
+                                                    .child(
+                                                        chrome_button(
+                                                            "navigate-forward",
+                                                            "chevron-right",
+                                                            "前进 · Alt+→",
+                                                            SPACE_8,
+                                                            16.,
+                                                            muted,
+                                                            SPACE_2,
+                                                            can_go_forward,
+                                                            &p,
+                                                            None,
+                                                        )
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.navigate_page_history(true, window, cx);
+                                                        })),
+                                                    ),
+                                            )
+                                            .child(div().flex_1())
+                                            .child(
                                                 chrome_button(
-                                                    "navigate-forward",
-                                                    "chevron-right",
-                                                    "前进 · Alt+→",
+                                                    "new-page-or-board",
+                                                    "plus",
+                                                    "新建页面或画板",
                                                     SPACE_8,
                                                     16.,
                                                     muted,
                                                     SPACE_2,
-                                                    can_go_forward,
+                                                    true,
                                                     &p,
                                                     None,
                                                 )
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.navigate_page_history(true, window, cx);
-                                                })),
-                                            ),
-                                    )
-                                    .child(div().flex_1())
-                                    .child(
-                                        chrome_button(
-                                            "new-page-or-board",
-                                            "plus",
-                                            "新建页面或画板",
-                                            SPACE_8,
-                                            16.,
-                                            muted,
-                                            SPACE_2,
-                                            true,
-                                            &p,
-                                            None,
-                                        )
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(
-                                                |this, event: &MouseDownEvent, window, cx| {
-                                                    let position = event.position;
-                                                    let scale = quire_gpui::ui_scale::get();
-                                                    this.open_fixed_context_menu_at(
-                                                        5,
-                                                        f32::from(position.x) - 12. * scale,
-                                                        f32::from(position.y) + 18. * scale,
-                                                        window,
-                                                        cx,
-                                                    )
-                                                },
-                                            ),
-                                        ),
-                                    )
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(
+                                                        |this, event: &MouseDownEvent, window, cx| {
+                                                            let position = event.position;
+                                                            let scale = quire_gpui::ui_scale::get();
+                                                            this.open_fixed_context_menu_at(
+                                                                5,
+                                                                f32::from(position.x) - 12. * scale,
+                                                                f32::from(position.y) + 18. * scale,
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        },
+                                                    ),
+                                                ),
+                                            )
+                                    })
                                     .child(
                                         chrome_button(
                                             "sidebar-toggle",
@@ -39986,7 +40236,7 @@ impl Render for Workspace {
                                                 px(16.),
                                             )),
                                     )
-                                    .child(div().child("笔记")),
+                                    .when(!rail_mode, |row| row.child(div().child("笔记"))),
                             )
                             .child(
                                 div()
@@ -40037,7 +40287,7 @@ impl Render for Workspace {
                                                 px(16.),
                                             )),
                                     )
-                                    .child(div().child("任务")),
+                                    .when(!rail_mode, |row| row.child(div().child("任务"))),
                             )
                             .child(
                                 div()
@@ -40048,7 +40298,7 @@ impl Render for Workspace {
                                     .flex()
                                     .flex_col()
                                     .overflow_y_scroll()
-                                    .when(!favorite_rows.is_empty(), |list| {
+                                    .when(!rail_mode && !favorite_rows.is_empty(), |list| {
                                         list.child(
                                             div()
                                                 .flex()
@@ -40101,7 +40351,7 @@ impl Render for Workspace {
                                                 ),
                                         )
                                     })
-                                    .when(!recent_rows.is_empty(), |list| {
+                                    .when(!rail_mode && !recent_rows.is_empty(), |list| {
                                         list.child(
                                             div()
                                                 .flex()
@@ -40190,7 +40440,7 @@ impl Render for Workspace {
                                                         px(16.),
                                                     )),
                                             )
-                                            .child(div().child("搜索"))
+                                            .when(!rail_mode, |row| row.child(div().child("搜索")))
                                             .child(div().flex_1()),
                                     )
                                     // Page tree section header (non-clickable)
@@ -40226,13 +40476,17 @@ impl Render for Workspace {
                                                         },
                                                     ))
                                             })
-                                            .child("工作区"),
+                                            .child("工作区")
+                                            // `hidden` must come after `.flex()` or it
+                                            // would be overridden by it.
+                                            .when(rail_mode, |header| header.hidden()),
                                     )
                                     .child(
                                         div()
                                             .flex()
                                             .flex_col()
                                             .gap(px(SPACE_2))
+                                            .when(rail_mode, |rows| rows.hidden())
                                             .children(page_rows),
                                     ),
                             )
@@ -40283,12 +40537,13 @@ impl Render for Workspace {
                                                 px(16.),
                                             )),
                                     )
-                                    .child(div().child("设置")),
+                                    .when(!rail_mode, |row| row.child(div().child("设置"))),
                             )
                             .child(
                                 div()
                                     .id("sidebar-resize-handle")
                                     .debug_selector(|| "sidebar-resize-handle".to_owned())
+                                    .when(rail_mode || drawer_mode, |handle| handle.hidden())
                                     .absolute()
                                     .top_0()
                                     .right_0()
@@ -40310,18 +40565,56 @@ impl Render for Workspace {
                                         }),
                                     ),
                             );
-                        if let Some((key, from, to, _)) = sidebar_transition {
-                            body.child(sidebar.with_animation(
-                                ("sidebar-panel", key),
-                                Animation::new(MOTION_DURATION),
-                            move |sidebar, progress| sidebar.w(px(from + (to - from) * progress)),
-                            ))
+                if drawer_mode {
+                    // ≤640: the content owns the full width and the sidebar
+                    // floats over it as a drawer (no layout space taken).
+                    workspace_row.child(content_column).child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .bottom_0()
+                            .shadow(popover_shadow(&p))
+                            .occlude()
+                            .child(sidebar),
+                    )
+                } else if rail_mode {
+                    // 641–1007: the icon rail keeps its lane, the content
+                    // gets everything else. The collapsed state animates
+                    // against the rail width (not the saved full width).
+                    if let Some((key, _, _, _)) = sidebar_transition {
+                        let (from, to) = if self.sidebar_open {
+                            (0., SIDEBAR_RAIL_WIDTH)
                         } else {
-                            body.child(sidebar)
-                        }
-                    })
-                    .child(content_column),
-            )
+                            (SIDEBAR_RAIL_WIDTH, 0.)
+                        };
+                        workspace_row
+                            .child(sidebar.with_animation(
+                                ("sidebar-rail", key),
+                                Animation::new(MOTION_DURATION),
+                                move |sidebar, progress| {
+                                    sidebar.w(px(from + (to - from) * progress))
+                                },
+                            ))
+                            .child(content_column)
+                    } else {
+                        workspace_row.child(sidebar).child(content_column)
+                    }
+                } else if let Some((key, from, to, _)) = sidebar_transition {
+                    workspace_row
+                        .child(sidebar.with_animation(
+                            ("sidebar-panel", key),
+                            Animation::new(MOTION_DURATION),
+                        move |sidebar, progress| sidebar.w(px(from + (to - from) * progress)),
+                        ))
+                        .child(content_column)
+                } else {
+                    workspace_row.child(sidebar).child(content_column)
+                }
+            } else {
+                workspace_row.child(content_column)
+            };
+        root.child(workspace_row)
             .when(!self.organizer_open, |root| {
                 root.child(
                     div()
