@@ -307,3 +307,9 @@ P5 整理区已新增笔记/任务 JSON 指令面板和行菜单；链接编辑�
 - 验证：`cargo check --all-targets` 通过；GPUI bin 串行 188 项中 187 过 / 1 失败（仍为既有 `the_rail_handle_survives_the_drag_it_started`）。测试同步更新：顶栏/侧栏标题行 48→40、顶部按钮 32、`…` 菜单 y 56→40、缩放用例 150% 下三键条带 163×32 且 y=14（100% 下 y=4）、侧栏箭头 y=4、caption strip 163×32 等。隔离 `%TEMP%` 新库 debug 真窗（1280×800、100%）实拍：顶栏 40，+ 搜索 … 与三键同一行，分隔线可见，页面标题 28/36；图 `.scratch/quiet-topbar-1280x800.png`。临时窗口/库已清理。随 deploy 发布 0.1.98。
 
 - 交付：功能提交 `a8e8e1e` 已推送；发布 0.1.98（release 提交 `eaab581`，DPI `PerMonitorV2` PASS，目录 `C:\workshop\quire-gpui-0.1.98\`），快捷方式与 HKCU Run 指向新版；已启动 0.1.98（PID 31560，窗口 1536×864 可见、响应），旧实例已退出；部署 exe 与 release 构建 SHA-256 一致。真实库缩放已核实为 `gpui.ui-scale-v2 = 1.0`，页面数 10、无页面画板节点 8。
+
+### 当前执行记录（2027-01-02，去掉窗口化的大图标/抽屉侧栏，恢复完整侧栏）
+
+- 用户反馈：窗口模式下不要把侧栏变成那种只显示大图标的图标栏，其他应用窗口也一样，按原来的那样显示。撤回按窗口宽度自动切换 Rail/Drawer 的做法。
+- 改动（`src/view.rs`）：删除 `ShellMode`、`shell_mode_for_width`、`SIDEBAR_RAIL_WIDTH`、`SHELL_BREAKPOINT_*`；侧栏宽度始终取 `sidebar_width.clamp(200,244)`，不再根据宽度缩成 72pt 图标栏或浮层抽屉；恢复侧栏标题行完整内容（Q 标、前进后退、新建、收起）、笔记/任务/搜索/设置文字标签、收藏/最近分组、页面树与拖拽、调整宽度手柄；`sidebar_lane` 只由 `sidebar_open` 决定；文档区左右内距恒为 48（不再 48/24/16 分档）。保留：内容列 720 居中与 `min_w_0`、顶栏 40/动作 32/三键 46×32 居中与分隔线、DWM 圆角、最小窗口 720×520、所有数据与画板节点模型。文档区在窄窗口仍按可用宽度收缩，标题与正文左基线一致。
+- 验证：`cargo check --all-targets` 通过；删除断点/重排测试（`the_shell_breakpoints_follow_the_available_width`、`the_shell_reflows_across_breakpoints`），新增 `the_windowed_shell_keeps_the_full_sidebar`：1280/900/720/600 宽下侧栏恒为 240 完整侧栏、内容从侧栏右缘开始并占余宽、行宽 216、分组标签与调整手柄仍在。bin 串行 187 项中 186 过 / 1 失败（既有 `the_rail_handle_survives_the_drag_it_started`）。随 0.1.99 发布。

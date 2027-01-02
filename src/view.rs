@@ -37,14 +37,6 @@ const MOTION_HOVER_SETTLE: Duration = Duration::from_millis(140);
 const SIDEBAR_MIN_WIDTH: f32 = 200.;
 const SIDEBAR_MAX_WIDTH: f32 = 244.;
 const SIDEBAR_DEFAULT_WIDTH: f32 = 240.;
-/// Collapsed icon rail width in the medium breakpoint (the sidebar's inset
-/// and icon column stay where they are; only labels and the page tree fold).
-const SIDEBAR_RAIL_WIDTH: f32 = 72.;
-/// Breakpoints on the window's effective (DPI-independent) width. ≤640 folds
-/// the sidebar into a drawer, 641–1007 into the icon rail, ≥1008 keeps the
-/// labelled sidebar and the centred reading column.
-const SHELL_BREAKPOINT_DRAWER_MAX: f32 = 640.;
-const SHELL_BREAKPOINT_RAIL_MAX: f32 = 1007.;
 
 // The spacing scale. Page-level layout stays on the 8pt multiples; 4pt is the
 // half-step for in-component details only (icon-to-label gaps, badges, inner
@@ -2309,28 +2301,6 @@ fn settings_matches(query: &str, keywords: &str) -> bool {
 
 fn gallery_columns_for_width(width: f32) -> usize {
     (((width.max(0.) + 8.) / 188.).floor() as usize).clamp(1, 4)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ShellMode {
-    /// ≥1008 effective px: labelled sidebar within 200–244 and the centred
-    /// reading column.
-    Wide,
-    /// 641–1007: sidebar folds to an icon rail; content keeps a 24pt inset.
-    Rail,
-    /// ≤640: content takes the full width as one column; the sidebar becomes
-    /// an overlay drawer.
-    Drawer,
-}
-
-fn shell_mode_for_width(width: f32) -> ShellMode {
-    if width <= SHELL_BREAKPOINT_DRAWER_MAX {
-        ShellMode::Drawer
-    } else if width <= SHELL_BREAKPOINT_RAIL_MAX {
-        ShellMode::Rail
-    } else {
-        ShellMode::Wide
-    }
 }
 
 fn centered_document_column(width: Pixels, content: impl IntoElement) -> impl IntoElement {
@@ -5694,7 +5664,6 @@ mod view_tests {
         assert_eq!(super::SIDEBAR_DEFAULT_WIDTH, 240.);
         assert_eq!(super::SIDEBAR_MIN_WIDTH, 200.);
         assert_eq!(super::SIDEBAR_MAX_WIDTH, 244.);
-        assert_eq!(super::SIDEBAR_RAIL_WIDTH, 72.);
         assert_eq!(super::DOC_WIDTH_STANDARD, 720.);
         assert_eq!(super::HEADER_HEIGHT, 40.);
         assert_eq!(super::HEADER_ACTION_SIZE, 32.);
@@ -5732,11 +5701,6 @@ mod view_tests {
         assert_eq!(super::document_text_left(1200., 720., super::SPACE_12), 262.);
         // Narrower than the column: only the inset and lane remain.
         assert_eq!(super::document_text_left(768., 720., super::SPACE_12), 92.);
-        // Medium shell: 24pt inset with the 72pt rail already subtracted.
-        assert_eq!(super::document_text_left(900., 720., super::SPACE_6), 112.);
-        // Drawer shell: 16pt inset and no rail lane shift beyond the 44pt handle lane.
-        assert_eq!(super::document_text_left(600., 720., super::SPACE_4), 60.);
-
         let scratch = quire_core::testing::ScratchDir::new("gpui-shell-scale");
         let db = scratch.path().join("quire.db");
         let (workspace, window) = mounted_workspace_at(cx, &db, false);
@@ -5792,86 +5756,50 @@ mod view_tests {
         );
     }
 
-    /// Breakpoints are on the window's effective width, not the screen.
-    #[test]
-    fn the_shell_breakpoints_follow_the_available_width() {
-        use super::{ShellMode, shell_mode_for_width};
-        assert_eq!(shell_mode_for_width(320.), ShellMode::Drawer);
-        assert_eq!(shell_mode_for_width(640.), ShellMode::Drawer);
-        assert_eq!(shell_mode_for_width(641.), ShellMode::Rail);
-        assert_eq!(shell_mode_for_width(1007.), ShellMode::Rail);
-        assert_eq!(shell_mode_for_width(1008.), ShellMode::Wide);
-        assert_eq!(shell_mode_for_width(1920.), ShellMode::Wide);
-    }
-
-    /// The three shell layouts reflow with the window, keeping the icon rail
-    /// (not a stretched sidebar or a vanished content area) in the middle and
-    /// the drawer out of the content's width at the bottom. The caption strip
-    /// stays 46×32×3 in the corner throughout.
+    /// A windowed app keeps the normal labelled sidebar at every width; it
+    /// must not collapse into an icon-only rail or an overlay drawer just
+    /// because the window is narrow.
     #[gpui::test]
-    fn the_shell_reflows_across_breakpoints(cx: &mut TestAppContext) {
-        let scratch = quire_core::testing::ScratchDir::new("gpui-shell-breakpoints");
+    fn the_windowed_shell_keeps_the_full_sidebar(cx: &mut TestAppContext) {
+        let scratch = quire_core::testing::ScratchDir::new("gpui-shell-windowed-sidebar");
         let db = scratch.path().join("quire.db");
         let (_workspace, window) = mounted_workspace_at(cx, &db, false);
         window.run_until_parked();
-
-        // Wide (≥1008): labelled sidebar in the 200–244 range beside the
-        // centred reading column.
-        window.simulate_resize(size(px(1280.), px(800.)));
-        window.run_until_parked();
-        let wide_sidebar = required_bounds(window, "sidebar-panel");
-        assert_eq!(f32::from(wide_sidebar.size.width), 240.);
-        let wide_bar = required_bounds(window, "content-navigation");
-        assert_eq!(
-            wide_bar.origin.x,
-            wide_sidebar.origin.x + wide_sidebar.size.width,
-            "the wide shell lets the sidebar take its lane, the content takes the rest"
-        );
-
-        // Medium (641–1007): the sidebar folds to the 72pt icon rail; the
-        // icons stay on the same inset and the content keeps the remaining
-        // width instead of being squeezed to a stripe.
-        window.simulate_resize(size(px(900.), px(700.)));
-        window.run_until_parked();
-        let rail = required_bounds(window, "sidebar-panel");
-        assert_eq!(f32::from(rail.size.width), 72., "the sidebar collapses to a 72pt icon rail");
-        let rail_notes = required_bounds(window, "sidebar-organizer-notes");
-        assert_eq!(
-            f32::from(rail_notes.origin.x - rail.origin.x),
-            12.,
-            "the nav icon keeps its 12pt inset when the labels fold"
-        );
-        let bar = required_bounds(window, "content-navigation");
-        assert_eq!(bar.origin.x, px(72.) + rail.origin.x);
-        assert_eq!(
-            f32::from(bar.size.width),
-            900. - 72.,
-            "the content gets every pixel the rail does not use"
-        );
-        let rail_caption = required_bounds(window, "window-caption-strip");
-        assert_eq!(rail_caption.size, size(px(163.), px(32.)));
-
-        // Drawer (≤640): the content is one full-width column and the sidebar
-        // floats over it instead of taking layout space from it.
-        window.simulate_resize(size(px(600.), px(640.)));
-        window.run_until_parked();
-        let drawer_bar = required_bounds(window, "content-navigation");
-        assert_eq!(drawer_bar.origin.x, px(0.), "the drawer does not push the content");
-        assert_eq!(
-            f32::from(drawer_bar.size.width),
-            600.,
-            "the narrow shell is a single full-width column"
-        );
-        let drawer = required_bounds(window, "sidebar-panel");
-        assert_eq!(f32::from(drawer.size.width), 240., "the drawer keeps the full sidebar width");
-        assert_eq!(drawer.origin.x, px(0.), "the drawer slides in from the left edge");
-        let drawer_caption = required_bounds(window, "window-caption-strip");
-        assert_eq!(drawer_caption.size, size(px(163.), px(32.)));
-        assert_eq!(
-            drawer_caption.origin.x + drawer_caption.size.width,
-            px(600.),
-            "the caption strip stays pinned to the corner at every breakpoint"
-        );
+        for (width, height) in [(1280., 800.), (900., 700.), (720., 520.), (600., 500.)] {
+            window.simulate_resize(size(px(width), px(height)));
+            window.run_until_parked();
+            let sidebar = required_bounds(window, "sidebar-panel");
+            assert_eq!(
+                f32::from(sidebar.size.width),
+                240.,
+                "the labelled sidebar stays 240pt wide at {width}×{height}"
+            );
+            let bar = required_bounds(window, "content-navigation");
+            assert_eq!(
+                bar.origin.x,
+                sidebar.origin.x + sidebar.size.width,
+                "the content starts right of the full sidebar at {width}×{height}"
+            );
+            assert_eq!(
+                f32::from(bar.size.width),
+                width - 240.,
+                "the content takes the remaining width at {width}×{height}"
+            );
+            let notes = required_bounds(window, "sidebar-organizer-notes");
+            assert_eq!(
+                f32::from(notes.size.width),
+                240. - 24.,
+                "the labelled rows span the sidebar's inner width"
+            );
+            assert!(
+                window.debug_bounds("workspace-root-drop-target").is_some(),
+                "the page-tree group label stays in the sidebar"
+            );
+            assert!(
+                window.debug_bounds("sidebar-resize-handle").is_some(),
+                "the sidebar resize handle stays available"
+            );
+        }
     }
 
     #[gpui::test]
@@ -33663,33 +33591,22 @@ impl Render for Workspace {
         let sidebar_transition = self.sidebar_transition;
         let p = self.palette.clone();
         let maximized = window.is_maximized();
-        // Effective width drives the responsive shell: DPI-independent and
-        // independent of the app zoom (the layout itself is zoomed). 641/1008
-        // are the Microsoft navigation breakpoints, not screen sizes.
+        // Effective width (DPI-independent, app-zoom independent) is still
+        // used to put the title-bar route on the reading column's text edge.
         let effective_window_width =
             f32::from(window.bounds().size.width) / quire_gpui::ui_scale::get();
-        let shell_mode = shell_mode_for_width(effective_window_width);
-        let rail_mode = shell_mode == ShellMode::Rail;
-        let drawer_mode = shell_mode == ShellMode::Drawer;
         let sidebar_drag_width = self
             .sidebar_width
             .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
-        // Width the sidebar takes from the content row. The drawer overlays
-        // the content instead of pushing it, so it reserves nothing.
+        // The sidebar is always the normal labelled sidebar: windowed mode
+        // does not swap it for an icon-only rail or a drawer. Only its own
+        // open/closed state decides whether it takes a lane.
         let sidebar_lane = if self.sidebar_open {
-            match shell_mode {
-                ShellMode::Wide => sidebar_drag_width,
-                ShellMode::Rail => SIDEBAR_RAIL_WIDTH,
-                ShellMode::Drawer => 0.,
-            }
+            sidebar_drag_width
         } else {
             0.
         };
-        let content_side_padding = match shell_mode {
-            ShellMode::Wide => SPACE_12,
-            ShellMode::Rail => SPACE_6,
-            ShellMode::Drawer => SPACE_4,
-        };
+        let content_side_padding = SPACE_12;
         let can_go_back = self
             .navigation_history
             .peek_back(self.current_navigation_stop(), &self.session.pages)
@@ -40309,10 +40226,7 @@ impl Render for Workspace {
                             .id("sidebar-panel")
                             .debug_selector(|| "sidebar-panel".to_owned())
                             .relative()
-                            .w(px(match shell_mode {
-                                ShellMode::Rail => SIDEBAR_RAIL_WIDTH,
-                                _ => sidebar_drag_width,
-                            }))
+                            .w(px(sidebar_drag_width))
                             .flex_shrink_0()
                             .h_full()
                             .overflow_hidden()
@@ -40336,14 +40250,10 @@ impl Render for Workspace {
                                     .window_control_area(WindowControlArea::Drag)
                                     // ZCode's left rail top row: the app mark,
                                     // the history arrows, then the sidebar
-                                    // toggle on the right. In the medium
-                                    // breakpoint the rail keeps only the
-                                    // toggle; the rest folds with the labels.
-                                    .when(!rail_mode, |header| {
-                                        header
-                                            .child(
-                                                div()
-                                                    .size(px(SPACE_6))
+                                    // toggle on the right.
+                                        .child(
+                                            div()
+                                                .size(px(SPACE_6))
                                             .rounded(px(SPACE_2))
                                             .bg(Palette::color(&p.fg).opacity(0.92))
                                             .flex()
@@ -40426,7 +40336,6 @@ impl Render for Workspace {
                                                     ),
                                                 ),
                                             )
-                                    })
                                     .child(
                                         chrome_button(
                                             "sidebar-toggle",
@@ -40504,7 +40413,7 @@ impl Render for Workspace {
                                                 px(16.),
                                             )),
                                     )
-                                    .when(!rail_mode, |row| row.child(div().child("笔记"))),
+                                    .child(div().child("笔记")),
                             )
                             .child(
                                 div()
@@ -40555,7 +40464,7 @@ impl Render for Workspace {
                                                 px(16.),
                                             )),
                                     )
-                                    .when(!rail_mode, |row| row.child(div().child("任务"))),
+                                    .child(div().child("任务")),
                             )
                             .child(
                                 div()
@@ -40566,7 +40475,7 @@ impl Render for Workspace {
                                     .flex()
                                     .flex_col()
                                     .overflow_y_scroll()
-                                    .when(!rail_mode && !favorite_rows.is_empty(), |list| {
+                                    .when(!favorite_rows.is_empty(), |list| {
                                         list.child(
                                             div()
                                                 .flex()
@@ -40619,7 +40528,7 @@ impl Render for Workspace {
                                                 ),
                                         )
                                     })
-                                    .when(!rail_mode && !recent_rows.is_empty(), |list| {
+                                    .when(!recent_rows.is_empty(), |list| {
                                         list.child(
                                             div()
                                                 .flex()
@@ -40708,7 +40617,7 @@ impl Render for Workspace {
                                                         px(16.),
                                                     )),
                                             )
-                                            .when(!rail_mode, |row| row.child(div().child("搜索")))
+                                            .child(div().child("搜索"))
                                             .child(div().flex_1()),
                                     )
                                     // Page tree section header (non-clickable)
@@ -40747,14 +40656,12 @@ impl Render for Workspace {
                                             .child("工作区")
                                             // `hidden` must come after `.flex()` or it
                                             // would be overridden by it.
-                                            .when(rail_mode, |header| header.hidden()),
                                     )
                                     .child(
                                         div()
                                             .flex()
                                             .flex_col()
                                             .gap(px(SPACE_2))
-                                            .when(rail_mode, |rows| rows.hidden())
                                             .children(page_rows),
                                     ),
                             )
@@ -40805,13 +40712,12 @@ impl Render for Workspace {
                                                 px(16.),
                                             )),
                                     )
-                                    .when(!rail_mode, |row| row.child(div().child("设置"))),
+                                    .child(div().child("设置")),
                             )
                             .child(
                                 div()
                                     .id("sidebar-resize-handle")
                                     .debug_selector(|| "sidebar-resize-handle".to_owned())
-                                    .when(rail_mode || drawer_mode, |handle| handle.hidden())
                                     .absolute()
                                     .top_0()
                                     .right_0()
@@ -40833,47 +40739,12 @@ impl Render for Workspace {
                                         }),
                                     ),
                             );
-                if drawer_mode {
-                    // ≤640: the content owns the full width and the sidebar
-                    // floats over it as a drawer (no layout space taken).
-                    workspace_row.child(content_column).child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .bottom_0()
-                            .shadow(popover_shadow(&p))
-                            .occlude()
-                            .child(sidebar),
-                    )
-                } else if rail_mode {
-                    // 641–1007: the icon rail keeps its lane, the content
-                    // gets everything else. The collapsed state animates
-                    // against the rail width (not the saved full width).
-                    if let Some((key, _, _, _)) = sidebar_transition {
-                        let (from, to) = if self.sidebar_open {
-                            (0., SIDEBAR_RAIL_WIDTH)
-                        } else {
-                            (SIDEBAR_RAIL_WIDTH, 0.)
-                        };
-                        workspace_row
-                            .child(sidebar.with_animation(
-                                ("sidebar-rail", key),
-                                Animation::new(MOTION_DURATION),
-                                move |sidebar, progress| {
-                                    sidebar.w(px(from + (to - from) * progress))
-                                },
-                            ))
-                            .child(content_column)
-                    } else {
-                        workspace_row.child(sidebar).child(content_column)
-                    }
-                } else if let Some((key, from, to, _)) = sidebar_transition {
+                if let Some((key, from, to, _)) = sidebar_transition {
                     workspace_row
                         .child(sidebar.with_animation(
                             ("sidebar-panel", key),
                             Animation::new(MOTION_DURATION),
-                        move |sidebar, progress| sidebar.w(px(from + (to - from) * progress)),
+                            move |sidebar, progress| sidebar.w(px(from + (to - from) * progress)),
                         ))
                         .child(content_column)
                 } else {
