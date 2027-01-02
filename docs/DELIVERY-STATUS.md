@@ -2354,3 +2354,16 @@
 - 实现（`src/view.rs`、`build.rs`）：删除 `settings_tab`、横向标签页和主题卡片网格，新增分组/行/开关/按钮/下拉/说明/日志行共享构件。内容列最大 760pt 居中，分「外观、启动与快捷操作、局域网同步、MCP、键盘快捷键、数据与备份、关于」七组；主题改为右对齐下拉浮层（当前主题勾选、点击外部或再次点触发器关闭、选中后保持在设置页），缩放保留步进与复位；搜索过滤到行级并显示无结果空状态。原开关、热键、同步设备/日志、MCP 配置/日志、备份、清理附件全部保留并沿用原 debug id。设置页拆到独立方法与按组闭包以限制 debug 栈帧，Windows 构建通过 `build.rs` 为二进制预留 8MB 主线程栈，修复打开设置页时的 debug 栈溢出。
 - 验证：`cargo fmt --all -- --check`、`cargo check --offline --all-targets`、`git diff --check` 通过；新增 `settings_uses_grouped_cards_with_right_aligned_controls` 与 `theme_dropdown_stays_open_long_enough_to_pick_a_palette`，`settings_` 3 项与 `theme_dropdown` 1 项全过。bin 全量 195 项中 190 过，4 项非设置失败经隔离复跑通过，仍有一项既有 `the_rail_handle_survives_the_drag_it_started`；lib 全量 84 项通过（含修正画板 squircle 测试的对角线距离断言）。隔离新库 debug 真窗 1280×800 实拍暗色/亮色主题、下拉浮层、同步与 MCP 分组，并加高隔离预览检查中段分组；真实滚轮未执行。未访问真实用户库。
 - 交付：功能提交 `904f295`、发布提交 `fa0c77a` 已推送到 `origin/main`；Release 0.1.100（`cargo build --release --locked`）通过 PerMonitorV2 manifest 检查，`ProductVersion=0.1.100`，SHA-256 `AB446362D86A3E9B978C10F5E718B4C85577818F65D2EEBDB00103571412D821`。已复制到 `C:\workshop\quire-gpui-0.1.100\quire-gpui-0.1.100.exe`，快捷方式和 HKCU Run 指向新版；启动后旧 0.1.99 退出，0.1.100 进程（PID 48788）窗口正常。
+
+## 2027-01-02：画板右键菜单与工具栏收敛（未发布）
+
+- 用户要求：GPUI 画板需要右键菜单，部分选中项操作可以移植到右键菜单，不必在页面上常显。
+- 实现（`src/view.rs`）：工具栏只保留画布/大纲切换与新建节点按钮；节点菜单包含打开页面、重命名、绑定/更换绑定页面、三种形状、开始/连接到/取消连线、删除节点；边菜单包含虚线、箭头、删除连线；空白画布菜单包含新建节点…与视图切换；大纲节点行与空白区同样可右键。支持方向键、Enter/Space、Esc、点击外部关闭与焦点恢复，锁定页编辑项置灰；菜单面板 `occlude()` 阻止点击穿透到底层画板。
+- 验证：`cargo check --offline --all-targets`、`cargo fmt --all -- --check`、`git diff --check` 通过；`board` 过滤 14/14 通过（新增 `board_right_click_menus_own_the_selection_actions`）；全量 bin 196 项中 192 过，3 项既有 `ui_scale`/坐标点击波动经单测复跑通过，余既有 `the_rail_handle_survives_the_drag_it_started` 失败。未做真实窗口验收；未提交、未推送、未发布。
+
+## 2027-01-02：共享菜单几何收敛、圆角嵌套与图标统一（未发布）
+
+- 用户要求：检查整个 GPUI 应用的菜单，核实另一 AI 对“浮动卡片感、右侧大片留白、圆角不嵌套、缩进不咬合、图标轻重不一”的反馈；可自行取舍，不必完全照搬。
+- 实现（`src/view.rs`）：共享菜单回到 Quiet 当前规格——面板 10pt 圆角 / 4pt 内距 / 行 32pt 高 / 行圆角 8 / 行内距 8 / 14-20 字 / 16pt 图标 / 0.5pt 规则上下 4 且与图标列对齐；面板去掉 1pt 边框，改 0.5pt ring + 柔影。宽度：短菜单/块菜单/页面右键/颜色/排序/任务清单/固定栏/画板 176pt，文档主菜单 224pt，复制导出短子菜单 176pt，页面设置/视图 288pt。普通操作行不再预留勾选槽；菜单内所有勾选统一为 16pt 前景色图标（任务清单颜色与设置主题不再用文本 ✓），清单颜色/块颜色圆点统一 14pt 圆（背景色带描边），整理器任务相关前导图标改 `todo`；设置主题下拉复用共享菜单面板/行。未采用“按最长项测量自适应宽度”，理由见 DIFFERENCES。
+- 验证：`cargo check --offline --all-targets` 通过（无新增警告）；`cargo fmt --all -- --check` 通过；`menu` 过滤 14/14 通过；bin 串行 196 项中 195 过，唯一失败为既有 `the_rail_handle_survives_the_drag_it_started`；并行全量的 7 项失败为既有 `ui_scale`/同步端口竞争，菜单子集单跑全过。未做真实窗口截图/鼠标验收，未访问真实用户库；未提交、未推送、未发布。
+- 遗留：数据库单元格的旧内联下拉（choice/relation/files/timeline/filter/format）仍是 11px、`min_w 132–180`、`p5/gap2/r6`、文本 `☑/□` 的另一套样式，未纳入共享菜单。

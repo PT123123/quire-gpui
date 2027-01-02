@@ -335,3 +335,18 @@ P5 整理区已新增笔记/任务 JSON 指令面板和行菜单；链接编辑�
 - 用户要求：GPUI 设置页采用主流桌面应用「系统设置」的分组列表：内容区垂直滚动，每个分组是圆角容器，行内左侧标题与一行说明、右侧控件；不要设置侧边栏、横向标签页或色块网格式主题卡片，整体安静克制。
 - 改动（`src/view.rs`）：移除 `settings_tab`、设置页签行与主题卡片网格，新增 `settings_group` / `settings_row` / `settings_switch` / `settings_button` / `settings_select` / `settings_note` 等共享构件。设置页改为 760pt 居中单列，按「外观、启动与快捷操作、局域网同步、MCP、键盘快捷键、数据与备份、关于」分组；主题改为带锚点浮层和选中勾的下拉，选择后留在设置页；搜索只过滤分组内的行，无结果显示空状态。原缩放、热键、局域网共享、同步设备/日志、MCP 配置/日志、备份与附件清理行为全部保留。设置页拆到独立方法并按组限定栈帧，`build.rs` 为 Windows GUI 二进制预留 8MB 主线程栈，避免 debug 下打开设置溢出默认 1MB 栈。
 - 验证：`cargo fmt --all -- --check`、`cargo check --offline --all-targets`、`git diff --check` 通过；`settings_` 3 项与 `theme_dropdown` 1 项通过；bin 全量 195 项中 190 过，4 项非设置波动在隔离复跑通过，唯一未过为既有 `the_rail_handle_survives_the_drag_it_started`；lib 全量 84 项通过（含修正画板 squircle 测试的对角线距离断言）。隔离 `%TEMP%` 新库 debug 真窗 1280×800 实拍暗/亮主题、主题下拉、同步与 MCP 分组；真实滚轮未执行，未访问真实用户库。已提交为 `904f295`，随 `fa0c77a` 发布 0.1.100 并推送。
+
+### 当前执行记录（2027-01-02，画板右键菜单与工具栏收敛）
+
+- 用户反馈：GPUI 画板需要右键菜单；部分依赖当前选中项的操作可以收进菜单，不必常驻页面工具栏。
+- 改动（`src/view.rs`）：画板工具栏只保留“画布/大纲”切换与“新建节点”；节点右键菜单提供打开页面（仅已绑定页面）、重命名、绑定/更换绑定页面、方形/圆形/菱形（当前形状带勾）、从此节点开始连线/连接到此节点/取消连线、删除节点；边右键菜单提供虚线、箭头（独立勾选）与删除连线；空白画布右键菜单提供新建节点…与画布/大纲视图切换；大纲节点行和空白大纲区同样支持右键。菜单以 `on_mouse_down_out` 点击外部关闭、Esc 分层关闭并恢复原焦点，方向键只停在可用项，Enter/Space 执行；锁定页的编辑项置灰禁用。菜单面板使用 `occlude()`，避免菜单行点击穿透到底层画板的鼠标处理（例如点击“连接到此节点”时底层画布先消费已武装的连线源）。
+- 测试：更新 `a_board_picker_creates_a_node_page_and_rebinds_without_losing_edges`、`the_board_renders_fixed_nodes_and_persists_links` 改走右键菜单；新增 `board_right_click_menus_own_the_selection_actions` 覆盖精简后的工具栏、空白画布菜单、画布↔大纲切换、连线起点与目标、键盘重命名、节点删除、Escape 关闭。`board` 过滤 14/14 通过。
+- 验证：`cargo check --offline --all-targets`、`cargo fmt --all -- --check`、`git diff --check` 通过；全量 bin 196 项中 192 过、4 失败：3 项既有全局 `ui_scale`/坐标点击波动（`the_content_navigation_bar_follows_the_ui_scale`、`the_notes_search_is_a_toggle_that_survives_clicking_a_result`、`the_content_navigation_arrows_walk_the_page_history`）单独复跑均通过，另 1 项为既有 `the_rail_handle_survives_the_drag_it_started`。未做真实窗口截图验收，未访问真实用户库；未提交、未推送、未发布。
+
+### 当前执行记录（2027-01-02，全应用共享菜单几何/圆角/图标统一）
+
+- 用户反馈：点击 GPUI 版本的菜单（笔记/任务等多项菜单）后觉得 UI 有问题；另一 AI 指出面板偏宽、右侧大片留白、圆角不嵌套、缩进不咬合、图标轻重不一，要求排查整个应用的菜单。答复中需要说明哪些成立、哪些按本项目目标取舍。
+- 核对：读取 `quire-gpui/src/view.rs` 的 `menu_panel/menu_row/menu_glyph/menu_rule` 与各弹层，对照 Quiet.md 当前 `src/design/menu.rs` 与 `src/design/mod.rs`（`R=12 → menu_r=10`、`menu_pad=4`、`menu_row_h=32`、`menu_row_r=8`、`menu_row_px=8`、`rule_inset=12`、`menu_w` 档位 224/256/288）：GPUI 当时为 panel padding 8 / row padding 12 / 面板与行都 8 圆角 / 规则 16.5 / 面板 1pt 边框，且短菜单沿用 224/256；确认“圆角不嵌套、缩进不一致、右侧留白偏大、勾选与色点用文本”等成立。Quiet 的宽度是设计上按档位固定、不按内容自适应，这一条采取“收窄固定档位”而不是逐项测量。
+- 改动（`src/view.rs`）：`MENU_WIDTH 256→224`、`MENU_WIDTH_SM 224→176`、`DOC_SHORT_SUBMENU_WIDTH 224→176`、`MENU_PANEL_PADDING 8→4`、`MENU_ROW_PADDING 12→8`、`MENU_RADIUS 8→10`、新增 `MENU_ROW_RADIUS=8`/`MENU_RULE_INSET=8`、`MENU_RULE_HEIGHT 16.5→8.5`；`menu_shadow` 增加 0.5pt 主题 ring 并移除面板 1pt 边框；`menu_row` 用行圆角 8，`menu_submenu_row` 箭头 16pt，`menu_action_row` 的勾选参数改为 `Option<bool>`（普通操作行不再预留勾选槽）；块菜单/块颜色/页面右键改 176，文档主菜单 224，子菜单 288/176；任务/清单/设置主题菜单的文本 `✓` 改共享勾选图标，清单/块颜色圆点统一 14pt 圆（背景色带描边），设置主题菜单复用 `menu_panel/menu_row`；组织器“转为任务/标记完成/完成所选任务/批量转任务”前导图标改 `todo`；菜单测试常量与宽度断言同步更新，`menu_metrics…` 增加 ring 断言。
+- 验证：`cargo check --offline --all-targets` 通过（仅剩 3 个既有警告，另修掉本轮一个 `debug_selector` 多余花括号）；`cargo fmt --all` 与 `cargo fmt --all -- --check` 通过；`menu` 过滤 14/14 通过；bin 串行全量 196 项 195 过、唯一失败为既有 `the_rail_handle_survives_the_drag_it_started`；并行全量 7 项失败为既有 `ui_scale`/同步端口竞争（菜单子集单跑全过）。未做真实窗口截图/鼠标验收；未提交、未推送、未发布。
+- 遗留：数据库单元格的旧内联下拉（`db-choice`/`db-relation`/`db-files`/`db-timeline`/筛选与格式配置）仍是 11px、`min_w 132–180`、`p5/gap2/r6`、文本 `☑/□` 的另一套样式，不在共享菜单体系内，未改；搜索/命令面板/版本历史/设置页是浮层或对话框，未纳入本次菜单。

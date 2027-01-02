@@ -108,6 +108,37 @@ fn next_menu_selection(current: usize, item_count: usize, key: &str) -> Option<u
     })
 }
 
+/// Move keyboard selection only between enabled rows of the board menu. A
+/// locked board keeps its rows visible (dimmed) so the menu still explains
+/// what is available, but arrows must never stop on an action that can only
+/// no-op.
+fn next_enabled_board_menu_selection(
+    current: usize,
+    items: &[BoardContextItem],
+    key: &str,
+) -> Option<usize> {
+    let enabled = items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| (!item.disabled).then_some(index))
+        .collect::<Vec<_>>();
+    if enabled.is_empty() {
+        return None;
+    }
+    let position = enabled.iter().position(|index| *index == current);
+    Some(match key {
+        "up" => match position {
+            None | Some(0) => *enabled.last()?,
+            Some(position) => enabled[position - 1],
+        },
+        "down" => match position {
+            None => enabled[0],
+            Some(position) => enabled[(position + 1) % enabled.len()],
+        },
+        _ => return None,
+    })
+}
+
 fn next_search_selection(current: usize, item_count: usize, direction: i32) -> Option<usize> {
     if item_count == 0 {
         return None;
@@ -980,18 +1011,26 @@ fn board_shape_label(shape: BoardShape) -> &'static str {
     }
 }
 
-// Shared popover geometry from the spacing scale: 256/224 wide surfaces,
-// 32pt rows at 14/20 typography, 12pt horizontal padding, 8pt corner on both
-// rows and surface, 8pt panel padding, and 8pt above/below every rule.
-const MENU_WIDTH: f32 = 256.;
-const MENU_WIDTH_SM: f32 = 224.;
+// Shared popover geometry follows Quiet.md's current menu: a 10pt surface,
+// 4pt of panel padding, 32pt rows whose highlight is inset 4pt and whose own
+// horizontal padding is 8pt, 14/20 type, a 16pt glyph column, and a 0.5pt
+// rule inset to the glyph edge. The compact row/context tier is 176pt and the
+// document tier 224pt: short five- or six-row menus keep the silhouette of a
+// list instead of stretching into a landscape card, while long labels still
+// have a row width that fits their text. The 176pt width still holds the
+// longest board row (8 CJK characters) with air on both sides.
+const MENU_WIDTH: f32 = 224.;
+const MENU_WIDTH_SM: f32 = 176.;
 const MENU_ROW_HEIGHT: f32 = 32.;
-const MENU_ROW_PADDING: f32 = SPACE_3;
-const MENU_PANEL_PADDING: f32 = SPACE_2;
-const MENU_RADIUS: f32 = SPACE_2;
+const MENU_ROW_PADDING: f32 = SPACE_2;
+const MENU_PANEL_PADDING: f32 = SPACE_1;
+const MENU_RADIUS: f32 = 10.;
+const MENU_ROW_RADIUS: f32 = SPACE_2;
+/// Air between the panel edge and a rule: 4pt panel padding + 8pt.
+const MENU_RULE_INSET: f32 = SPACE_2;
 const MENU_GAP: f32 = 0.;
-/// 0.5pt hairline with 8pt of air above and below it.
-const MENU_RULE_HEIGHT: f32 = 0.5 + SPACE_2 * 2.;
+/// 0.5pt hairline with 4pt of air above and below it.
+const MENU_RULE_HEIGHT: f32 = 0.5 + SPACE_1 * 2.;
 /// The content header: a 40pt drag area with 32pt ghost actions and a 16pt
 /// left inset. It carries no bottom rule. The caption strip is separate
 /// system chrome and is reserved in raw pixels (see the caption constants).
@@ -1013,9 +1052,9 @@ const CAPTION_DIVIDER_HEIGHT: f32 = 16.;
 const CAPTION_DIVIDER_GAP: f32 = SPACE_3;
 const WINDOW_CONTROLS_WIDTH: f32 = CAPTION_BUTTON_WIDTH * 3. + 1. + CAPTION_DIVIDER_GAP * 2.;
 /// Submenus of the document menu are the roomy 288pt popovers; the short
-/// copy/export lists keep the 224pt row-menu width.
+/// copy/export lists keep the compact 176pt row-menu width.
 const DOC_SUBMENU_WIDTH: f32 = 288.;
-const DOC_SHORT_SUBMENU_WIDTH: f32 = 224.;
+const DOC_SHORT_SUBMENU_WIDTH: f32 = 176.;
 const DOC_MENU_SUB_OFFSET: f32 = 4.;
 /// Document widths behind the page-setup cards. `full_width` remains the
 /// core-owned field; the intermediate width is a shell-local preference, so a
@@ -1172,10 +1211,33 @@ fn menu_panel(palette: &Palette) -> Div {
         .flex_col()
         .gap(px(MENU_GAP))
         .rounded(px(MENU_RADIUS))
-        .border_1()
-        .border_color(Palette::color(&palette.border))
         .bg(Palette::color(&palette.elevated))
-        .shadow(popover_shadow(palette))
+        .shadow(menu_shadow(palette))
+}
+
+/// Quiet's popover surface has no separate 1pt border: a half-point ring is
+/// the first shadow, over the soft drop. Keeping the ring out of the layout
+/// lets the rounded surface and its inset rows share one clean outer edge.
+fn menu_shadow(palette: &Palette) -> Vec<BoxShadow> {
+    let ink = Palette::color("#000000");
+    let ring = if palette.light {
+        BoxShadow {
+            color: ink.opacity(0.08),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(0.5),
+        }
+    } else {
+        BoxShadow {
+            color: Palette::color("#ffffff").opacity(0.14),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(0.5),
+        }
+    };
+    let mut shadows = vec![ring];
+    shadows.extend(popover_shadow(palette));
+    shadows
 }
 
 /// Height of a fully visible menu, including the panel padding and every
@@ -1420,7 +1482,7 @@ fn menu_row(selected: bool, danger: bool, palette: &Palette) -> Div {
         .flex()
         .items_center()
         .gap(px(SPACE_2))
-        .rounded(px(MENU_RADIUS))
+        .rounded(px(MENU_ROW_RADIUS))
         .cursor_pointer()
         .text_size(px(14.))
         .line_height(px(20.))
@@ -1440,18 +1502,21 @@ fn menu_glyph(name: &str, danger: bool, palette: &Palette) -> gpui::Svg {
     crate::icons::icon(name, 16., ink)
 }
 
-/// A single-action menu row with an optional trailing check. The label
-/// takes the remaining width and ellipses, so a check can never be pushed
-/// outside a 224/256pt popup however long the page or filter name is.
+/// A single-action menu row. `Some(checked)` marks a choice row: the 16pt
+/// trailing slot is reserved whether the check is on or off, so the set of
+/// choices keeps one right-aligned check column. `None` is a plain action and
+/// carries no trailing slot, so the label can use the whole row. The label
+/// takes the remaining width and ellipses, so a long page or filter name can
+/// never push a check outside the popup.
 fn menu_action_row(
     id: &'static str,
     glyph: &str,
     label: impl Into<SharedString>,
-    checked: bool,
+    checked: Option<bool>,
     palette: &Palette,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
-    menu_row(false, false, palette)
+    let row = menu_row(false, false, palette)
         .id(id)
         .debug_selector(move || id.to_owned())
         .child(menu_glyph(glyph, false, palette))
@@ -1463,8 +1528,9 @@ fn menu_action_row(
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .child(label),
-        )
-        .child(
+        );
+    match checked {
+        Some(on) => row.child(
             div()
                 .w(px(16.))
                 .h(px(16.))
@@ -1472,14 +1538,16 @@ fn menu_action_row(
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(checked, |slot| {
+                .when(on, |slot| {
                     slot.child(crate::icons::icon(
                         "todo-check",
                         16.,
                         Palette::color(&palette.fg),
                     ))
                 }),
-        )
+        ),
+        None => row,
+    }
 }
 
 /// A row that opens a submenu. The trailing chevron sits in the same 16pt
@@ -1509,8 +1577,8 @@ fn menu_submenu_row(
         )
         .child(crate::icons::icon(
             "chevron-right",
-            14.,
-            Palette::color(&palette.fg).opacity(0.45),
+            16.,
+            Palette::color(&palette.fg).opacity(0.72),
         ))
 }
 
@@ -1621,8 +1689,8 @@ fn elevated_for_page_card(palette: &Palette) -> Hsla {
 fn menu_rule(palette: &Palette) -> Div {
     div()
         .h(px(0.5))
-        .mx(px(MENU_ROW_PADDING))
-        .my(px(SPACE_2))
+        .mx(px(MENU_RULE_INSET))
+        .my(px(SPACE_1))
         .bg(Palette::color(&palette.border))
 }
 
@@ -4388,9 +4456,9 @@ mod view_tests {
         });
         window.run_until_parked();
 
-        let bind = window
-            .debug_bounds("board-bind-page")
-            .expect("a selected node exposes 绑定页面");
+        let node = required_bounds(window, static_selector(format!("board-node-{}", first.0.0)));
+        right_click(window, center(node));
+        let bind = required_bounds(window, "board-context-rebind");
         window.simulate_click(center(bind), gpui::Modifiers::none());
         window.run_until_parked();
         assert_eq!(
@@ -5251,9 +5319,8 @@ mod view_tests {
             window.read(|app| workspace.read(app).board_selection.clone()),
             Some(super::BoardSelection::Node(page)) if page == node_a.0
         ));
-        let diamond = window
-            .debug_bounds("board-shape-diamond")
-            .expect("the toolbar exposes the diamond shape");
+        right_click(window, center(bounds_a));
+        let diamond = required_bounds(window, "board-context-shape-diamond");
         window.simulate_click(center(diamond), gpui::Modifiers::none());
         window.run_until_parked();
         let bounds_a = window.debug_bounds(selector_a).expect("diamond node");
@@ -5305,9 +5372,9 @@ mod view_tests {
 
         // A reads as one endpoint and B as the other. The edge starts solid
         // with an arrow and both style tokens can be changed independently.
-        let connect = window
-            .debug_bounds("board-connect")
-            .expect("a selected node enables the connect tool");
+        let connect_source = required_bounds(window, selector_a);
+        right_click(window, center(connect_source));
+        let connect = required_bounds(window, "board-context-connect");
         window.simulate_click(center(connect), gpui::Modifiers::none());
         window.run_until_parked();
         assert_eq!(
@@ -5341,14 +5408,20 @@ mod view_tests {
             "new edges are solid arrows by default"
         );
 
-        let dashed = window
-            .debug_bounds("board-edge-dashed")
-            .expect("selected edges expose their line style");
+        let source_bounds = required_bounds(window, selector_a);
+        let target_bounds = required_bounds(window, selector_b);
+        let source_center = center(source_bounds);
+        let target_center = center(target_bounds);
+        let edge_point = point(
+            (source_center.x + target_center.x) / 2.,
+            (source_center.y + target_center.y) / 2.,
+        );
+        right_click(window, edge_point);
+        let dashed = required_bounds(window, "board-context-edge-dashed");
         window.simulate_click(center(dashed), gpui::Modifiers::none());
         window.run_until_parked();
-        let arrow = window
-            .debug_bounds("board-edge-arrow")
-            .expect("selected edges expose their arrow style");
+        right_click(window, edge_point);
+        let arrow = required_bounds(window, "board-context-edge-arrow");
         window.simulate_click(center(arrow), gpui::Modifiers::none());
         window.run_until_parked();
         let edge = window.read(|app| {
@@ -5398,16 +5471,35 @@ mod view_tests {
             "the style toggles persist in core, not only in settings or memory"
         );
 
-        // Selecting A and using the node action is the same jump the node
-        // text offers. A document page opens as a document, not as a board.
-        let node_a_after_drag = window
-            .debug_bounds(selector_a)
-            .expect("node A after the drag");
-        window.simulate_click(center(node_a_after_drag), gpui::Modifiers::none());
+        // The edge's own context menu can remove only that edge.
+        right_click(window, edge_point);
+        let delete_edge = required_bounds(window, "board-context-delete-edge");
+        window.simulate_click(center(delete_edge), gpui::Modifiers::none());
         window.run_until_parked();
-        let open = window
-            .debug_bounds("board-open-node")
-            .expect("a linked node exposes the page action");
+        let edges_after_delete = window.read(|app| {
+            workspace
+                .read(app)
+                .session
+                .boards
+                .board_for_page(board_page)
+                .expect("board")
+                .edges
+                .len()
+        });
+        assert_eq!(
+            edges_after_delete, 0,
+            "deleting an edge from its context menu keeps both nodes"
+        );
+        assert_eq!(
+            window.read(|app| workspace.read(app).board_selection.clone()),
+            None
+        );
+
+        // Right-clicking A exposes the same jump in its node menu. A document
+        // page opens as a document, not as a board.
+        let node_a_after_drag = required_bounds(window, selector_a);
+        right_click(window, center(node_a_after_drag));
+        let open = required_bounds(window, "board-context-open-page");
         window.simulate_click(center(open), gpui::Modifiers::none());
         window.run_until_parked();
         assert_eq!(
@@ -5440,6 +5532,203 @@ mod view_tests {
             window.read(|app| workspace.read(app).session.page.id),
             node_a,
             "double-clicking a node lands on its page without using the toolbar"
+        );
+    }
+
+    #[gpui::test]
+    fn board_right_click_menus_own_the_selection_actions(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            super::bind_keys(cx);
+        });
+        let scratch = quire_core::testing::ScratchDir::new("gpui-board-context-menu");
+        let db = scratch.path().join("quire.db");
+        let mut session = Session::open(&db).expect("isolated session");
+        let board_page = session.create_board_page(None);
+        let board = session
+            .boards
+            .board_for_page(board_page)
+            .expect("board")
+            .uuid
+            .clone();
+        let first = session
+            .board_add_free_node(&board, "节点一".into(), BoardShape::Rectangle)
+            .expect("first free node");
+        let second = session
+            .board_add_free_node(&board, "节点二".into(), BoardShape::Circle)
+            .expect("second free node");
+        assert!(session.select_page(board_page));
+        session
+            .persistence
+            .force_flush()
+            .expect("board fixture must reach the database");
+        drop(session);
+
+        let (workspace, window) = mounted_workspace_at(cx, &db, false);
+        window.run_until_parked();
+        window.update(|window, app| {
+            workspace.update(app, |this, cx| this.activate_page(board_page, window, cx))
+        });
+        window.run_until_parked();
+
+        // The toolbar keeps navigation and adding only; every action that
+        // depends on what is selected moved to the context menu.
+        assert!(window.debug_bounds("board-add-node").is_some());
+        assert!(window.debug_bounds("board-layout-canvas").is_some());
+        assert!(window.debug_bounds("board-layout-outline").is_some());
+        for removed in [
+            "board-shape-rectangle",
+            "board-shape-circle",
+            "board-shape-diamond",
+            "board-connect",
+            "board-edge-dashed",
+            "board-edge-arrow",
+            "board-open-node",
+            "board-delete",
+            "board-bind-page",
+        ] {
+            assert!(
+                window.debug_bounds(removed).is_none(),
+                "{removed} must be offered by the board context menu instead of the toolbar"
+            );
+        }
+
+        let surface = required_bounds(window, "board-surface");
+        let blank = point(
+            surface.origin.x + surface.size.width - px(90.),
+            surface.origin.y + surface.size.height - px(70.),
+        );
+        let first_bounds =
+            required_bounds(window, static_selector(format!("board-node-{}", first.0)));
+        let second_bounds =
+            required_bounds(window, static_selector(format!("board-node-{}", second.0)));
+
+        // Empty canvas: add-node plus the layout choices, with no node
+        // selection left over from before the click.
+        right_click(window, blank);
+        assert!(window.debug_bounds("board-context-menu").is_some());
+        assert!(window.debug_bounds("board-context-add-node").is_some());
+        assert!(
+            window
+                .debug_bounds("board-context-layout-outline")
+                .is_some()
+        );
+        assert_eq!(
+            window.read(|app| workspace.read(app).board_selection.clone()),
+            None
+        );
+        let add = required_bounds(window, "board-context-add-node");
+        window.simulate_click(center(add), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(window.read(|app| workspace.read(app).board_picker_open));
+        let picker = required_bounds(window, "board-page-picker-overlay");
+        let outside_card = point(picker.origin.x + px(8.), picker.origin.y + px(8.));
+        window.simulate_click(outside_card, gpui::Modifiers::none());
+        window.run_until_parked();
+        assert!(!window.read(|app| workspace.read(app).board_picker_open));
+
+        // The canvas menu's layout rows switch to the outline and back; a
+        // right-click on blank outline space offers the same canvas menu.
+        right_click(window, blank);
+        let outline = required_bounds(window, "board-context-layout-outline");
+        window.simulate_click(center(outline), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).board_layout),
+            super::BoardLayout::Outline
+        );
+        right_click(window, blank);
+        let canvas = required_bounds(window, "board-context-layout-canvas");
+        window.simulate_click(center(canvas), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).board_layout),
+            super::BoardLayout::Canvas
+        );
+
+        // Connect starts from the source node's menu; right-clicking the
+        // target then offers to finish the same connection.
+        right_click(window, center(first_bounds));
+        let connect_start = required_bounds(window, "board-context-connect");
+        window.simulate_click(center(connect_start), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            window.read(|app| workspace.read(app).board_connect_from),
+            Some(first.0)
+        );
+        right_click(window, center(second_bounds));
+        assert_eq!(
+            window.read(|app| workspace.read(app).board_connect_from),
+            Some(first.0),
+            "right-clicking the target must keep the armed source"
+        );
+        let connect_target = required_bounds(window, "board-context-connect");
+        window.simulate_click(center(connect_target), gpui::Modifiers::none());
+        window.run_until_parked();
+        let (edges, connect_from) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.session
+                    .boards
+                    .board_for_page(board_page)
+                    .expect("board")
+                    .edges
+                    .len(),
+                this.board_connect_from,
+            )
+        });
+        assert_eq!(edges, 1);
+        assert_eq!(connect_from, None);
+
+        // Node menu: the first enabled row of a free node is 重命名. Arrow-down
+        // plus Enter must run it through the keyboard handler, not only a click.
+        right_click(window, center(first_bounds));
+        assert_eq!(
+            window.read(|app| workspace.read(app).board_selection.clone()),
+            Some(super::BoardSelection::Node(first.0))
+        );
+        assert!(window.debug_bounds("board-context-rename").is_some());
+        assert!(window.debug_bounds("board-context-open-page").is_none());
+        window.simulate_keystrokes("down enter");
+        window.run_until_parked();
+        assert!(
+            window
+                .read(|app| workspace.read(app).board_text_edit.clone())
+                .is_some_and(|edit| edit.page == first.0),
+            "the keyboard-selected rename row starts inline label editing"
+        );
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        assert!(window.read(|app| workspace.read(app).board_text_edit.is_none()));
+
+        // Delete is a node action now; the remaining node stays.
+        right_click(window, center(second_bounds));
+        let delete = required_bounds(window, "board-context-delete");
+        window.simulate_click(center(delete), gpui::Modifiers::none());
+        window.run_until_parked();
+        let (nodes, selection) = window.read(|app| {
+            let this = workspace.read(app);
+            (
+                this.session
+                    .boards
+                    .board_for_page(board_page)
+                    .expect("board")
+                    .nodes
+                    .len(),
+                this.board_selection.clone(),
+            )
+        });
+        assert_eq!(nodes, 1);
+        assert_eq!(selection, None);
+
+        // Escape dismisses the open canvas menu without touching the board.
+        right_click(window, blank);
+        assert!(window.debug_bounds("board-context-menu").is_some());
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        assert!(
+            window.read(|app| workspace.read(app).board_context_menu.is_none()),
+            "Escape dismisses the canvas context menu"
         );
     }
 
@@ -6996,15 +7285,25 @@ mod view_tests {
 
     #[test]
     fn menu_metrics_follow_the_spacing_scale() {
-        assert_eq!(super::MENU_WIDTH, 256.);
-        assert_eq!(super::MENU_WIDTH_SM, 224.);
+        assert_eq!(super::MENU_WIDTH, 224.);
+        assert_eq!(super::MENU_WIDTH_SM, 176.);
         assert_eq!(super::MENU_ROW_HEIGHT, 32.);
-        assert_eq!(super::MENU_PANEL_PADDING, 8.);
-        assert_eq!(super::MENU_ROW_PADDING, 12.);
-        assert_eq!(super::MENU_RADIUS, 8.);
+        assert_eq!(super::MENU_PANEL_PADDING, 4.);
+        assert_eq!(super::MENU_ROW_PADDING, 8.);
+        assert_eq!(super::MENU_RADIUS, 10.);
+        assert_eq!(super::MENU_ROW_RADIUS, 8.);
+        assert_eq!(super::MENU_RULE_INSET, 8.);
         assert_eq!(super::MENU_GAP, 0.);
-        assert_eq!(super::MENU_RULE_HEIGHT, 16.5);
-        assert_eq!(super::menu_height(4, 1), 160.5);
+        assert_eq!(super::MENU_RULE_HEIGHT, 8.5);
+        assert_eq!(super::menu_height(4, 1), 144.5);
+        let shadows = super::menu_shadow(&super::Palette::load("midnight"));
+        assert_eq!(
+            shadows.len(),
+            3,
+            "the menu draws a half-point ring over the drop and its contact shadow"
+        );
+        assert_eq!(shadows[0].blur_radius, px(0.));
+        assert_eq!(shadows[0].spread_radius, px(0.5));
         let dark = super::popover_shadow(&super::Palette::load("midnight"));
         assert_eq!(
             dark.len(),
@@ -7200,8 +7499,8 @@ mod view_tests {
         );
         let menu = required_bounds(window, "block-context-menu-overlay");
         assert!(
-            (f32::from(menu.size.width) - 256.).abs() < 0.5,
-            "the block menu uses Quiet's 256pt document-menu width: {menu:?}"
+            (f32::from(menu.size.width) - 176.).abs() < 0.5,
+            "the block menu uses the compact 176pt row-menu width: {menu:?}"
         );
         let convert = required_bounds(
             window,
@@ -7255,8 +7554,8 @@ mod view_tests {
         );
         let menu = required_bounds(window, "page-options-popover");
         assert!(
-            (f32::from(menu.size.width) - 256.).abs() < 0.5,
-            "the document menu keeps Quiet's 256pt width, got {menu:?}"
+            (f32::from(menu.size.width) - 224.).abs() < 0.5,
+            "the document menu uses the 224pt document-menu width, got {menu:?}"
         );
         assert!(
             (f32::from(menu.origin.y) - 40.).abs() < 0.5,
@@ -7315,7 +7614,7 @@ mod view_tests {
         assert!(
             (f32::from(menu.origin.x) - f32::from(panel.origin.x + panel.size.width) - 4.).abs()
                 < 0.5,
-            "the 288pt flyout opens 4pt to the left of the 256pt main menu"
+            "the 288pt flyout opens 4pt to the left of the 224pt main menu"
         );
         for selector in ["page-width-standard", "page-width-wide", "page-width-full"] {
             let card = required_bounds(window, selector);
@@ -7444,7 +7743,7 @@ mod view_tests {
             "Escape again closes the document menu"
         );
 
-        // The short 复制 flyout keeps the 224pt row-menu width and its action
+        // The short 复制 flyout keeps the compact 176pt row-menu width and its action
         // closes both levels.
         let toggle = required_bounds(window, "page-options-toggle");
         window.simulate_click(center(toggle), gpui::Modifiers::none());
@@ -7454,8 +7753,8 @@ mod view_tests {
         window.run_until_parked();
         let copy_panel = required_bounds(window, "doc-copy-popover");
         assert!(
-            (f32::from(copy_panel.size.width) - 224.).abs() < 0.5,
-            "the 复制 flyout is 224pt wide, got {copy_panel:?}"
+            (f32::from(copy_panel.size.width) - 176.).abs() < 0.5,
+            "the 复制 flyout is 176pt wide, got {copy_panel:?}"
         );
         let copy_md = required_bounds(window, "page-copy-markdown");
         window.simulate_click(center(copy_md), gpui::Modifiers::none());
@@ -7520,7 +7819,7 @@ mod view_tests {
         );
         let note_menu = required_bounds(window, "organizer-sort-menu");
         assert!(
-            (f32::from(note_menu.size.width) - 224.).abs() < 0.5,
+            (f32::from(note_menu.size.width) - 176.).abs() < 0.5,
             "the sort chooser is a compact sidebar-width menu, got {note_menu:?}"
         );
         for selector in [
@@ -8255,6 +8554,21 @@ mod view_tests {
             bounds.origin.x + bounds.size.width / 2.,
             bounds.origin.y + bounds.size.height / 2.,
         )
+    }
+
+    /// Opens a context menu the way the platform does: mouse down and up with
+    /// the secondary button. The menus open on mouse down, so a missing
+    /// `board-context-menu` after this means the hit target did not accept it.
+    fn right_click(window: &mut gpui::VisualTestContext, position: Point<Pixels>) {
+        window.simulate_mouse_down(position, gpui::MouseButton::Right, gpui::Modifiers::none());
+        window.simulate_mouse_up(position, gpui::MouseButton::Right, gpui::Modifiers::none());
+        window.run_until_parked();
+        // Mouse dispatch does not force a frame the way key dispatch does.
+        // Draw here so the menu opened by this right-click has fresh
+        // `debug_bounds` for the click that follows.
+        window.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
     }
 
     /// Moves the pointer onto the middle of a row, which is what arms the rail.
@@ -13256,6 +13570,50 @@ enum BoardPickerMode {
     Rebind(u64),
 }
 
+/// What a board right-click is about. The node key is the board's stable page
+/// key (real page id or synthetic free-node key); the edge key is its UUID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BoardContextTarget {
+    Node(u64),
+    Edge(String),
+    Canvas,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BoardContextAction {
+    OpenPage,
+    Rename,
+    Rebind,
+    Shape(BoardShape),
+    Connect,
+    Delete,
+    ToggleDashed,
+    ToggleArrow,
+    AddNode,
+    LayoutCanvas,
+    LayoutOutline,
+}
+
+struct BoardContextMenu {
+    target: BoardContextTarget,
+    /// Logical window origin, already clamped inside the window.
+    x: f32,
+    y: f32,
+}
+
+/// One row of the board menu, shared by the renderer and the keyboard handler
+/// so selection indexes cannot drift from what is drawn.
+struct BoardContextItem {
+    action: BoardContextAction,
+    slug: &'static str,
+    label: &'static str,
+    glyph: &'static str,
+    checked: bool,
+    danger: bool,
+    disabled: bool,
+    rule_before: bool,
+}
+
 #[derive(Clone)]
 struct BoardNodeDrag {
     page: u64,
@@ -13303,6 +13661,13 @@ pub struct Workspace {
     board_mode: bool,
     board_focus: FocusHandle,
     board_selection: Option<BoardSelection>,
+    /// Right-click menu for a node, an edge, or empty canvas. The board keeps
+    /// no persistent toolbar for the selected item; these menus are the home
+    /// of its bind/shape/connect/style/open/delete actions.
+    board_context_menu: Option<BoardContextMenu>,
+    board_context_focus: FocusHandle,
+    board_context_focus_return: Option<FocusHandle>,
+    board_context_selection: usize,
     board_connect_from: Option<u64>,
     board_picker_open: bool,
     board_picker_mode: BoardPickerMode,
@@ -13970,6 +14335,7 @@ impl Workspace {
         let fixed_context_focus = cx.focus_handle();
         let organizer_context_focus = cx.focus_handle();
         let board_focus = cx.focus_handle();
+        let board_context_focus = cx.focus_handle();
         let block_menu_focus = cx.focus_handle();
         let block_color_focus = cx.focus_handle();
         let block_sort_focus = cx.focus_handle();
@@ -14024,6 +14390,10 @@ impl Workspace {
             board_mode,
             board_focus,
             board_selection: None,
+            board_context_menu: None,
+            board_context_focus,
+            board_context_focus_return: None,
+            board_context_selection: NO_MENU_SELECTION,
             board_connect_from: None,
             board_picker_open: false,
             board_picker_mode: BoardPickerMode::Add,
@@ -19493,9 +19863,10 @@ impl Workspace {
             let bounds = window.bounds().size;
             let height = menu_height(ColorKind::ALL.len(), 1) + 24.;
             self.color_picker_at = (
-                self.block_menu_at
-                    .0
-                    .clamp(0., (f32::from(bounds.width) / scale - MENU_WIDTH).max(0.)),
+                self.block_menu_at.0.clamp(
+                    0.,
+                    (f32::from(bounds.width) / scale - MENU_WIDTH_SM).max(0.),
+                ),
                 self.block_menu_at
                     .1
                     .clamp(0., (f32::from(bounds.height) / scale - height).max(0.)),
@@ -24491,6 +24862,9 @@ impl Workspace {
                 BoardLayout::Canvas
             };
         self.board_selection = None;
+        self.board_context_menu = None;
+        self.board_context_focus_return = None;
+        self.board_context_selection = NO_MENU_SELECTION;
         self.board_connect_from = None;
         self.board_picker_open = false;
         self.board_picker_mode = BoardPickerMode::Add;
@@ -24895,10 +25269,533 @@ impl Workspace {
             None => self.board_edge_arrow,
         }
     }
+    /// Rows of the board right-click menu for one target. This is the single
+    /// source for both rendering and keyboard navigation, and it derives the
+    /// checked/disabled state from the live board rather than from a snapshot
+    /// taken when the menu opened.
+    fn board_context_items(&self, target: &BoardContextTarget) -> Vec<BoardContextItem> {
+        let locked = self.session.page.locked;
+        let board = self.current_board();
+        let row =
+            |action, slug, label, glyph, checked, danger, disabled, rule_before| BoardContextItem {
+                action,
+                slug,
+                label,
+                glyph,
+                checked,
+                danger,
+                disabled,
+                rule_before,
+            };
+        match target {
+            BoardContextTarget::Node(page) => {
+                let Some(node) =
+                    board.and_then(|board| board.nodes.iter().find(|node| node.page.0 == *page))
+                else {
+                    return Vec::new();
+                };
+                let is_free = !node.label.is_empty();
+                let has_page = !is_free
+                    && self
+                        .session
+                        .pages
+                        .iter()
+                        .any(|candidate| candidate.id == node.page && !candidate.template);
+                let mut items = Vec::new();
+                if has_page {
+                    items.push(row(
+                        BoardContextAction::OpenPage,
+                        "open-page",
+                        "打开页面",
+                        "external-link",
+                        false,
+                        false,
+                        false,
+                        false,
+                    ));
+                }
+                if is_free || has_page {
+                    items.push(row(
+                        BoardContextAction::Rename,
+                        "rename",
+                        "重命名",
+                        "pencil",
+                        false,
+                        false,
+                        locked,
+                        has_page,
+                    ));
+                }
+                items.push(row(
+                    BoardContextAction::Rebind,
+                    "rebind",
+                    if is_free {
+                        "绑定页面…"
+                    } else {
+                        "更换绑定页面…"
+                    },
+                    "bind",
+                    false,
+                    false,
+                    locked,
+                    false,
+                ));
+                for (index, shape) in BoardShape::ALL.into_iter().enumerate() {
+                    let (slug, glyph) = match shape {
+                        BoardShape::Rectangle => ("shape-rectangle", "square"),
+                        BoardShape::Circle => ("shape-circle", "circle"),
+                        BoardShape::Diamond => ("shape-diamond", "diamond"),
+                    };
+                    items.push(row(
+                        BoardContextAction::Shape(shape),
+                        slug,
+                        board_shape_label(shape),
+                        glyph,
+                        node.shape == shape,
+                        false,
+                        locked,
+                        index == 0,
+                    ));
+                }
+                let (connect_label, connect_glyph) = match self.board_connect_from {
+                    Some(from) if from == *page => ("取消连线", "x"),
+                    Some(_) => ("连接到此节点", "connect"),
+                    None => ("从此节点开始连线", "connect"),
+                };
+                items.push(row(
+                    BoardContextAction::Connect,
+                    "connect",
+                    connect_label,
+                    connect_glyph,
+                    false,
+                    false,
+                    locked,
+                    true,
+                ));
+                items.push(row(
+                    BoardContextAction::Delete,
+                    "delete",
+                    "删除节点",
+                    "trash",
+                    false,
+                    true,
+                    locked,
+                    true,
+                ));
+                items
+            }
+            BoardContextTarget::Edge(edge_uuid) => {
+                let Some(edge) =
+                    board.and_then(|board| board.edges.iter().find(|edge| edge.uuid == *edge_uuid))
+                else {
+                    return Vec::new();
+                };
+                vec![
+                    row(
+                        BoardContextAction::ToggleDashed,
+                        "edge-dashed",
+                        "虚线",
+                        "line-dashed",
+                        edge.dashed,
+                        false,
+                        locked,
+                        false,
+                    ),
+                    row(
+                        BoardContextAction::ToggleArrow,
+                        "edge-arrow",
+                        "箭头",
+                        "arrow-right",
+                        edge.arrow,
+                        false,
+                        locked,
+                        false,
+                    ),
+                    row(
+                        BoardContextAction::Delete,
+                        "delete-edge",
+                        "删除连线",
+                        "trash",
+                        false,
+                        true,
+                        locked,
+                        true,
+                    ),
+                ]
+            }
+            BoardContextTarget::Canvas => vec![
+                row(
+                    BoardContextAction::AddNode,
+                    "add-node",
+                    "新建节点…",
+                    "plus",
+                    false,
+                    false,
+                    locked,
+                    false,
+                ),
+                row(
+                    BoardContextAction::LayoutCanvas,
+                    "layout-canvas",
+                    "画布视图",
+                    "board",
+                    self.board_layout == BoardLayout::Canvas,
+                    false,
+                    false,
+                    true,
+                ),
+                row(
+                    BoardContextAction::LayoutOutline,
+                    "layout-outline",
+                    "大纲视图",
+                    "outline",
+                    self.board_layout == BoardLayout::Outline,
+                    false,
+                    false,
+                    false,
+                ),
+            ],
+        }
+    }
+    fn open_board_context_menu(
+        &mut self,
+        target: BoardContextTarget,
+        x: f32,
+        y: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_board().is_none() {
+            return;
+        }
+        if self.board_text_edit.is_some() {
+            self.commit_board_text_edit(window, cx);
+            window.focus(&self.board_focus);
+        }
+        let items = self.board_context_items(&target);
+        if items.is_empty() {
+            return;
+        }
+        let rules = items.iter().filter(|item| item.rule_before).count();
+        let origin = overlay_origin(
+            x,
+            y,
+            MENU_WIDTH_SM,
+            menu_height(items.len(), rules),
+            (
+                f32::from(window.bounds().size.width),
+                f32::from(window.bounds().size.height),
+            ),
+            quire_gpui::ui_scale::get(),
+        );
+        if self.board_context_menu.is_none() {
+            self.board_context_focus_return = window.focused(cx);
+        }
+        self.board_context_menu = Some(BoardContextMenu {
+            target,
+            x: origin.0,
+            y: origin.1,
+        });
+        self.board_context_selection = NO_MENU_SELECTION;
+        window.focus(&self.board_context_focus);
+        cx.stop_propagation();
+        cx.notify();
+    }
+    fn open_board_node_context_menu(
+        &mut self,
+        page: u64,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_board().is_none() {
+            return;
+        }
+        self.board_selection = Some(BoardSelection::Node(page));
+        self.board_drag = None;
+        self.open_board_context_menu(
+            BoardContextTarget::Node(page),
+            f32::from(event.position.x),
+            f32::from(event.position.y),
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+    fn open_board_surface_context_menu(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_board().is_none() {
+            return;
+        }
+        // Outline rows are not spatial nodes, so a right-click on its blank
+        // space has no edge to hit even though the stale canvas bounds still
+        // exist from the last canvas paint.
+        let edge = (self.board_layout == BoardLayout::Canvas)
+            .then(|| {
+                let zoom = quire_gpui::ui_scale::get().max(0.01);
+                let bounds = self.board_canvas_bounds.borrow().clone();
+                let x = (f32::from(event.position.x) - f32::from(bounds.origin.x)) / zoom;
+                let y = (f32::from(event.position.y) - f32::from(bounds.origin.y)) / zoom;
+                self.current_board()
+                    .and_then(|board| quire_gpui::board::hit_edge(board, x, y))
+            })
+            .flatten();
+        // A right-click away from a node ends any armed connection: the node
+        // menu is the only place that understands an in-flight source/target
+        // pair, and the edge/canvas menus describe the item under the pointer.
+        self.board_connect_from = None;
+        self.board_drag = None;
+        if let Some(edge) = edge {
+            let flags = self.current_board().and_then(|board| {
+                board
+                    .edges
+                    .iter()
+                    .find(|candidate| candidate.uuid == edge)
+                    .map(|candidate| (candidate.dashed, candidate.arrow))
+            });
+            if let Some((dashed, arrow)) = flags {
+                self.board_selection = Some(BoardSelection::Edge(edge.clone()));
+                self.board_edge_dashed = dashed;
+                self.board_edge_arrow = arrow;
+            }
+            self.open_board_context_menu(
+                BoardContextTarget::Edge(edge),
+                f32::from(event.position.x),
+                f32::from(event.position.y),
+                window,
+                cx,
+            );
+        } else {
+            self.board_selection = None;
+            self.open_board_context_menu(
+                BoardContextTarget::Canvas,
+                f32::from(event.position.x),
+                f32::from(event.position.y),
+                window,
+                cx,
+            );
+        }
+        cx.notify();
+    }
+    fn restore_board_context_focus(&mut self, window: &mut Window) {
+        if let Some(focus) = self.board_context_focus_return.take() {
+            window.focus(&focus);
+        }
+    }
+    fn escape_board_context_menu(&mut self, window: &mut Window) {
+        self.board_context_menu = None;
+        self.board_context_selection = NO_MENU_SELECTION;
+        self.restore_board_context_focus(window);
+    }
+    fn board_context_menu_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self
+            .board_context_menu
+            .as_ref()
+            .map(|menu| menu.target.clone())
+        else {
+            return;
+        };
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let items = self.board_context_items(&target);
+        match event.keystroke.key.as_str() {
+            "escape" => self.escape_board_context_menu(window),
+            "up" | "down" => {
+                if let Some(next) = next_enabled_board_menu_selection(
+                    self.board_context_selection,
+                    &items,
+                    event.keystroke.key.as_str(),
+                ) {
+                    self.board_context_selection = next;
+                }
+            }
+            "enter" | "space" => {
+                if let Some(item) = items.get(self.board_context_selection) {
+                    if !item.disabled {
+                        let action = item.action;
+                        self.run_board_context_action(action, window, cx);
+                    }
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+    fn run_board_context_action(
+        &mut self,
+        action: BoardContextAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = self.board_context_menu.take() else {
+            return;
+        };
+        self.board_context_selection = NO_MENU_SELECTION;
+        match &menu.target {
+            BoardContextTarget::Node(page) => {
+                self.board_selection = Some(BoardSelection::Node(*page));
+            }
+            BoardContextTarget::Edge(edge) => {
+                self.board_selection = Some(BoardSelection::Edge(edge.clone()));
+            }
+            BoardContextTarget::Canvas => {
+                self.board_selection = None;
+            }
+        }
+        // Only the connect row consumes/updates connection mode. Any other
+        // row leaves the menu with no hidden source waiting for a click.
+        if !matches!(action, BoardContextAction::Connect) {
+            self.board_connect_from = None;
+        }
+        self.board_drag = None;
+        self.restore_board_context_focus(window);
+        match action {
+            BoardContextAction::OpenPage => {
+                if let Some(page) = self.board_selected_node() {
+                    self.open_board_page(page, window, cx);
+                }
+            }
+            BoardContextAction::Rename => {
+                if let Some(page) = self.board_selected_node() {
+                    self.begin_board_text_edit(page, false, window, cx);
+                }
+            }
+            BoardContextAction::Rebind => {
+                if let Some(page) = self.board_selected_node() {
+                    self.open_board_rebind(page, window, cx);
+                }
+            }
+            BoardContextAction::Shape(shape) => {
+                self.choose_board_shape(shape, window, cx);
+            }
+            BoardContextAction::Connect => {
+                let Some(page) = self.board_selected_node() else {
+                    return;
+                };
+                if self.session.page.locked {
+                    return;
+                }
+                if let Some(from) = self.board_connect_from {
+                    if from == page {
+                        self.board_connect_from = None;
+                    } else {
+                        self.board_connect_to_page(from, page, window, cx);
+                    }
+                } else {
+                    self.board_connect_from = Some(page);
+                    let title = self
+                        .current_board()
+                        .and_then(|board| board.nodes.iter().find(|node| node.page.0 == page))
+                        .map(|node| {
+                            if node.label.is_empty() {
+                                self.session
+                                    .pages
+                                    .iter()
+                                    .find(|candidate| candidate.id == node.page)
+                                    .map(|candidate| candidate.title.clone())
+                                    .unwrap_or_else(|| "节点".to_owned())
+                            } else {
+                                node.label.clone()
+                            }
+                        })
+                        .unwrap_or_else(|| "节点".to_owned());
+                    self.show_toast(
+                        format!("已选择连线起点「{title}」"),
+                        "点击另一个节点，或右键它选择“连接到此节点”；Esc 取消",
+                        cx,
+                    );
+                }
+            }
+            BoardContextAction::Delete => self.delete_board_selection(window, cx),
+            BoardContextAction::ToggleDashed => {
+                self.toggle_board_edge_style(true, window, cx);
+            }
+            BoardContextAction::ToggleArrow => {
+                self.toggle_board_edge_style(false, window, cx);
+            }
+            BoardContextAction::AddNode => self.open_board_picker(window, cx),
+            BoardContextAction::LayoutCanvas => {
+                self.set_board_layout(BoardLayout::Canvas, window, cx);
+            }
+            BoardContextAction::LayoutOutline => {
+                self.set_board_layout(BoardLayout::Outline, window, cx);
+            }
+        }
+        cx.notify();
+    }
+    /// One edge write shared by the canvas click flow, the node context menu,
+    /// and an outline row clicked while a source is armed. Returns whether an
+    /// edge exists afterwards (a no-op on the same pair still counts).
+    fn board_connect_to_page(
+        &mut self,
+        from_page: u64,
+        to_page: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if from_page == to_page {
+            self.show_toast("不能连接到节点自身", "请选择另一个节点", cx);
+            return false;
+        }
+        if self.session.page.locked {
+            self.show_toast("页面已锁定", "解锁后才能编辑画板", cx);
+            return false;
+        }
+        let board = self.current_board_id();
+        let source = self
+            .current_board()
+            .and_then(|board| board.nodes.iter().find(|node| node.page.0 == from_page))
+            .map(|node| node.uuid.clone());
+        let target = self
+            .current_board()
+            .and_then(|board| board.nodes.iter().find(|node| node.page.0 == to_page))
+            .map(|node| node.uuid.clone());
+        let (Some(board), Some(source), Some(target)) = (board, source, target) else {
+            return false;
+        };
+        let changed = self.session.board_set_edge(
+            &board,
+            &source,
+            &target,
+            self.board_edge_dashed,
+            self.board_edge_arrow,
+        );
+        let edge = self
+            .current_board()
+            .and_then(|board| {
+                board
+                    .edges
+                    .iter()
+                    .find(|edge| edge.from == source && edge.to == target)
+            })
+            .map(|edge| edge.uuid.clone());
+        self.board_selection = edge.map(BoardSelection::Edge);
+        self.board_connect_from = None;
+        self.board_drag = None;
+        if changed {
+            self.persist_board(window, cx);
+        } else {
+            cx.notify();
+        }
+        true
+    }
     fn open_board_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session.page.locked || self.current_board().is_none() {
             return;
         }
+        self.board_context_menu = None;
+        self.board_context_selection = NO_MENU_SELECTION;
         self.board_picker_mode = BoardPickerMode::Add;
         self.board_picker_open = true;
         self.board_new_page_form_open = false;
@@ -24916,6 +25813,8 @@ impl Workspace {
         if self.session.page.locked || self.current_board().is_none() {
             return;
         }
+        self.board_context_menu = None;
+        self.board_context_selection = NO_MENU_SELECTION;
         self.board_picker_mode = BoardPickerMode::Rebind(node);
         self.board_picker_open = true;
         self.board_connect_from = None;
@@ -25078,6 +25977,8 @@ impl Workspace {
             return;
         }
         self.board_layout = layout;
+        self.board_context_menu = None;
+        self.board_context_selection = NO_MENU_SELECTION;
         self.board_connect_from = None;
         self.board_drag = None;
         if layout == BoardLayout::Outline
@@ -25164,47 +26065,7 @@ impl Workspace {
             // Connection mode owns the click. This runs before the double
             // click branch so the second click of a double click cannot
             // navigate away halfway through placing an edge.
-            if from_page == page {
-                self.show_toast("不能连接到节点自身", "请选择另一个节点", cx);
-            } else if self.session.page.locked {
-                self.show_toast("页面已锁定", "解锁后才能编辑画板", cx);
-            } else {
-                let board = self.current_board_id();
-                let source = self
-                    .current_board()
-                    .and_then(|board| board.nodes.iter().find(|node| node.page.0 == from_page))
-                    .map(|node| node.uuid.clone());
-                let target = self
-                    .current_board()
-                    .and_then(|board| board.nodes.iter().find(|node| node.page.0 == page))
-                    .map(|node| node.uuid.clone());
-                if let (Some(board), Some(source), Some(target)) = (board, source, target) {
-                    let changed = self.session.board_set_edge(
-                        &board,
-                        &source,
-                        &target,
-                        self.board_edge_dashed,
-                        self.board_edge_arrow,
-                    );
-                    let edge = self
-                        .current_board()
-                        .and_then(|board| {
-                            board
-                                .edges
-                                .iter()
-                                .find(|edge| edge.from == source && edge.to == target)
-                        })
-                        .map(|edge| edge.uuid.clone());
-                    self.board_selection = edge.map(BoardSelection::Edge);
-                    self.board_connect_from = None;
-                    self.board_drag = None;
-                    if changed {
-                        self.persist_board(window, cx);
-                    } else {
-                        cx.notify();
-                    }
-                }
-            }
+            self.board_connect_to_page(from_page, page, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -25367,20 +26228,6 @@ impl Workspace {
         }
         cx.notify();
     }
-    fn toggle_board_connection(&mut self, cx: &mut Context<Self>) {
-        if self.session.page.locked {
-            return;
-        }
-        if self.board_connect_from.take().is_some() {
-            cx.notify();
-            return;
-        }
-        if let Some(page) = self.board_selected_node() {
-            self.board_connect_from = Some(page);
-            self.board_drag = None;
-        }
-        cx.notify();
-    }
     fn toggle_board_edge_style(
         &mut self,
         dashed: bool,
@@ -25422,11 +26269,6 @@ impl Workspace {
         }
         cx.notify();
     }
-    fn open_selected_board_node(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = self.board_selected_node() {
-            self.open_board_page(page, window, cx);
-        }
-    }
     fn delete_board_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session.page.locked {
             return;
@@ -25465,6 +26307,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !self.board_mode || self.theme_picker_open || self.organizer_open {
+            return;
+        }
+        if self.board_context_menu.is_some() {
             return;
         }
         let modifiers = event.keystroke.modifiers;
@@ -25874,6 +26719,9 @@ impl Workspace {
             self.block_sort_mode = false;
             self.selected_block_ids.clear();
             self.block_menu_open = None;
+            self.board_context_menu = None;
+            self.board_context_focus_return = None;
+            self.board_context_selection = NO_MENU_SELECTION;
             self.page_reference_picker = None;
             let title = self.session.page.title.clone();
             self.title_input.update(cx, |input, cx| {
@@ -26499,7 +27347,7 @@ impl Workspace {
     ) {
         let scale = quire_gpui::ui_scale::get();
         let bounds = window.bounds().size;
-        let width = MENU_WIDTH;
+        let width = MENU_WIDTH_SM;
         let height = menu_height(11, 4);
         let x = (x / scale).clamp(0., (f32::from(bounds.width) / scale - width).max(0.));
         let y = (y / scale).clamp(0., (f32::from(bounds.height) / scale - height).max(0.));
@@ -26660,7 +27508,7 @@ impl Workspace {
             if self.note_multi_select {
                 return vec![
                     row("复制所选笔记", 8, "copy", false, false),
-                    row("将所选笔记转为任务", 9, "todo-check", false, false),
+                    row("将所选笔记转为任务", 9, "todo", false, false),
                     row("取消多选", 12, "x", false, false),
                     row("移入回收站", 10, "trash", true, true),
                 ];
@@ -26680,7 +27528,7 @@ impl Workspace {
                     false,
                     true,
                 ),
-                row("转为任务", 3, "todo-check", false, false),
+                row("转为任务", 3, "todo", false, false),
                 row("进入多选模式", 7, "list", false, false),
                 row("移入回收站", 4, "trash", true, true),
             ];
@@ -26688,7 +27536,7 @@ impl Workspace {
         if self.task_multi_select {
             return vec![
                 row("复制所选任务", 8, "copy", false, false),
-                row("完成所选任务", 11, "todo-check", false, false),
+                row("完成所选任务", 11, "todo", false, false),
                 row("取消多选", 12, "x", false, false),
                 row("移入回收站", 10, "trash", true, true),
             ];
@@ -26708,7 +27556,7 @@ impl Workspace {
                     "标记完成"
                 },
                 2,
-                "todo-check",
+                "todo",
                 false,
                 true,
             ),
@@ -29086,7 +29934,7 @@ impl Workspace {
                         .max_h(px(220.))
                         .overflow_y_scroll()
                         .mb(px(SPACE_4))
-                        .rounded(px(MENU_RADIUS))
+                        .rounded(px(SPACE_2))
                         .border_1()
                         .border_color(Palette::color(&p.border))
                         .bg(Palette::color(&p.elevated))
@@ -34537,31 +35385,12 @@ impl Workspace {
             .unwrap_or_default();
         let selected_node = self.board_selected_node();
         let selected_edge = self.board_selected_edge();
-        let selected_shape = selected_node
-            .and_then(|page| board_nodes.iter().find(|node| node.page.0 == page))
-            .map(|node| node.shape)
-            .unwrap_or(self.board_new_shape);
         let locked = self.session.page.locked;
-        let connecting = self.board_connect_from.is_some();
-        let has_selection = self.board_selection.is_some();
         let outline = self.board_layout == BoardLayout::Outline;
 
         let add_button =
             board_icon_button("board-add-node", "plus", "新建节点", false, !locked, &p)
                 .on_click(cx.listener(|this, _, window, cx| this.open_board_picker(window, cx)));
-        let bind_button = board_icon_button(
-            "board-bind-page",
-            "bind",
-            "绑定页面",
-            false,
-            !locked && selected_node.is_some(),
-            &p,
-        )
-        .on_click(cx.listener(|this, _, window, cx| {
-            if let Some(node) = this.board_selected_node() {
-                this.open_board_rebind(node, window, cx);
-            }
-        }));
         let canvas_button =
             board_icon_button("board-layout-canvas", "board", "画布", !outline, true, &p).on_click(
                 cx.listener(|this, _, window, cx| {
@@ -34573,75 +35402,6 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.set_board_layout(BoardLayout::Outline, window, cx)
                 }));
-        let shape_buttons = BoardShape::ALL
-            .into_iter()
-            .map(|shape| {
-                board_icon_button(
-                    match shape {
-                        BoardShape::Rectangle => "board-shape-rectangle",
-                        BoardShape::Circle => "board-shape-circle",
-                        BoardShape::Diamond => "board-shape-diamond",
-                    },
-                    match shape {
-                        BoardShape::Rectangle => "square",
-                        BoardShape::Circle => "circle",
-                        BoardShape::Diamond => "diamond",
-                    },
-                    board_shape_label(shape),
-                    selected_shape == shape,
-                    !locked,
-                    &p,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.choose_board_shape(shape, window, cx)
-                }))
-            })
-            .collect::<Vec<_>>();
-        let connect_button = board_icon_button(
-            "board-connect",
-            "connect",
-            if connecting { "取消连线" } else { "连线" },
-            connecting,
-            !locked && selected_node.is_some(),
-            &p,
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_board_connection(cx)));
-        let dashed_button = board_icon_button(
-            "board-edge-dashed",
-            "line-dashed",
-            "虚线",
-            self.board_edge_flag_active(true),
-            !locked,
-            &p,
-        )
-        .on_click(
-            cx.listener(|this, _, window, cx| this.toggle_board_edge_style(true, window, cx)),
-        );
-        let arrow_button = board_icon_button(
-            "board-edge-arrow",
-            "arrow-right",
-            "箭头",
-            self.board_edge_flag_active(false),
-            !locked,
-            &p,
-        )
-        .on_click(
-            cx.listener(|this, _, window, cx| this.toggle_board_edge_style(false, window, cx)),
-        );
-        let open_button = board_icon_button(
-            "board-open-node",
-            "external-link",
-            "打开页面",
-            false,
-            selected_node.is_some_and(|page| page_titles.contains_key(&page)),
-            &p,
-        )
-        .on_click(cx.listener(|this, _, window, cx| this.open_selected_board_node(window, cx)));
-        let delete_label = match &self.board_selection {
-            Some(BoardSelection::Node(_)) => "删除节点",
-            Some(BoardSelection::Edge(_)) => "删除连线",
-            None => "",
-        };
 
         let toolbar = div()
             .id("board-toolbar")
@@ -34664,28 +35424,7 @@ impl Workspace {
             .child(canvas_button)
             .child(outline_button)
             .child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(border))
-            .child(add_button)
-            .when(selected_node.is_some(), |bar| bar.child(bind_button))
-            .when(!outline, |bar| {
-                bar.child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(border))
-                    .children(shape_buttons)
-                    .child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(border))
-                    .child(connect_button)
-                    .child(dashed_button)
-                    .child(arrow_button)
-            })
-            .when(selected_node.is_some(), |bar| {
-                bar.child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(border))
-                    .child(open_button)
-            })
-            .when(has_selection, |bar| {
-                bar.child(
-                    board_icon_button("board-delete", "trash", delete_label, false, !locked, &p)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.delete_board_selection(window, cx)
-                        })),
-                )
-            });
+            .child(add_button);
 
         let surface_size = board_snapshot
             .as_ref()
@@ -34980,6 +35719,12 @@ impl Workspace {
                             }),
                         )
                     })
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event, window, cx| {
+                            this.open_board_node_context_menu(page, event, window, cx)
+                        }),
+                    )
                     .when(node.shape == BoardShape::Rectangle, |node_div| {
                         let radius = SQUIRCLE_RADIUS.min(rect.width / 2.).min(rect.height / 2.);
                         node_div.child(
@@ -35075,6 +35820,7 @@ impl Workspace {
 
         let surface = div()
             .id("board-surface")
+            .debug_selector(|| "board-surface".to_owned())
             .relative()
             .w_full()
             .min_w(px(surface_size.0))
@@ -35086,6 +35832,12 @@ impl Workspace {
                 MouseButton::Left,
                 cx.listener(|this, event, window, cx| {
                     this.board_surface_mouse_down(event, window, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event, window, cx| {
+                    this.open_board_surface_context_menu(event, window, cx)
                 }),
             )
             .child(plot)
@@ -35391,8 +36143,18 @@ impl Workspace {
                             .when(!editing, |row| {
                                 row.cursor_pointer().on_click(cx.listener(
                                     move |this, _: &ClickEvent, window, cx| {
-                                    this.board_selection =
-                                        Some(BoardSelection::Node(page_number));
+                                        if let Some(from) = this.board_connect_from {
+                                            this.board_connect_to_page(
+                                                from,
+                                                page_number,
+                                                window,
+                                                cx,
+                                            );
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        this.board_selection =
+                                            Some(BoardSelection::Node(page_number));
                                         this.begin_board_text_edit(
                                             page_number,
                                             false,
@@ -35402,6 +36164,17 @@ impl Workspace {
                                 },
                             ))
                             })
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event, window, cx| {
+                                    this.open_board_node_context_menu(
+                                        page_number,
+                                        event,
+                                        window,
+                                        cx,
+                                    )
+                                }),
+                            )
                             .flex()
                             .items_start()
                             .gap(px(9.))
@@ -35497,6 +36270,12 @@ impl Workspace {
                 .overflow_y_scroll()
                 .px(px(18.))
                 .py(px(12.))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event, window, cx| {
+                        this.open_board_surface_context_menu(event, window, cx)
+                    }),
+                )
                 .when(elements.is_empty(), |body| {
                     body.child(
                         div()
@@ -36485,9 +37264,6 @@ impl Workspace {
         let p = self.palette.clone();
         let text = Palette::color(&p.fg);
         let muted = Palette::color(&p.muted);
-        let accent = Palette::color(&p.accent);
-        let elevated = Palette::color(&p.elevated);
-        let hover_wash = Palette::color(&p.fg).opacity(0.06);
         let settings_query = self.search_query.clone();
         let theme_anchor = self.settings_theme_anchor.borrow().clone();
         let mut groups = Vec::new();
@@ -36613,21 +37389,12 @@ impl Workspace {
         if self.settings_theme_open {
             page.when_some(
                 theme_anchor.map(|trigger| {
-                    let menu = div()
+                    let menu = menu_panel(&p)
                         .id("settings-theme-menu")
                         .debug_selector(|| "settings-theme-menu".to_owned())
-                        .w(px(204.))
+                        .w(px(MENU_WIDTH_SM))
                         .max_h(px(340.))
                         .overflow_y_scroll()
-                        .p(px(4.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(Palette::color(&p.border))
-                        .bg(elevated)
-                        .shadow(popover_shadow(&p))
                         .on_mouse_down_out({
                             let anchor = self.settings_theme_anchor.clone();
                             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -36644,35 +37411,29 @@ impl Workspace {
                         .children(theme_palettes().into_iter().map(|(id, label)| {
                             let selected = id == self.theme_choice;
                             let id_for_click = id.clone();
-                            div()
-                                .id(SharedString::from(format!("settings-theme-option-{id}")))
-                                .debug_selector({
-                                    let debug = format!("settings-theme-option-{id}");
-                                    move || debug.clone()
-                                })
-                                .h(px(30.))
-                                .flex_none()
-                                .px(px(8.))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .text_color(text)
-                                .when(selected, |option| option.bg(accent.opacity(0.14)))
-                                .when(!selected, |option| {
-                                    option.hover(|option| option.bg(hover_wash))
-                                })
+                            let debug = format!("settings-theme-option-{id}");
+                            menu_row(selected, false, &p)
+                                .id(SharedString::from(debug.clone()))
+                                .debug_selector(move || debug.clone())
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.select_theme(&id_for_click, window, cx)
                                 }))
-                                .child(div().text_size(px(12.)).line_height(px(18.)).child(label))
                                 .child(
                                     div()
-                                        .text_size(px(11.))
-                                        .text_color(if selected { accent } else { muted })
-                                        .child(if selected { "✓" } else { "" }),
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(label),
                                 )
+                                .when(selected, |option| {
+                                    option.child(crate::icons::icon(
+                                        "todo-check",
+                                        16.,
+                                        Palette::color(&p.fg),
+                                    ))
+                                })
                         }));
                     anchored()
                         .position(trigger.origin + point(trigger.size.width, trigger.size.height))
@@ -37673,7 +38434,11 @@ impl Render for Workspace {
                             .child(format!("{percent}%"))
                             .child(div().flex_1())
                             .when(is_selected, |row| {
-                                row.child(crate::icons::icon("todo-check", 14., accent))
+                                row.child(crate::icons::icon(
+                                    "todo-check",
+                                    16.,
+                                    Palette::color(&p.fg),
+                                ))
                             })
                             .into_any_element()
                     })
@@ -37801,7 +38566,7 @@ impl Render for Workspace {
                         this.dismiss_block_menu_after_mouse_down(menu_id, window, cx)
                     }))
                     .track_focus(&self.block_menu_focus)
-                    .w(px(MENU_WIDTH))
+                    .w(px(MENU_WIDTH_SM))
                     .max_h(px(480.))
                     .overflow_y_scroll()
                     .children(rows),
@@ -37831,7 +38596,7 @@ impl Render for Workspace {
                 .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
                     this.dismiss_color_picker_after_mouse_down(picker_id, background, window, cx)
                 }))
-                .w(px(MENU_WIDTH))
+                .w(px(MENU_WIDTH_SM))
                 .track_focus(&self.block_color_focus)
                 .child(
                     div()
@@ -37867,14 +38632,15 @@ impl Render for Workspace {
                         }))
                         .child(
                             div()
-                                .size(px(16.))
+                                .size(px(14.))
                                 .flex_none()
-                                .rounded(px(5.))
-                                .border_1()
-                                .border_color(if color == ColorKind::Default {
-                                    Palette::color(&p.border)
-                                } else {
-                                    swatch
+                                .rounded(px(7.))
+                                .when(background, |dot| {
+                                    dot.border_1().border_color(if color == ColorKind::Default {
+                                        Palette::color(&p.border)
+                                    } else {
+                                        swatch
+                                    })
                                 })
                                 .bg(swatch),
                         )
@@ -37890,8 +38656,8 @@ impl Render for Workspace {
                         .when(current == color, |row| {
                             row.child(div().flex_1()).child(crate::icons::icon(
                                 "todo-check",
-                                14.,
-                                accent,
+                                16.,
+                                Palette::color(&p.fg),
                             ))
                         })
                 }))
@@ -37934,7 +38700,7 @@ impl Render for Workspace {
                         .absolute()
                         .left(px(x))
                         .top(px(y))
-                        .w(px(MENU_WIDTH))
+                        .w(px(MENU_WIDTH_SM))
                         .on_mouse_down_out(cx.listener(|_, _, window, cx| {
                             cx.defer_in(window, |this, _window, cx| {
                                 this.page_context_menu = None;
@@ -38018,6 +38784,92 @@ impl Render for Workspace {
                         }),
                 )
         });
+        let board_context_overlay = if self.board_mode
+            && !self.organizer_open
+            && !self.theme_picker_open
+        {
+            self.board_context_menu.as_ref().and_then(|menu| {
+                let items = self.board_context_items(&menu.target);
+                if items.is_empty() {
+                    return None;
+                }
+                Some(
+                    menu_panel(&p)
+                        .id("board-context-menu")
+                        .debug_selector(|| "board-context-menu".to_owned())
+                        // The menu floats above the live board surface. Block
+                        // the hitboxes under it so a row click cannot also
+                        // reach the canvas/edge handlers (which would, for
+                        // example, consume an armed connection source on
+                        // mouse-down before the row's click runs on mouse-up).
+                        .occlude()
+                        .absolute()
+                        .left(px(menu.x))
+                        .top(px(menu.y))
+                        .w(px(MENU_WIDTH_SM))
+                        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                            // Capture phase runs before the target's own
+                            // mouse-down handler, so a right-click on
+                            // another node/edge clears this menu first and
+                            // then opens the new one in the same event.
+                            if this.board_context_menu.take().is_some() {
+                                this.board_context_selection = NO_MENU_SELECTION;
+                                this.restore_board_context_focus(window);
+                                cx.notify();
+                            }
+                        }))
+                        .track_focus(&self.board_context_focus)
+                        .children(items.into_iter().enumerate().flat_map(|(index, item)| {
+                            let BoardContextItem {
+                                action,
+                                slug,
+                                label,
+                                glyph,
+                                checked,
+                                danger,
+                                disabled,
+                                rule_before,
+                            } = item;
+                            let mut rows: Vec<AnyElement> = Vec::new();
+                            if rule_before {
+                                rows.push(menu_rule(&p).into_any_element());
+                            }
+                            rows.push(
+                                menu_row(self.board_context_selection == index, danger, &p)
+                                    .id(SharedString::from(format!("board-context-{slug}")))
+                                    .debug_selector(move || format!("board-context-{slug}"))
+                                    .when(disabled, |row| row.opacity(0.48))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if !disabled {
+                                            this.run_board_context_action(action, window, cx);
+                                        }
+                                    }))
+                                    .child(menu_glyph(glyph, danger, &p))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(label),
+                                    )
+                                    .when(checked, |row| {
+                                        row.child(crate::icons::icon(
+                                            "todo-check",
+                                            16.,
+                                            Palette::color(&p.fg),
+                                        ))
+                                    })
+                                    .into_any_element(),
+                            );
+                            rows
+                        })),
+                )
+            })
+        } else {
+            None
+        };
         let organizer_command_overlay = self.organizer_commands_open.then(|| {
             div()
                 .id("organizer-command-overlay")
@@ -38105,7 +38957,7 @@ impl Render for Workspace {
                     self.note_sort_mode == *mode
                 };
                 rows.push(
-                    menu_action_row(id, glyph, *label, checked, &p)
+                    menu_action_row(id, glyph, *label, Some(checked), &p)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if tasks {
                                 this.task_sort = i32::from(*mode);
@@ -38223,7 +39075,7 @@ impl Render for Workspace {
                                 } else {
                                     "添加到收藏"
                                 },
-                                false,
+                                None,
                                 &p,
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -38241,7 +39093,7 @@ impl Render for Workspace {
                                 } else {
                                     "锁定页面"
                                 },
-                                false,
+                                None,
                                 &p,
                             )
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -38251,7 +39103,7 @@ impl Render for Workspace {
                             .into_any_element(),
                         ),
                         DocMenuSlot::NewChild => rows.push(
-                            menu_action_row("doc-menu-child", "file-plus", "新建子页面", false, &p)
+                            menu_action_row("doc-menu-child", "file-plus", "新建子页面", None, &p)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.close_page_options(window);
                                     this.add_child_page(current_id, window, cx);
@@ -38259,7 +39111,7 @@ impl Render for Workspace {
                                 .into_any_element(),
                         ),
                         DocMenuSlot::Duplicate => rows.push(
-                            menu_action_row("doc-menu-duplicate", "copy", "创建副本", false, &p)
+                            menu_action_row("doc-menu-duplicate", "copy", "创建副本", None, &p)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.close_page_options(window);
                                     this.duplicate_page(current_id, window, cx);
@@ -38267,7 +39119,7 @@ impl Render for Workspace {
                                 .into_any_element(),
                         ),
                         DocMenuSlot::Template => rows.push(
-                            menu_action_row("doc-menu-template", "doc", "存为模板", false, &p)
+                            menu_action_row("doc-menu-template", "doc", "存为模板", None, &p)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_page_options(window);
                                     this.save_current_page_as_template(window, cx);
@@ -38311,7 +39163,7 @@ impl Render for Workspace {
                             .into_any_element(),
                         ),
                         DocMenuSlot::Versions => rows.push(
-                            menu_action_row("doc-menu-versions", "clock", "版本历史", false, &p)
+                            menu_action_row("doc-menu-versions", "clock", "版本历史", None, &p)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_page_options(window);
                                     this.open_page_versions(window, cx);
@@ -38319,7 +39171,7 @@ impl Render for Workspace {
                                 .into_any_element(),
                         ),
                         DocMenuSlot::Settings => rows.push(
-                            menu_action_row("doc-menu-settings", "settings", "设置", false, &p)
+                            menu_action_row("doc-menu-settings", "settings", "设置", None, &p)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_page_options(window);
                                     this.toggle_theme_picker(window, cx);
@@ -38398,7 +39250,7 @@ impl Render for Workspace {
                             let mut footer: Vec<AnyElement> =
                                 vec![menu_rule(&p).into_any_element()];
                             footer.push(
-                                menu_action_row("page-icon-picker", "smile", "设置图标", false, &p)
+                                menu_action_row("page-icon-picker", "smile", "设置图标", None, &p)
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.toggle_icon_picker(cx)),
                                     )
@@ -38422,7 +39274,7 @@ impl Render for Workspace {
                                     } else {
                                         "添加封面"
                                     },
-                                    false,
+                                    None,
                                     &p,
                                 )
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -38437,7 +39289,7 @@ impl Render for Workspace {
                                         "page-cover-clear",
                                         "trash",
                                         "移除封面",
-                                        false,
+                                        None,
                                         &p,
                                     )
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -38569,11 +39421,17 @@ impl Render for Workspace {
                             ];
                             for (font, label, glyph, id) in fonts {
                                 view_rows.push(
-                                    menu_action_row(id, glyph, label, current_font == font, &p)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.set_page_font(font, window, cx);
-                                        }))
-                                        .into_any_element(),
+                                    menu_action_row(
+                                        id,
+                                        glyph,
+                                        label,
+                                        Some(current_font == font),
+                                        &p,
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.set_page_font(font, window, cx);
+                                    }))
+                                    .into_any_element(),
                                 );
                             }
                             view_rows.push(menu_rule(&p).into_any_element());
@@ -38582,7 +39440,7 @@ impl Render for Workspace {
                                     "page-small-text",
                                     "type",
                                     "小号文字",
-                                    small_text,
+                                    Some(small_text),
                                     &p,
                                 )
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -38595,7 +39453,7 @@ impl Render for Workspace {
                                     "page-backlinks-toggle",
                                     "link",
                                     format!("显示反向链接 · {backlinks_count}"),
-                                    self.backlinks_open,
+                                    Some(self.backlinks_open),
                                     &p,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -38621,7 +39479,7 @@ impl Render for Workspace {
                                     "page-copy-markdown",
                                     "doc",
                                     "复制为 Markdown",
-                                    false,
+                                    None,
                                     &p,
                                 )
                                 .on_click(cx.listener(
@@ -38640,7 +39498,7 @@ impl Render for Workspace {
                                     "page-export-markdown",
                                     "export",
                                     "Markdown…",
-                                    false,
+                                    None,
                                     &p,
                                 )
                                 .on_click(cx.listener(
@@ -40192,15 +41050,22 @@ impl Render for Workspace {
                                                     ))
                                                     .child(
                                                         div()
-                                                            .w(px(10.))
-                                                            .h(px(10.))
-                                                            .rounded(px(5.))
+                                                            .w(px(14.))
+                                                            .h(px(14.))
+                                                            .flex_none()
+                                                            .rounded(px(7.))
                                                             .bg(Palette::load(&self.theme_choice)
                                                                 .block_text(color.slot())),
                                                     )
                                                     .child(label)
                                                     .when(selected, |item| {
-                                                        item.child(div().flex_1()).child("✓")
+                                                        item.child(div().flex_1()).child(
+                                                            crate::icons::icon(
+                                                                "todo-check",
+                                                                16.,
+                                                                Palette::color(&p.fg),
+                                                            ),
+                                                        )
                                                     })
                                                 }),
                                         ),
@@ -42125,6 +42990,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::zoom_reset))
             .capture_key_down(cx.listener(Self::board_key_down))
+            .capture_key_down(cx.listener(Self::board_context_menu_key_down))
             .capture_key_down(cx.listener(Self::page_context_menu_key_down))
             .capture_key_down(cx.listener(Self::page_options_key_down))
             .capture_key_down(cx.listener(Self::organizer_sort_key_down))
@@ -42394,7 +43260,7 @@ impl Render for Workspace {
                                                     .min_w(px(28.))
                                                     .max_w(px(200.))
                                                     .px(px(SPACE_1))
-                                                    .rounded(px(MENU_RADIUS))
+                                                    .rounded(px(SPACE_2))
                                                     .flex()
                                                     .items_center()
                                                     .cursor_pointer()
@@ -43648,6 +44514,7 @@ impl Render for Workspace {
             .when_some(page_options_overlay, |root, overlay| root.child(overlay))
             .when_some(page_context_overlay, |root, overlay| root.child(overlay))
             .when_some(fixed_context_overlay, |root, overlay| root.child(overlay))
+            .when_some(board_context_overlay, |root, overlay| root.child(overlay))
             .when(self.organizer_capture_open, |root| {
                 let suggestions = self.organizer_capture_suggestions.clone();
                 let selected = self.organizer_capture_selected;
