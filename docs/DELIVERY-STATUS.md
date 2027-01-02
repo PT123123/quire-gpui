@@ -2248,12 +2248,12 @@
 - 验证：core 最终全套通过：335 lib（9 个原有 ignored）、20 backup（2 ignored）、4 board、9 find、70 markdown、18 search、52 storage；其中新增 `duplicating_a_board_copies_nodes_and_edges_with_fresh_identities`、`v31_libraries_backfill_board_pages_as_the_board_kind`。GPUI lib 83 项全过；bin 串行 182 项中 176 过 / 6 失败，6 项仍为既有跨块拖选/导轨断言。`a_board_page_opens_as_a_board_and_the_document_has_no_board_switch`、`the_board_renders_fixed_nodes_and_persists_links`、`a_board_outline_is_the_same_graph_in_wrapping_rows`、`a_board_is_created_as_a_page_from_the_workspace_add_menu`、`duplicating_a_board_page_copies_its_kind_and_canvas` 通过。真实 0.1.89 窗口：笔记排序点击后显示四项勾选菜单；“高性价比”作为独立画板页直接呈现画布，顶栏只有标题，不再有“返回文档/画板”。真实库只做启动、切换笔记页和打开排序菜单查看，未选择排序项、未写入测试场景。
 - 交付：core `fa1bbbf`（PageKind/迁移/同步）、`901e617`（board duplication）、`7f30433`（v31 回填测试）已推送；GPUI 功能 `7e75006`、发布 `3f2c68c` 已推送；`deploy-workshop` 发 0.1.89（DPI `PerMonitorV2` PASS，目录 `C:\workshop\quire-gpui-0.1.89\`），当前 PID 27864，HKCU Run 指向新版 `--autostart`。GPUI 代码 pin core `901e617`（代码提交；后续 `7f30433` 仅补 core 测试）。
 
-## 2027-01-02：顶栏与文档菜单向 Quiet.md 靠拢（未发布）
+## 2027-01-02：顶栏与文档菜单向 Quiet.md 靠拢（0.1.90）
 
 - 用户上传 Quiet Notes 顶栏截图，要求 GPUI 画面设计向它靠拢，点名三点选项在右侧、顶部没有分割线、页面设置等采用这种弹窗形式。核对 Quiet 当前源码：顶栏 40pt、幽灵动作 32pt、动作间距 2、左内边距 18、右侧为原生按钮保留 163pt；文档菜单 256pt，页面设置/视图子菜单 288pt、复制/导出 224pt。
 - 实现：顶栏改为 40pt 无底部分割线，左侧 `Quire › 祖先 › 当前页` 面包屑（祖先可点，长链折叠中间），右侧 `+ · 搜索 · …` 三个 32×32 按钮，窗口控制区 163pt（18pt 竖线 + 三个 32×32 按钮）；侧栏顶部同步 40pt。`…` 改为右侧锚定的 256pt 文档菜单：页面设置（288pt，含“为当前窗口选择合适页宽”、标准/较宽/全宽三张 66pt 卡、设置图标/封面）与视图（288pt，字体/小号文字/反向链接）为左侧弹窗子菜单，复制/导出为 224pt 短子菜单；Esc 依次收图标选择器→子菜单→主菜单；较宽 920pt 用本地键 `gpui.page.wide.<page>`，全宽沿用 core `full_width`（1120pt），标准 760pt。主菜单保留查找、收藏、锁定、新建子页面、创建副本、存为模板、复制 Markdown、导出 Markdown、版本历史、设置、删除页面。
 - 验证：`cargo check --all-targets` 通过；GPUI lib 83 项全过；bin 并行 175 过 / 7 失败，其中 6 项为既有跨块拖选/导轨断言，另 1 项 `the_content_navigation_bar_follows_the_ui_scale` 在并行套件中读到全局缩放 1.0（该测试单独运行通过）。新增 `the_document_menu_hangs_right_and_opens_page_setup_beside_it`；改写 `the_top_bar_names_the_current_page`、`the_content_navigation_bar_follows_the_ui_scale`、`the_title_bar_window_buttons_are_the_systems_and_close_saves_first` 的几何断言；smoke 焦点序列同步为三层 Escape。隔离 `%TEMP%` 数据库、1280×800、midnight 真窗实拍确认顶栏、右侧动作区、主菜单与 288pt 页面设置弹窗、三张宽度卡及较宽切换后的正文列宽；截图保存 `.scratch/quiet-header-page-settings.png`（临时验收图）。`--smoke-test` 两次均在既有 MCP 响应等待处超时（`src/view.rs:12818`），未走到页面菜单段，该全链验证未通过。
-- 状态：仅改 `src/view.rs`、`src/icons.rs` 并补文档；本轮未提交、未发布、未替换已安装实例。临时测试窗口、数据库与 smoke 库已清理。
+- 交付：并发的发布流程在本轮收尾时提交源码 `d180337`、发布 `7044c85`，版本升到 0.1.90，并生成 `C:\workshop\quire-gpui-0.1.90\quire-gpui-0.1.90.exe`；本 Agent 未主动 commit/push/deploy。临时测试窗口、数据库与 smoke 库已清理。
 
 ## 2027-01-02：旧混合页正文恢复迁移与 0.1.90
 
