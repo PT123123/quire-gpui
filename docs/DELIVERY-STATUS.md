@@ -2230,3 +2230,12 @@
 - 列表与 FAB：笔记列表行横向内边距 24→12、纵向 15→14，时间列 74→64、间距 16→12，正文内容整体左移且标题/计数/操作形成单轴线；卡片模式保留原内边距。笔记和任务的新建 FAB 统一 48×48、24pt 圆角、24pt 右边距，任务 FAB 保留页脚上方 44pt，不压“已完成”栏。
 - 验证：新增 `the_organizer_toolbars_fit_on_their_title_rows`（标题/操作同一行、无稀疏第二行、首条笔记 12pt 间距、任务详情窄列 24pt 按钮且标题组 ≥80pt、快速添加 36pt）与 `the_task_heading_names_the_selected_view_or_list`；`caret_down_is_embedded_for_collapsible_sections` 保证向下箭头真的内嵌。完整 GPUI lib 82 项全过；bin 串行 178 项中 172 过 / 6 失败，6 项仍是改动前已有的跨块拖选/导轨断言。原有笔记多选行、任务工具按钮、笔记/任务搜索等测试均通过。
 - 交付：功能提交 `af4c731` 已推送；`deploy-workshop` 发 0.1.87（release `ebd0ed2`，DPI manifest `PerMonitorV2` PASS，目录 `C:\workshop\quire-gpui-0.1.87\`）。隔离 `--db` 1280×800 深色真窗实拍：四篇笔记变为标题单行 + 紧接内容，任务为“收集箱 15 项”单行标题、折叠箭头可见；任务详情窄列下标题完整且操作不换行，FAB 不压页脚。正式实例已替换为 PID 167040 的 `quire-gpui-0.1.87.exe`，HKCU Run 指向新 exe `--autostart`；真实库仅由新版正常启动并切换笔记/任务页，没有播种或写入测试数据，临时窗口与临时库均已清理。
+
+## 2027-01-02：菜单复刻 Quiet.md，页面选项改为文档专用纵向菜单（0.1.88）
+
+- 用户反馈菜单仍不好看，要求实际去看 Quiet.md 代码复刻；并给出图三指出页面选项的显示方式和应显示内容都不对。最初仓库里的 Slint 参考菜单是 184pt 宽、30 行，和用户图一的 Quiet 菜单（带新建子文档、标签页、右侧打开、新窗口等）不一致；核对安装的 Quiet 0.2.20 来自 `github.com/s1dashu/quiet-md`，浅克隆其当前源码 `2c9c7f0` 后确认当前菜单参数。
+- 当前 Quiet 的实现：`src/design/menu.rs` / `mod.rs`，文档与编辑器菜单 256pt、侧栏行菜单 224pt；行高 32、面板 p-1=4、行间无 gap、行水平内边距 8、行圆角 4、面板圆角 8、文字 14/20、图标 16、分隔线 0.5pt 并在行文字边缘内缩；菜单行默认不选中，悬停或键盘选中才填充。旧 GPUI 的 252/38、13.5 字、panel8、gap2、14/9 圆角、17 图标和默认首行高亮都比它重。
+- 改动：共享 `menu_panel/menu_row/menu_glyph/menu_rule` 改成当前 Quiet 几何，按文档/编辑器 256 与侧栏/整理器 224 区分；面板改用 `elevated` 背景和 `border`；打开菜单以 `NO_MENU_SELECTION` 开始，↑/↓ 才点亮。块菜单删除不应存在的 12 格快捷类型宫格，保留“转换为…”子菜单和其他动作。
+- 页面选项：原实现无条件在笔记/任务/设置页也显示顶栏“...”，点击后打开 720pt 横向换行设置条；它还在 topbar 子树里绘制，正文绘制后会盖住它，导致文字与页面标题重叠。现在按钮仅对文档页可见；浮层移到 root，并在点击按钮下方以 256pt 纵向 Quiet 菜单显示。行包括设置图标、添加/更换封面、可移除封面、锁定/解锁、版本历史、反向链接（勾选）、默认/衬线/等宽字体（勾选）、全宽、小号文字（勾选）；全局主题和“保存 Ctrl+S”被移除；字体从循环改为精确选择。图标选择器从菜单行展开；进入笔记、任务、设置或画板会清理菜单。
+- 验证：新增 `menu_metrics_follow_quiets_current_popover`、`the_block_menu_is_compact_and_has_no_quick_grid`、`the_page_menu_is_vertical_and_only_belongs_to_documents`，并扩展 `next_menu_selection` 的无选中起点覆盖。完整 GPUI lib 82 项全过；bin 串行 181 项中 175 过 / 6 失败，6 项仍是改动前已有的跨块拖选/导轨断言。隔离 `--db` 1280×800 深色真窗实拍：文档页“…”下方展开紧凑纵向菜单；块菜单 256×32 行、首行不高亮、悬停为浅色填充；文档行右键菜单各项对齐不截断；切到笔记后顶栏只剩文件夹与“笔记”，不再有“...”及页面选项，也没有与“全部笔记”的文字碰撞。
+- 交付：功能提交 `1d5a01e` 已推送；`deploy-workshop` 发 0.1.88（release `dbf9995`，DPI manifest `PerMonitorV2` PASS，目录 `C:\workshop\quire-gpui-0.1.88\`）。正式实例替换为 PID 11912 的 `quire-gpui-0.1.88.exe`，HKCU Run 指向新版 `--autostart`。真实库只做正常启动、关闭空白速记层和查看笔记页，没有播种或写入；隔离审计库与窗口、Quiet 源码临时克隆均已清理。
