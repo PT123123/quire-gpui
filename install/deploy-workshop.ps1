@@ -99,3 +99,33 @@ if ($info.ProductVersion -ne $version) { throw "the workshop executable says $($
 Write-Output "Deployed: $destination"
 Write-Output "Executable: $target"
 Write-Output "Version: $version"
+
+# -- 6: keep the everyday launch entry on this release -------------------------
+# The 2026-11-06 installer left a Start Menu shortcut pointing at the old
+# unversioned %LOCALAPPDATA%\Programs\Quire GPUI\quire-gpui.exe. HKCU Run and the
+# workshop moved on, so a manual launch could show an old UI while the hidden
+# autostart process was already new. Repoint the Start Menu shortcut (and a
+# desktop shortcut if one exists) at the versioned workshop executable, and
+# rewrite the Run entry now instead of waiting for the first launch to do it.
+$shell = New-Object -ComObject WScript.Shell
+$shortcutPaths = @(
+    (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Quire GPUI.lnk')
+)
+$desktopShortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Quire GPUI.lnk'
+if (Test-Path -LiteralPath $desktopShortcut -PathType Leaf) {
+    $shortcutPaths += $desktopShortcut
+}
+foreach ($shortcutPath in $shortcutPaths) {
+    if (Test-Path -LiteralPath $shortcutPath -PathType Leaf) {
+        $shortcut = $shell.CreateShortcut($shortcutPath)
+        $shortcut.TargetPath = $target
+        $shortcut.Arguments = ''
+        $shortcut.WorkingDirectory = $destination
+        $shortcut.IconLocation = "$target,0"
+        $shortcut.Save()
+        Write-Output "Shortcut: $shortcutPath"
+    }
+}
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+Set-ItemProperty -Path $runKey -Name 'Quire GPUI' -Value ('"' + $target + '" --autostart')
+Write-Output "Autostart: $target"
