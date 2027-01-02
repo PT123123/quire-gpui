@@ -640,3 +640,9 @@
 - 旧行为：侧栏页面树里画板页行尾带 12pt `board` 图标（`page-board-badge-{id}`），收藏/最近行也带 12pt board 图标；添加节点拾取器的每个页面行还有 board/doc 类型图标。用户看到后认为页面上的画板标志应早已去掉。
 - 新行为：画板页在页面树、收藏、最近中与普通页面完全一样，只显示标题和悬停三点；添加节点拾取器的候选行也只显示标题，不再显示类型图标。画板本身仍由 `page.kind` 决定打开为画板；画板工具栏自己的“画板”图标和画板大纲里的“画板页/页面”小字保留（属于画板视图内部）。`a_board_page_opens_as_a_board_and_the_document_has_no_board_switch` 断言 `page-board-badge-{id}` 不存在。
 - 验收：`cargo check --all-targets` 通过；GPUI lib 83 过；bin 串行 188 项中 187 过 / 1 既有失败（`the_rail_handle_survives_the_drag_it_started`）。待发布 0.1.95。
+
+## 搜索弹窗与图标选择器补上浮层阴影（2027-01-02，用户反馈）
+
+- 旧行为：页面搜索弹窗 `page-search-panel`（Ctrl+P/侧栏搜索打开，620pt 圆角 elevated 面板）与页面设置里的 `page-icon-popover`（224pt 图标网格）只有 1pt 边框，没有投影，在 elevated 背景上像一块平贴的矩形；其余浮层早已用 `popover_shadow`。
+- 新行为：两处都加 `.shadow(popover_shadow(&p))`，与共享菜单使用同一套深浅主题落影。全量审计后其余浮层（menu_panel 系列、命令面板、子菜单、添加节点选择器、链接数据库对话框、数据库下拉、版本历史、批量指令、笔记捕获、通知/toast、侧栏抽屉、整理器 FAB）已带阴影；停靠面板、块内展开区、独立 tooltip/速记窗口不套用。
+- 验收：`cargo check --all-targets` 通过；`search` 过滤的 5 个 GPUI 测试全过。待发布 0.1.96。

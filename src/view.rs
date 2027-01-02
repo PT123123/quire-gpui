@@ -34482,6 +34482,7 @@ impl Render for Workspace {
                 .border_1()
                 .border_color(Palette::color(&p.border))
                 .bg(Palette::color(&p.elevated))
+                .shadow(popover_shadow(&p))
                 .child(
                     div()
                         .id("page-icon-grid")
@@ -35009,6 +35010,7 @@ impl Render for Workspace {
                     .border_1()
                     .border_color(Palette::color(&p.border))
                     .bg(Palette::color(&p.elevated))
+                    .shadow(popover_shadow(&p))
                     .child(
                         div()
                             .h(px(38.))
