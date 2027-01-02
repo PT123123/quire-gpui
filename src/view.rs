@@ -951,10 +951,10 @@ const MENU_RADIUS: f32 = SPACE_2;
 const MENU_GAP: f32 = 0.;
 /// 0.5pt hairline with 8pt of air above and below it.
 const MENU_RULE_HEIGHT: f32 = 0.5 + SPACE_2 * 2.;
-/// The content header: a 48pt drag area with 32pt ghost actions and a 16pt
+/// The content header: a 40pt drag area with 32pt ghost actions and a 16pt
 /// left inset. It carries no bottom rule. The caption strip is separate
 /// system chrome and is reserved in raw pixels (see the caption constants).
-const HEADER_HEIGHT: f32 = 48.;
+const HEADER_HEIGHT: f32 = 40.;
 const HEADER_ACTION_SIZE: f32 = 32.;
 const HEADER_ACTION_GAP: f32 = SPACE_2;
 const HEADER_INSET_LEFT: f32 = SPACE_4;
@@ -966,7 +966,12 @@ const HEADER_INSET_LEFT: f32 = SPACE_4;
 const CAPTION_BUTTON_WIDTH: f32 = 46.;
 const CAPTION_BUTTON_HEIGHT: f32 = 32.;
 const CAPTION_ICON_SIZE: f32 = 10.;
-const WINDOW_CONTROLS_WIDTH: f32 = CAPTION_BUTTON_WIDTH * 3.;
+/// The quiet vertical rule between the app actions and the caption buttons,
+/// with 12pt of air on each side.
+const CAPTION_DIVIDER_HEIGHT: f32 = 16.;
+const CAPTION_DIVIDER_GAP: f32 = SPACE_3;
+const WINDOW_CONTROLS_WIDTH: f32 =
+    CAPTION_BUTTON_WIDTH * 3. + 1. + CAPTION_DIVIDER_GAP * 2.;
 /// Submenus of the document menu are the roomy 288pt popovers; the short
 /// copy/export lists keep the 224pt row-menu width.
 const DOC_SUBMENU_WIDTH: f32 = 288.;
@@ -5682,7 +5687,7 @@ mod view_tests {
 
     /// The shell's shared tokens and the geometry they produce: a 240pt
     /// sidebar (200–244 range) with 12pt insets, 32pt rows 8pt apart under a
-    /// 48pt header, and a 720pt reading column whose title and first block
+    /// 40pt header, and a 720pt reading column whose title and first block
     /// open on one edge.
     #[gpui::test]
     fn the_shell_follows_the_spacing_scale(cx: &mut TestAppContext) {
@@ -5691,7 +5696,7 @@ mod view_tests {
         assert_eq!(super::SIDEBAR_MAX_WIDTH, 244.);
         assert_eq!(super::SIDEBAR_RAIL_WIDTH, 72.);
         assert_eq!(super::DOC_WIDTH_STANDARD, 720.);
-        assert_eq!(super::HEADER_HEIGHT, 48.);
+        assert_eq!(super::HEADER_HEIGHT, 40.);
         assert_eq!(super::HEADER_ACTION_SIZE, 32.);
         // The compact desktop type ramp.
         assert_eq!(super::TYPE_H1, (28., 36.));
@@ -5755,7 +5760,7 @@ mod view_tests {
             12.,
             "the sidebar inset is 12pt"
         );
-        assert_eq!(f32::from(header.size.height), 48., "the header row is 48pt");
+        assert_eq!(f32::from(header.size.height), 40., "the header row is 40pt");
         assert_eq!(
             f32::from(tasks.origin.y - notes.origin.y),
             40.,
@@ -5764,7 +5769,7 @@ mod view_tests {
         let bar = window
             .debug_bounds("content-navigation")
             .expect("the content bar is laid out");
-        assert_eq!(f32::from(bar.size.height), 48., "the top bar is 48pt");
+        assert_eq!(f32::from(bar.size.height), 40., "the top bar is 40pt");
 
         // Title and first body block share one left edge.
         let first_block = window.read(|app| workspace.read(app).session.blocks()[0].id);
@@ -5844,7 +5849,7 @@ mod view_tests {
             "the content gets every pixel the rail does not use"
         );
         let rail_caption = required_bounds(window, "window-caption-strip");
-        assert_eq!(rail_caption.size, size(px(138.), px(32.)));
+        assert_eq!(rail_caption.size, size(px(163.), px(32.)));
 
         // Drawer (≤640): the content is one full-width column and the sidebar
         // floats over it instead of taking layout space from it.
@@ -5861,7 +5866,7 @@ mod view_tests {
         assert_eq!(f32::from(drawer.size.width), 240., "the drawer keeps the full sidebar width");
         assert_eq!(drawer.origin.x, px(0.), "the drawer slides in from the left edge");
         let drawer_caption = required_bounds(window, "window-caption-strip");
-        assert_eq!(drawer_caption.size, size(px(138.), px(32.)));
+        assert_eq!(drawer_caption.size, size(px(163.), px(32.)));
         assert_eq!(
             drawer_caption.origin.x + drawer_caption.size.width,
             px(600.),
@@ -5944,8 +5949,8 @@ mod view_tests {
             "the document menu keeps Quiet's 256pt width, got {menu:?}"
         );
         assert!(
-            (f32::from(menu.origin.y) - 56.).abs() < 0.5,
-            "the menu hangs 8pt below the 48pt header"
+            (f32::from(menu.origin.y) - 40.).abs() < 0.5,
+            "the menu is flush with the bottom of the 40pt header"
         );
         assert!(
             (f32::from(menu.origin.x + menu.size.width) - f32::from(toggle.origin.x + toggle.size.width))
@@ -8102,8 +8107,8 @@ mod view_tests {
             .expect("the unified bar is laid out");
         assert_eq!(
             top_bar.size.height,
-            px(48.),
-            "the content header is the 48pt strip, with no rule below it"
+            px(40.),
+            "the content header is the 40pt strip, with no rule below it"
         );
         assert!(
             route.origin.y >= top_bar.origin.y && route.bottom() <= top_bar.bottom(),
@@ -10457,7 +10462,7 @@ mod view_tests {
     }
 
     /// The unified bar is sized only through `ui_scale::px`, so at the user's
-    /// 150% it keeps its proportions: 56pt header, 32pt history arrows centered
+    /// 150% it keeps its proportions: 40pt header, 32pt history arrows centered
     /// beside the sidebar's mark and toggle. This is the geometry the old
     /// self-drawn title bar buttons got wrong by wrapping bounds in `px` twice.
     #[gpui::test]
@@ -10496,8 +10501,8 @@ mod view_tests {
         let scaled = quire_gpui::ui_scale::px;
         assert_eq!(back.size, size(scaled(32.), scaled(32.)));
         assert_eq!(forward.size, size(scaled(32.), scaled(32.)));
-        // The 48pt header centers the 32px arrows in the sidebar's own row.
-        let nav_y = (scaled(48.) - scaled(32.)) / 2.;
+        // The 40pt header centers the 32px arrows in the sidebar's own row.
+        let nav_y = (scaled(40.) - scaled(32.)) / 2.;
         // Sidebar padding 12 + Q tile 24 + 4pt header gap = 40.
         assert_eq!(back.origin, point(scaled(40.), nav_y));
         // The history arrows sit 4pt apart (32 + 4).
@@ -10505,8 +10510,8 @@ mod view_tests {
         // The caption strip is system chrome: raw pixels, unaffected by the
         // 150% app zoom, still flush in the top-right corner.
         let strip = control(window, "window-caption-strip");
-        assert_eq!(strip.size, size(px(138.), px(32.)));
-        assert_eq!(strip.origin.y, px(0.));
+        assert_eq!(strip.size, size(px(163.), px(32.)));
+        assert_eq!(strip.origin.y, px(14.));
         let window_width = window.update(|window, _| window.bounds().size.width);
         assert_eq!(strip.origin.x + strip.size.width, window_width);
         let close = control(window, "window-close");
@@ -10545,8 +10550,8 @@ mod view_tests {
             control(window, "window-close"),
         );
         let strip = control(window, "window-caption-strip");
-        assert_eq!(strip.size, size(px(138.), px(32.)));
-        assert_eq!(strip.origin.y, px(0.), "the caption strip sits on the top edge");
+        assert_eq!(strip.size, size(px(163.), px(32.)));
+        assert_eq!(strip.origin.y, px(4.), "the caption strip is centred in the 40pt header");
         let window_width = window.update(|window, _| window.bounds().size.width);
         assert_eq!(
             strip.origin.x + strip.size.width,
@@ -10554,7 +10559,7 @@ mod view_tests {
             "the caption strip runs into the top-right corner"
         );
         assert_eq!(close.size, size(px(46.), px(32.)));
-        assert_eq!(close.origin.y, px(0.));
+        assert_eq!(close.origin.y, px(4.));
         assert_eq!(
             maximize.origin,
             point(close.origin.x - px(46.), close.origin.y)
@@ -10577,14 +10582,14 @@ mod view_tests {
         let bar = control(window, "content-navigation");
         assert_eq!(back.size, size(px(32.), px(32.)));
         assert_eq!(forward.size, size(px(32.), px(32.)));
-        assert_eq!(back.origin.y, px(8.));
-        assert_eq!(forward.origin, point(back.origin.x + px(36.), px(8.)));
+        assert_eq!(back.origin.y, px(4.));
+        assert_eq!(forward.origin, point(back.origin.x + px(36.), px(4.)));
         assert!(
             back.origin.x + back.size.width < bar.origin.x,
             "the arrows are inside the sidebar, not the content bar"
         );
         let toggle = control(window, "sidebar-toggle");
-        assert_eq!(toggle.origin.y, px(8.));
+        assert_eq!(toggle.origin.y, px(4.));
         assert!(
             toggle.origin.x < bar.origin.x,
             "the toggle is inside the sidebar header"
@@ -23750,11 +23755,11 @@ impl Workspace {
             let scale = quire_gpui::ui_scale::get();
             let bounds = window.bounds().size;
             let width = f32::from(bounds.width) / scale;
-            // The menu hangs from the ellipsis's right edge, an 8pt gap below
-            // the 56pt header.
+            // Quiet hangs the menu from the ellipsis's right edge, flush with
+            // the bottom of the 40pt header.
             self.page_options_at = (
                 (width - WINDOW_CONTROLS_WIDTH / scale - MENU_WIDTH).max(5.),
-                HEADER_HEIGHT + SPACE_2,
+                HEADER_HEIGHT,
             );
             self.page_options_sub = None;
             self.icon_picker_open = false;
@@ -39998,7 +40003,7 @@ impl Render for Workspace {
                                             this.open_fixed_context_menu_at(
                                                 5,
                                                 (plus_right - MENU_WIDTH_SM).max(5.) * scale,
-                                                 (HEADER_HEIGHT + SPACE_2) * scale,
+                                                 HEADER_HEIGHT * scale,
                                                 window,
                                                 cx,
                                             );
@@ -40046,20 +40051,34 @@ impl Render for Workspace {
                                 ),
                         )
                     })
-                    // Windows caption buttons: 46×32 each, no gap, flush to
-                    // the top-right corner. The full-bleed backplate carries
-                    // hover/press and Close goes Windows red; the native
-                    // control areas keep Snap Layouts working when maximized.
+                    // Quiet's caption cluster: 46×32 buttons, no gap, flush
+                    // right and vertically centred in the header, with a
+                    // hairline rule between the app actions and the window
+                    // controls. The full-bleed backplate carries hover/press
+                    // and Close goes Windows red; the native control areas
+                    // keep Snap Layouts working when maximized.
                     .child(
                         div()
                             .id("window-caption-strip")
                             .debug_selector(|| "window-caption-strip".to_owned())
                             .absolute()
-                            .top_0()
+                            .top(gpui::px(
+                                ((HEADER_HEIGHT * quire_gpui::ui_scale::get())
+                                    - CAPTION_BUTTON_HEIGHT)
+                                    / 2.,
+                            ))
                             .right_0()
                             .h(gpui::px(CAPTION_BUTTON_HEIGHT))
                             .flex()
                             .items_center()
+                            .child(
+                                div()
+                                    .mx(gpui::px(CAPTION_DIVIDER_GAP))
+                                    .w(gpui::px(1.))
+                                    .h(gpui::px(CAPTION_DIVIDER_HEIGHT))
+                                    .flex_none()
+                                    .bg(Palette::color(&p.border)),
+                            )
                             .child(caption_button(
                                 "window-minimize",
                                 "\u{e921}",

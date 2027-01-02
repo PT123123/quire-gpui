@@ -2323,3 +2323,9 @@
 - 验证：`cargo check --all-targets` 通过；`search` 过滤的 5 个 GPUI 测试全过。待随 0.1.97 发布。
 
 - 交付：功能提交 `c729859` 已推送；发布 0.1.97（release 提交 `d4290ed`，DPI `PerMonitorV2` PASS，目录 `C:\workshop\quire-gpui-0.1.97\`）；已启动 0.1.97（PID 41680，窗口 1536×864 可见、响应），旧实例退出；部署 exe 与 release 构建 SHA-256 一致。
+
+## 2027-01-02：顶栏对齐 Quiet.md + 重置 175% 应用缩放
+
+- 用户给图一（当前 GPUI）与图二（Quiet.md）要求靠齐。核对真实库：`gpui.ui-scale-v2 = 1.75`（应用缩放 175%，旧键 `gpui.ui-scale = 2.00`）——这是界面/控件整体比 Quiet 大一圈的隐藏乘数，之前只检查代码默认值漏掉了持久化设置。已用临时 Session 工具把 `gpui.ui-scale-v2`/`gpui.ui-scale` 重置为 1.0，重开验证，工具已删除。
+- 顶栏改动（`src/view.rs`）：`HEADER_HEIGHT` 48→40；动作按钮保持 32；三键保持 46×32、gap 0、原始像素（不随应用缩放），改为在顶栏内垂直居中（top=(40×ui_zoom−32)/2）并右侧贴窗口边；恢复三键左侧 1pt×16pt 分隔线（左右各 12pt，`WINDOW_CONTROLS_WIDTH`=163，顶栏 `.pr` 用原始像素）；页面菜单/加号菜单锚点紧贴顶栏下缘（y=HEADER_HEIGHT，去掉 8pt 间隙）。100% 缩放下 `…` 高亮/圆角恢复为 Quiet 的 32pt 小方块观感。系统三键、DWM 圆角、最小窗口 720×520、断点未动。
+- 验证：`cargo check --all-targets` 通过；bin 串行 188 项中 187 过 / 1 失败（既有 `the_rail_handle_survives_the_drag_it_started`）。更新顶栏/侧栏标题 40、菜单 y=40、caption 条带 163×32（100% y=4，150% y=14）、侧栏箭头 y=4 等断言。隔离 `%TEMP%` 新库 debug 真窗 1280×800 100% 实拍（`.scratch/quiet-topbar-1280x800.png`）：+ 搜索 … 与三键同行、分隔线可见、标题 28/36。随 0.1.98 发布。
